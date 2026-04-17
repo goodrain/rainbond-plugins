@@ -23,21 +23,7 @@ make check
 
 ## 运行
 
-### free edition
-
-```bash
-./bin/rainbond-vm -edition=free -kubeconfig=$HOME/.kube/config
-```
-
-### enterprise edition
-
 ```bash
 ./bin/rainbond-vm \
-  -edition=enterprise \
-  -kubeconfig=$HOME/.kube/config \
-  -public-key=public.pem
+  -kubeconfig=$HOME/.kube/config
 ```
-
-## 前端产物
-
-前端静态资源不再由这个后端服务提供，请单独部署前端服务。

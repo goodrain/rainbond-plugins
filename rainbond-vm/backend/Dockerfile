@@ -11,10 +11,9 @@ RUN go mod download
 COPY . .
 
 ARG VERSION=dev
-ARG EDITION=enterprise
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags "-s -w -X main.Version=${VERSION} -X main.DefaultEdition=${EDITION}" \
+    -ldflags "-s -w -X main.Version=${VERSION}" \
     -o /bin/plugin ./cmd/plugin
 
 # Final stage
@@ -25,11 +24,10 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 
 COPY --from=builder /bin/plugin /bin/plugin
-COPY --from=builder /app/public.pem /app/public.pem
 
 RUN adduser -D -u 1000 plugin
 USER plugin
 
 EXPOSE 8080
 
-ENTRYPOINT ["/bin/plugin", "-public-key", "/app/public.pem"]
+ENTRYPOINT ["/bin/plugin"]

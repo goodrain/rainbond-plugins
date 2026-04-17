@@ -5,7 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-${ROOT_DIR}}"
 BACKEND_DIR="${BACKEND_DIR:-${PROJECT_ROOT}/backend}"
 IMAGE_TAG="${IMAGE_TAG:-registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0}"
-EDITION="${EDITION:-enterprise}"
 ARCH_MODE="${1:-amd}"
 
 if [[ "${IMAGE_TAG}" == *:* ]]; then
@@ -73,7 +72,6 @@ log "Building backend image ${IMAGE_TAG} (${ARCH_MODE})"
   docker buildx build \
     --platform "${PLATFORM}" \
     --build-arg VERSION="${VERSION}" \
-    --build-arg EDITION="${EDITION}" \
     -t "${IMAGE_TAG}" \
     "${OUTPUT_FLAG}" \
     .

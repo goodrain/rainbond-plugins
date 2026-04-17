@@ -45,9 +45,9 @@ run_case() {
   grep -F "${expected_docker}" "${log_file}" >/dev/null
 }
 
-run_case "" "docker:${tmpdir}/project-default/backend:buildx build --platform linux/amd64 --build-arg VERSION=vm1.0 --build-arg EDITION=enterprise -t registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0 --load ."
-run_case "arm" "docker:${tmpdir}/project-arm/backend:buildx build --platform linux/arm64 --build-arg VERSION=vm1.0 --build-arg EDITION=enterprise -t registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0 --load ."
-run_case "all" "docker:${tmpdir}/project-all/backend:buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION=vm1.0 --build-arg EDITION=enterprise -t registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0 --push ."
+run_case "" "docker:${tmpdir}/project-default/backend:buildx build --platform linux/amd64 --build-arg VERSION=vm1.0 -t registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0 --load ."
+run_case "arm" "docker:${tmpdir}/project-arm/backend:buildx build --platform linux/arm64 --build-arg VERSION=vm1.0 -t registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0 --load ."
+run_case "all" "docker:${tmpdir}/project-all/backend:buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION=vm1.0 -t registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0 --push ."
 
 set +e
 invalid_output="${tmpdir}/invalid.out"

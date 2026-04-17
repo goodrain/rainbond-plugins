@@ -5,21 +5,18 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/goodrain/rainbond-vm/backend/pkg/accessgate"
 	"github.com/sirupsen/logrus"
 )
 
-// Server serves the embedded static files and provides health checks.
+// Server serves plugin backend APIs and health checks.
 type Server struct {
 	httpServer *http.Server
-	gate       accessgate.Gate
 	logger     *logrus.Logger
 }
 
 // Config holds the server configuration.
 type Config struct {
 	Addr       string
-	Gate       accessgate.Gate
 	APIHandler http.Handler
 	Logger     *logrus.Logger
 }
@@ -31,7 +28,6 @@ func New(cfg Config) *Server {
 	}
 
 	s := &Server{
-		gate:   cfg.Gate,
 		logger: cfg.Logger,
 	}
 
@@ -63,18 +59,8 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// handleHealthz returns the health status.
-// Returns 200 if the gate allows access, 503 otherwise.
+// handleHealthz returns the backend health status.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	if s.gate != nil && s.gate.Allowed() {
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("ok"))
-	} else {
-		msg := "not licensed"
-		if s.gate != nil && s.gate.Message() != "" {
-			msg = s.gate.Message()
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(msg))
-	}
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("ok"))
 }

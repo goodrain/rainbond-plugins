@@ -7,11 +7,6 @@ VERSION ?= dev
 build:
 	$(GO) build -o bin/$(PLUGIN_NAME) ./cmd/plugin
 
-# Build with public key embedded (for production)
-build-with-key:
-	$(GO) build -ldflags "-s -w -X main.DefaultPublicKeyPEM=$$(cat keys/public.pem)" \
-		-o bin/$(PLUGIN_NAME) ./cmd/plugin
-
 test:
 	$(GO) test -v ./...
 
