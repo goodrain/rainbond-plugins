@@ -72,6 +72,13 @@ func baseKubeVirt() *unstructured.Unstructured {
 			},
 			"spec": map[string]any{
 				"configuration": map[string]any{
+					"developerConfiguration": map[string]any{
+						"featureGates": []any{
+							"VMExport",
+							"Snapshot",
+							"HostDevices",
+						},
+					},
 					"imagePullPolicy": "IfNotPresent",
 				},
 				"imagePullPolicy": "IfNotPresent",

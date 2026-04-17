@@ -37,10 +37,21 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 		t.Fatalf("expected spec.imagePullPolicy IfNotPresent, got value=%q found=%v err=%v", got, found, err)
 	}
 
-	if _, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "developerConfiguration", "featureGates"); err != nil {
+	featureGates, found, err := unstructured.NestedStringSlice(obj.Object, "spec", "configuration", "developerConfiguration", "featureGates")
+	if err != nil {
 		t.Fatalf("read featureGates: %v", err)
-	} else if found {
-		t.Fatal("did not expect featureGates to be written during bootstrap")
+	}
+	if !found {
+		t.Fatal("expected featureGates to be written during bootstrap")
+	}
+	expected := []string{"VMExport", "Snapshot", "HostDevices"}
+	if len(featureGates) != len(expected) {
+		t.Fatalf("expected %d featureGates, got %#v", len(expected), featureGates)
+	}
+	for index, item := range expected {
+		if featureGates[index] != item {
+			t.Fatalf("expected featureGates[%d]=%q, got %#v", index, item, featureGates)
+		}
 	}
 }
 
