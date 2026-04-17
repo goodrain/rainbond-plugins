@@ -1,11 +1,9 @@
 package server
 
 import (
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"testing/fstest"
 )
 
 type stubGate struct {
@@ -21,52 +19,25 @@ func (g stubGate) Message() string {
 	return g.message
 }
 
-func TestStaticJSRequiresGateApproval(t *testing.T) {
+func TestStaticRouteIsRemoved(t *testing.T) {
 	srv := New(Config{
-		Addr:     ":0",
-		Gate:     stubGate{allowed: false, message: "blocked"},
-		StaticFS: fstest.MapFS{"static/main.js": {Data: []byte("console.log('test')")}},
+		Addr: ":0",
+		Gate: stubGate{allowed: false, message: "blocked"},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
 	rec := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", rec.Code)
-	}
-}
-
-func TestStaticJSServesEmbeddedFileWhenAllowed(t *testing.T) {
-	srv := New(Config{
-		Addr:     ":0",
-		Gate:     stubGate{allowed: true, message: "ok"},
-		StaticFS: fstest.MapFS{"static/main.js": {Data: []byte("console.log('ok')")}},
-	})
-
-	req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
-	rec := httptest.NewRecorder()
-	srv.httpServer.Handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
-	}
-
-	body, err := io.ReadAll(rec.Body)
-	if err != nil {
-		t.Fatalf("read response body: %v", err)
-	}
-
-	if string(body) != "console.log('ok')" {
-		t.Fatalf("unexpected body %q", string(body))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rec.Code)
 	}
 }
 
 func TestHealthzUsesGateState(t *testing.T) {
 	srv := New(Config{
-		Addr:     ":0",
-		Gate:     stubGate{allowed: false, message: "license expired"},
-		StaticFS: fstest.MapFS{"static/main.js": {Data: []byte("console.log('ok')")}},
+		Addr: ":0",
+		Gate: stubGate{allowed: false, message: "license expired"},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
@@ -90,8 +61,7 @@ func TestServerRoutesAPIHandler(t *testing.T) {
 
 	srv := New(Config{
 		Addr:       ":0",
-		Gate:       stubGate{allowed: true, message: "ok"},
-		StaticFS:   fstest.MapFS{"static/main.js": {Data: []byte("console.log('ok')")}},
+		Gate:       stubGate{allowed: false, message: "blocked"},
 		APIHandler: apiHandler,
 	})
 

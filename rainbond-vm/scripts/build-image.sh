@@ -3,9 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-${ROOT_DIR}}"
-UI_DIR="${UI_DIR:-${PROJECT_ROOT}/ui}"
 BACKEND_DIR="${BACKEND_DIR:-${PROJECT_ROOT}/backend}"
-STATIC_MAIN_JS="${STATIC_MAIN_JS:-${BACKEND_DIR}/cmd/plugin/static/main.js}"
 IMAGE_TAG="${IMAGE_TAG:-registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0}"
 EDITION="${EDITION:-enterprise}"
 ARCH_MODE="${1:-amd}"
@@ -62,41 +60,12 @@ case "${ARCH_MODE}" in
     ;;
 esac
 
-if [[ ! -d "${UI_DIR}" ]]; then
-  printf 'ui directory not found: %s\n' "${UI_DIR}" >&2
-  exit 1
-fi
-
 if [[ ! -d "${BACKEND_DIR}" ]]; then
   printf 'backend directory not found: %s\n' "${BACKEND_DIR}" >&2
   exit 1
 fi
 
-require_command yarn
 require_command docker
-
-if [[ ! -d "${UI_DIR}/node_modules" ]]; then
-  log "Installing UI dependencies"
-  (
-    cd "${UI_DIR}"
-    yarn install --ignore-scripts
-  )
-fi
-
-log "Building UI"
-(
-  cd "${UI_DIR}"
-  yarn build
-)
-
-log "Refreshing embedded main.js"
-mkdir -p "$(dirname "${STATIC_MAIN_JS}")"
-LATEST_MAIN_JS="$(ls -1t "${UI_DIR}"/dist/main*.js 2>/dev/null | head -n1 || true)"
-if [[ -z "${LATEST_MAIN_JS}" ]]; then
-  printf 'built main.js not found under %s/dist\n' "${UI_DIR}" >&2
-  exit 1
-fi
-cp "${LATEST_MAIN_JS}" "${STATIC_MAIN_JS}"
 
 log "Building backend image ${IMAGE_TAG} (${ARCH_MODE})"
 (

@@ -4,7 +4,6 @@
 
 ## 主要职责
 
-- 服务前端产物：`GET /static/main.js`
 - 健康检查：`GET /healthz`
 - 安装状态接口：`GET /api/v1/install/status`
 - KubeVirt 配置接口：
@@ -41,6 +40,4 @@ make check
 
 ## 前端产物
 
-前端构建完成后，将 `ui/dist/main*.js` 复制到：
-
-`cmd/plugin/static/main.js`
+前端静态资源不再由这个后端服务提供，请单独部署前端服务。

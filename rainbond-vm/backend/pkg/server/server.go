@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"io/fs"
 	"net/http"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 type Server struct {
 	httpServer *http.Server
 	gate       accessgate.Gate
-	staticFS   fs.FS
 	logger     *logrus.Logger
 }
 
@@ -22,7 +20,6 @@ type Server struct {
 type Config struct {
 	Addr       string
 	Gate       accessgate.Gate
-	StaticFS   fs.FS
 	APIHandler http.Handler
 	Logger     *logrus.Logger
 }
@@ -34,13 +31,11 @@ func New(cfg Config) *Server {
 	}
 
 	s := &Server{
-		gate:     cfg.Gate,
-		staticFS: cfg.StaticFS,
-		logger:   cfg.Logger,
+		gate:   cfg.Gate,
+		logger: cfg.Logger,
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/static/main.js", s.handleStaticJS)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	if cfg.APIHandler != nil {
 		mux.Handle("/api/", cfg.APIHandler)
@@ -66,25 +61,6 @@ func (s *Server) Start() error {
 // Shutdown gracefully shuts down the server.
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
-}
-
-// handleStaticJS serves the embedded main.js file.
-// It checks the active gate before serving.
-func (s *Server) handleStaticJS(w http.ResponseWriter, r *http.Request) {
-	if s.gate == nil || !s.gate.Allowed() {
-		http.Error(w, "plugin not authorized", http.StatusForbidden)
-		return
-	}
-
-	content, err := fs.ReadFile(s.staticFS, "static/main.js")
-	if err != nil {
-		http.Error(w, "main.js not found", http.StatusNotFound)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/javascript")
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Write(content)
 }
 
 // handleHealthz returns the health status.

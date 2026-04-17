@@ -2,8 +2,8 @@
 
 `rainbond-vm` 是一个 Rainbond 平台插件项目，包含：
 
-- `backend/`: Go 插件后端，负责 KubeVirt/CDI CRD 监听、基础 CR 自动创建、配置 API、静态前端产物服务
-- `ui/`: 平台层插件页面，负责展示安装状态并编辑 KubeVirt 受控配置
+- `backend/`: Go 插件后端，负责 KubeVirt/CDI CRD 监听、基础 CR 自动创建和配置 API
+- `ui/`: 前端源码参考目录，可单独打包部署
 
 ## 当前能力
 
@@ -17,26 +17,12 @@
 
 ## 本地构建
 
-### 前端
-
-```bash
-cd ui
-yarn install --ignore-scripts
-yarn build
-```
-
 ### 后端
 
 ```bash
 cd backend
 make check
 ```
-
-### 更新嵌入前端
-
-前端构建后，将 `ui/dist/main*.js` 复制到：
-
-`backend/cmd/plugin/static/main.js`
 
 ## 一键构建镜像
 
@@ -61,3 +47,5 @@ make check
 ```bash
 IMAGE_TAG=registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.1 ./scripts/build-image.sh amd
 ```
+
+脚本只负责构建后端镜像，不再处理前端产物。

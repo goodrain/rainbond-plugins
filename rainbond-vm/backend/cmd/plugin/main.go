@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,9 +22,6 @@ import (
 	"github.com/goodrain/rainbond-vm/backend/pkg/server"
 	"github.com/sirupsen/logrus"
 )
-
-//go:embed static/*
-var staticFiles embed.FS
 
 var (
 	// DefaultPublicKeyPEM can be embedded at build time via ldflags:
@@ -138,7 +134,6 @@ func main() {
 	srv := server.New(server.Config{
 		Addr:       *addr,
 		Gate:       gate,
-		StaticFS:   staticFiles,
 		APIHandler: apiHandler,
 		Logger:     logger,
 	})

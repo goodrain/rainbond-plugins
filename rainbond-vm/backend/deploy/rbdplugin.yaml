@@ -1,8 +1,8 @@
 # RBDPlugin CRD resource for this plugin.
 # Apply this after the plugin is deployed.
 #
-# The FrontedPath tells rbd-api where to fetch main.js from.
-# Adjust the namespace and service name to match your deployment.
+# The FrontedPath must point to a separate frontend service that serves main.js.
+# Adjust the namespace and service name to match your frontend deployment.
 apiVersion: rainbond.io/v1alpha1
 kind: RBDPlugin
 metadata:
@@ -14,8 +14,8 @@ spec:
   description: "Rainbond VM platform plugin"
   plugin_type: JSInject
   version: "1.0.0"
-  # rbd-api will fetch main.js from this address
-  fronted_path: "http://rainbond-vm.rbd-plugins.svc:8080/static/main.js"
+  # rbd-api will fetch main.js from your separate frontend service
+  fronted_path: "http://rainbond-vm-frontend.rbd-plugins.svc:8080/static/main.js"
 ---
 # RBAC: allow the plugin pod to read the license ConfigMap
 apiVersion: v1
