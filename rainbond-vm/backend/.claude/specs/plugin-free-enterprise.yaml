@@ -1,0 +1,323 @@
+meta:
+  name: "plugin-free-enterprise"
+  version: "1.0"
+  repo: "/Users/zhangqihang/MyWork/workrc/rainbond-plugin-template"
+  branch: "26040701"
+  design_doc: "/Users/zhangqihang/MyWork/workrc/rainbond-plugin-template/docs/plans/2026-04-07-plugin-free-enterprise-design.md"
+
+sprints:
+  - id: sprint-1
+    name: "Dual Edition Runtime"
+    commits:
+      - id: commit-1
+        message: "refactor: add edition-aware access gate"
+        tasks: ["task-1.1", "task-1.2", "task-1.3"]
+      - id: commit-2
+        message: "docs: add free and enterprise build flows"
+        tasks: ["task-1.4", "task-1.5"]
+    tasks:
+      - id: task-1.1
+        name: "Introduce gate abstraction for server"
+        status: pending
+        files:
+          create:
+            - path: "pkg/accessgate/free.go"
+            - path: "pkg/accessgate/free_test.go"
+            - path: "pkg/server/server_test.go"
+          modify:
+            - path: "pkg/server/server.go"
+              lines: "13-101"
+        steps:
+          - action: "write-test"
+            description: "Write failing tests for a gate-driven server and free gate"
+            code: |
+              package accessgate
+
+              import "testing"
+
+              func TestFreeGate_AllowsRequests(t *testing.T) {
+                  gate := NewFree()
+                  if !gate.Allowed() {
+                      t.Fatal("expected free gate to allow requests")
+                  }
+                  if gate.Message() != "ok" {
+                      t.Fatalf("expected ok message, got %q", gate.Message())
+                  }
+              }
+
+              package server
+
+              import (
+                  "io"
+                  "net/http"
+                  "net/http/httptest"
+                  "testing"
+                  "testing/fstest"
+              )
+
+              type stubGate struct {
+                  allowed bool
+                  message string
+              }
+
+              func (g stubGate) Allowed() bool { return g.allowed }
+              func (g stubGate) Message() string { return g.message }
+
+              func TestStaticJSRequiresGateApproval(t *testing.T) {
+                  srv := New(Config{
+                      Addr:    ":0",
+                      Gate:    stubGate{allowed: false, message: "blocked"},
+                      StaticFS: fstest.MapFS{"static/main.js": {Data: []byte("console.log('test')")}},
+                  })
+                  req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
+                  rec := httptest.NewRecorder()
+                  srv.httpServer.Handler.ServeHTTP(rec, req)
+                  if rec.Code != http.StatusForbidden {
+                      t.Fatalf("expected 403, got %d", rec.Code)
+                  }
+              }
+
+              func TestStaticJSServesEmbeddedFileWhenAllowed(t *testing.T) {
+                  srv := New(Config{
+                      Addr:    ":0",
+                      Gate:    stubGate{allowed: true, message: "ok"},
+                      StaticFS: fstest.MapFS{"static/main.js": {Data: []byte("console.log('ok')")}},
+                  })
+                  req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
+                  rec := httptest.NewRecorder()
+                  srv.httpServer.Handler.ServeHTTP(rec, req)
+                  if rec.Code != http.StatusOK {
+                      t.Fatalf("expected 200, got %d", rec.Code)
+                  }
+                  body, _ := io.ReadAll(rec.Body)
+                  if string(body) != "console.log('ok')" {
+                      t.Fatalf("unexpected body %q", string(body))
+                  }
+              }
+            run: "go test ./pkg/accessgate ./pkg/server -v"
+            expect: "FAIL"
+          - action: "implement"
+            description: "Add accessgate package and refactor server to depend on an interface and fs.FS"
+            code: |
+              package accessgate
+
+              type Gate interface {
+                  Allowed() bool
+                  Message() string
+              }
+
+              type Free struct{}
+
+              func NewFree() *Free { return &Free{} }
+              func (g *Free) Allowed() bool { return true }
+              func (g *Free) Message() string { return "ok" }
+
+              package server
+
+              import "io/fs"
+
+              type AccessGate interface {
+                  Allowed() bool
+                  Message() string
+              }
+
+              type Config struct {
+                  Addr     string
+                  Gate     AccessGate
+                  StaticFS fs.FS
+                  Logger   *logrus.Logger
+              }
+            run: "go test ./pkg/accessgate ./pkg/server -v"
+            expect: "PASS"
+        acceptance:
+          - cmd: "go test ./pkg/accessgate ./pkg/server -v"
+            expect: "PASS"
+        references:
+          - path: "pkg/server/server.go:13-101"
+            note: "Current server hard-depends on license.Checker and embed.FS."
+
+      - id: task-1.2
+        name: "Make license checker satisfy the generic gate contract"
+        status: pending
+        files:
+          modify:
+            - path: "pkg/license/checker.go"
+              lines: "63-149"
+        steps:
+          - action: "write-test"
+            description: "Write failing tests for checker message accessors"
+            code: |
+              func TestChecker_MessageUsesLatestResult(t *testing.T) {
+                  checker := &Checker{}
+                  checker.setResult(&CheckResult{Valid: false, Message: "license expired"})
+                  if checker.Message() != "license expired" {
+                      t.Fatalf("unexpected message %q", checker.Message())
+                  }
+              }
+            run: "go test ./pkg/license -run 'TestChecker_MessageUsesLatestResult' -v"
+            expect: "FAIL"
+          - action: "implement"
+            description: "Add Allowed and Message methods to Checker"
+            code: |
+              func (c *Checker) Allowed() bool {
+                  return c.IsValid()
+              }
+
+              func (c *Checker) Message() string {
+                  result := c.GetResult()
+                  if result == nil || result.Message == "" {
+                      return "not licensed"
+                  }
+                  return result.Message
+              }
+            run: "go test ./pkg/license -run 'TestChecker_MessageUsesLatestResult' -v"
+            expect: "PASS"
+        acceptance:
+          - cmd: "go test ./pkg/license -v"
+            expect: "PASS"
+        references:
+          - path: "pkg/license/checker.go:63-149"
+            note: "Checker already owns cached validity state and is the right place for generic accessors."
+
+      - id: task-1.3
+        name: "Wire free and enterprise editions in main"
+        status: pending
+        files:
+          modify:
+            - path: "cmd/plugin/config.go"
+              lines: "1-21"
+            - path: "cmd/plugin/main.go"
+              lines: "23-143"
+        steps:
+          - action: "write-test"
+            description: "Write failing tests for edition normalization"
+            code: |
+              package main
+
+              import "testing"
+
+              func TestNormalizeEdition(t *testing.T) {
+                  got, err := normalizeEdition(" FREE ")
+                  if err != nil {
+                      t.Fatalf("unexpected error: %v", err)
+                  }
+                  if got != EditionFree {
+                      t.Fatalf("expected %q, got %q", EditionFree, got)
+                  }
+              }
+
+              func TestNormalizeEditionRejectsUnknownValues(t *testing.T) {
+                  if _, err := normalizeEdition("pro"); err == nil {
+                      t.Fatal("expected error for unknown edition")
+                  }
+              }
+            run: "go test ./cmd/plugin -run 'TestNormalizeEdition' -v"
+            expect: "FAIL"
+          - action: "implement"
+            description: "Add edition config and branch main startup logic by edition"
+            code: |
+              const (
+                  EditionFree       = "free"
+                  EditionEnterprise = "enterprise"
+              )
+
+              var DefaultEdition = EditionEnterprise
+
+              func normalizeEdition(value string) (string, error) {
+                  edition := strings.ToLower(strings.TrimSpace(value))
+                  switch edition {
+                  case EditionFree, EditionEnterprise:
+                      return edition, nil
+                  default:
+                      return "", fmt.Errorf("unsupported edition %q", value)
+                  }
+              }
+
+              // In main():
+              // 1. Parse -edition.
+              // 2. If free, instantiate accessgate.NewFree() and skip kube/key setup.
+              // 3. If enterprise, keep existing key loading + checker startup path.
+            run: "go test ./cmd/plugin -run 'TestNormalizeEdition' -v"
+            expect: "PASS"
+        acceptance:
+          - cmd: "go test ./cmd/plugin -run 'TestNormalizeEdition' -v"
+            expect: "PASS"
+          - cmd: "go build ./cmd/plugin"
+            expect: "PASS"
+        references:
+          - path: "cmd/plugin/config.go:1-21"
+            note: "Current config lacks edition selection."
+          - path: "cmd/plugin/main.go:23-143"
+            note: "Current startup always requires enterprise license dependencies."
+
+      - id: task-1.4
+        name: "Add edition-aware Docker and workflow build inputs"
+        status: pending
+        files:
+          modify:
+            - path: "Dockerfile"
+              lines: "1-23"
+            - path: ".github/workflows/build.yml"
+              lines: "1-53"
+            - path: ".github/workflows/build-arm64.yml"
+              lines: "1-53"
+        steps:
+          - action: "implement"
+            description: "Pass EDITION into docker build and surface workflow input"
+            code: |
+              on:
+                workflow_dispatch:
+                  inputs:
+                    edition:
+                      description: "Plugin edition"
+                      required: true
+                      default: "enterprise"
+                      type: choice
+                      options: ["enterprise", "free"]
+
+              with:
+                build-args: |
+                  VERSION=${{ inputs.image_tag }}
+                  EDITION=${{ inputs.edition }}
+            run: "python3 - <<'PY'\nimport yaml, pathlib\nfor path in ['.github/workflows/build.yml', '.github/workflows/build-arm64.yml']:\n    yaml.safe_load(pathlib.Path(path).read_text())\nprint('ok')\nPY"
+            expect: "PASS"
+        acceptance:
+          - cmd: "python3 - <<'PY'\nimport yaml, pathlib\nfor path in ['.github/workflows/build.yml', '.github/workflows/build-arm64.yml']:\n    yaml.safe_load(pathlib.Path(path).read_text())\nprint('ok')\nPY"
+            expect: "PASS"
+        references:
+          - path: "Dockerfile:1-23"
+            note: "Docker build is the cleanest place to inject a default edition into the binary."
+          - path: ".github/workflows/build.yml:1-53"
+            note: "Current workflow sets plugin id only."
+
+      - id: task-1.5
+        name: "Split deployment samples and refresh README"
+        status: pending
+        files:
+          create:
+            - path: "deploy/rbdplugin-free.yaml"
+            - path: "deploy/rbdplugin-enterprise.yaml"
+          modify:
+            - path: "README.md"
+              lines: "1-112"
+        steps:
+          - action: "implement"
+            description: "Document free vs enterprise startup, build, and deployment differences"
+            code: |
+              ## Editions
+
+              - free: no license check, no ConfigMap RBAC required
+              - enterprise: reads and verifies `rbd-license-info`
+
+              Update deploy examples so the free manifest only contains the RBDPlugin resource,
+              while the enterprise manifest also contains ServiceAccount, Role, and RoleBinding.
+            run: "rg -n 'free|enterprise|edition' README.md deploy"
+            expect: "PASS"
+        acceptance:
+          - cmd: "rg -n 'free|enterprise|edition' README.md deploy"
+            expect: "PASS"
+        references:
+          - path: "README.md:1-112"
+            note: "Current docs only describe enterprise behavior."
+          - path: "deploy/rbdplugin.yaml:1-50"
+            note: "Current deployment sample always requires license RBAC."
