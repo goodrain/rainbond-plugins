@@ -9,6 +9,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	externalversions "k8s.io/apiextensions-apiserver/pkg/client/informers/externalversions"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/cache"
 )
@@ -18,11 +19,21 @@ type provisioner interface {
 	EnsureCDI(context.Context) error
 }
 
+type waitFunc func(context.Context, time.Duration) error
+
+const (
+	defaultInitialEnsureDelay = 5 * time.Second
+	defaultRetryDelay         = 5 * time.Second
+)
+
 // CRDWatcher reacts to target CRD creation and bootstraps dependent CRs.
 type CRDWatcher struct {
-	crdClient   apiextensionsclient.Interface
-	provisioner provisioner
-	logger      *logrus.Logger
+	crdClient    apiextensionsclient.Interface
+	provisioner  provisioner
+	logger       *logrus.Logger
+	initialDelay time.Duration
+	retryDelay   time.Duration
+	wait         waitFunc
 }
 
 // NewCRDWatcher creates a new CRD watcher.
@@ -31,9 +42,12 @@ func NewCRDWatcher(crdClient apiextensionsclient.Interface, provisioner provisio
 		logger = logrus.New()
 	}
 	return &CRDWatcher{
-		crdClient:   crdClient,
-		provisioner: provisioner,
-		logger:      logger,
+		crdClient:    crdClient,
+		provisioner:  provisioner,
+		logger:       logger,
+		initialDelay: defaultInitialEnsureDelay,
+		retryDelay:   defaultRetryDelay,
+		wait:         waitForContext,
 	}
 }
 
@@ -48,10 +62,10 @@ func (w *CRDWatcher) Run(ctx context.Context) error {
 	informer := factory.Apiextensions().V1().CustomResourceDefinitions().Informer()
 	_, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			w.handleObject(context.Background(), obj)
+			go w.handleObject(ctx, obj)
 		},
 		UpdateFunc: func(_, newObj any) {
-			w.handleObject(context.Background(), newObj)
+			go w.handleObject(ctx, newObj)
 		},
 	})
 	if err != nil {
@@ -73,14 +87,29 @@ func (w *CRDWatcher) Run(ctx context.Context) error {
 
 // HandleCRD dispatches provisioning based on the CRD name.
 func (w *CRDWatcher) HandleCRD(ctx context.Context, crdName string) error {
+	var ensure func(context.Context) error
 	switch crdName {
 	case config.KubeVirtCRDName:
-		return w.provisioner.EnsureKubeVirt(ctx)
+		ensure = w.provisioner.EnsureKubeVirt
 	case config.CDICRDName:
-		return w.provisioner.EnsureCDI(ctx)
+		ensure = w.provisioner.EnsureCDI
 	default:
 		return nil
 	}
+
+	if err := w.wait(ctx, w.initialDelay); err != nil {
+		return err
+	}
+
+	err := ensure(ctx)
+	for isRetryableProvisionError(err) {
+		w.logger.WithError(err).WithField("crd", crdName).Info("Dependent resource endpoint not ready yet, retrying")
+		if waitErr := w.wait(ctx, w.retryDelay); waitErr != nil {
+			return waitErr
+		}
+		err = ensure(ctx)
+	}
+	return err
 }
 
 func (w *CRDWatcher) handleObject(ctx context.Context, obj any) {
@@ -102,4 +131,24 @@ func (w *CRDWatcher) reconcileKnownTargets(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func isRetryableProvisionError(err error) bool {
+	return apierrors.IsNotFound(err)
+}
+
+func waitForContext(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return nil
+	}
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
