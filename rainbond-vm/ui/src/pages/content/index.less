@@ -35,32 +35,104 @@
   flex-shrink: 0;
 }
 
-.statusGrid {
-  margin-top: 0;
+.healthPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
 
-.statusCard {
-  height: 100%;
+.healthHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.healthBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 84px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.healthBadgeHealthy {
+  color: #16794f;
+  background: #e8f7ef;
+  border: 1px solid #b7ebc8;
+}
+
+.healthBadgeUnhealthy {
+  color: #b42318;
+  background: #fff0ee;
+  border: 1px solid #f8b4ab;
+}
+
+.healthBadgeChecking {
+  color: #175cd3;
+  background: #eef4ff;
+  border: 1px solid #b2ddff;
+}
+
+.healthContent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.healthSummary {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+  color: #243041;
+}
+
+.healthDescription {
+  margin-bottom: 0;
+  color: #5f6b7a;
+}
+
+.healthReasons {
+  padding: 16px;
   border-radius: 12px;
   border: 1px solid #eef2f6;
-  background: #fff;
-  box-shadow:
-    rgba(0, 0, 0, 0) 0 0 0 0,
-    rgba(0, 0, 0, 0) 0 0 0 0,
-    rgba(16, 24, 40, 0.05) 0 1px 2px 0;
+  background: #fafbfc;
 }
 
-.statusLabel {
+.healthReasonTitle {
   display: block;
-  color: #495464;
-  margin-bottom: 12px;
-  font-weight: 500;
+  margin-bottom: 10px;
+  color: #344054;
+  font-weight: 600;
 }
 
-.statusValues {
+.healthReasonList {
   display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.healthReasonItem {
+  position: relative;
+  padding-left: 14px;
+  color: #5f6b7a;
+  line-height: 1.7;
+}
+
+.healthReasonItem::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 11px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f04438;
 }
 
 .editorList,
@@ -125,14 +197,14 @@
     width: 100%;
   }
 
+  .healthHeader {
+    flex-direction: column;
+  }
+
   .editorRow,
   .selectorRow,
   .usbHeader {
     grid-template-columns: 1fr;
-  }
-
-  .statusValues {
-    gap: 6px;
   }
 }
 
