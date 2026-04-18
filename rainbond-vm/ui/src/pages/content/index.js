@@ -8,6 +8,7 @@ import {
   Select,
   Space,
   Spin,
+  Tag,
   Typography,
 } from 'antd'
 import {
@@ -21,9 +22,9 @@ import {
   fetchKubeVirtConfig,
   updateKubeVirtConfig,
 } from '../../api'
-import featureGateModule from '../../constants/featureGates'
 import styles from './index.less'
 
+const featureGateModule = require('../../constants/featureGates')
 const { Paragraph, Text, Title } = Typography
 const {
   buildFeatureGateOptions,
@@ -719,7 +720,9 @@ export default class index extends Component {
               placeholder={intl.get('placeholder.featureGates')}
               options={FEATURE_GATE_OPTIONS}
               optionFilterProp="label"
-              filterOption={(input, option) => (option?.searchText || '').includes(input.toLowerCase())}
+              filterOption={(input, option) =>
+                (option?.searchText || option?.data?.searchText || '').includes(input.toLowerCase())
+              }
               optionRender={option => (
                 <div className={styles.featureGateOption}>
                   <div className={styles.featureGateOptionHeader}>
