@@ -1,9 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/sirupsen/logrus"
 )
 
 func TestStaticRouteIsRemoved(t *testing.T) {
@@ -58,5 +62,44 @@ func TestServerRoutesAPIHandler(t *testing.T) {
 	}
 	if rec.Body.String() != "api" {
 		t.Fatalf("unexpected body %q", rec.Body.String())
+	}
+}
+
+func TestServerLogsAPIRequests(t *testing.T) {
+	var logBuffer bytes.Buffer
+	logger := logrus.New()
+	logger.SetOutput(&logBuffer)
+	logger.SetFormatter(&logrus.TextFormatter{
+		DisableTimestamp: true,
+		DisableColors:    true,
+	})
+
+	apiHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte("api"))
+	})
+
+	srv := New(Config{
+		Addr:       ":0",
+		APIHandler: apiHandler,
+		Logger:     logger,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/kubevirt/config?from=test", nil)
+	req.RemoteAddr = "10.0.0.8:12345"
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+
+	logOutput := logBuffer.String()
+	for _, expected := range []string{
+		"Handled HTTP request",
+		"method=GET",
+		`path="/api/v1/kubevirt/config?from=test"`,
+		"status=202",
+		`remote_addr="10.0.0.8:12345"`,
+	} {
+		if !strings.Contains(logOutput, expected) {
+			t.Fatalf("expected log output to contain %q, got %q", expected, logOutput)
+		}
 	}
 }

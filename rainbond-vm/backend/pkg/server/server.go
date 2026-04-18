@@ -39,7 +39,7 @@ func New(cfg Config) *Server {
 
 	s.httpServer = &http.Server{
 		Addr:         cfg.Addr,
-		Handler:      mux,
+		Handler:      s.loggingMiddleware(mux),
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -63,4 +63,34 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("ok"))
+}
+
+func (s *Server) loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedAt := time.Now()
+		recorder := &statusRecorder{
+			ResponseWriter: w,
+			status:         http.StatusOK,
+		}
+
+		next.ServeHTTP(recorder, r)
+
+		s.logger.WithFields(logrus.Fields{
+			"method":      r.Method,
+			"path":        r.URL.RequestURI(),
+			"status":      recorder.status,
+			"duration_ms": time.Since(startedAt).Milliseconds(),
+			"remote_addr": r.RemoteAddr,
+		}).Info("Handled HTTP request")
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
 }
