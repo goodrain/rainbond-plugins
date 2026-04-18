@@ -17,7 +17,6 @@ import {
 import {
   DeleteOutlined,
   PlusOutlined,
-  ReloadOutlined,
   SaveOutlined,
 } from '@ant-design/icons'
 import intl from 'react-intl-universal'
@@ -29,14 +28,23 @@ import {
 import styles from './index.less'
 
 const { Paragraph, Text, Title } = Typography
+const AUTO_REFRESH_INTERVAL = 10000
 
 export default class index extends Component {
   constructor(props) {
     super(props)
+    this.autoRefreshTimer = null
+    this.isUnmounted = false
+    this.loadingData = false
     this.state = {
       loading: true,
       saving: false,
       installStatus: null,
+      lastSyncedEditableConfig: {
+        featureGates: [],
+        pciHostDevices: [],
+        usb: [],
+      },
       config: {
         kubevirtExists: false,
         phase: '',
@@ -49,34 +57,100 @@ export default class index extends Component {
   }
 
   componentDidMount() {
+    this.isUnmounted = false
     this.loadData()
+    this.startAutoRefresh()
   }
 
-  loadData = async () => {
-    this.setState({ loading: true })
+  componentWillUnmount() {
+    this.isUnmounted = true
+    this.stopAutoRefresh()
+  }
+
+  startAutoRefresh = () => {
+    this.stopAutoRefresh()
+    this.autoRefreshTimer = setInterval(() => {
+      this.loadData({ showLoading: false })
+    }, AUTO_REFRESH_INTERVAL)
+  }
+
+  stopAutoRefresh = () => {
+    if (this.autoRefreshTimer) {
+      clearInterval(this.autoRefreshTimer)
+      this.autoRefreshTimer = null
+    }
+  }
+
+  normalizeConfig = config => ({
+    kubevirtExists: !!config?.kubevirtExists,
+    phase: config?.phase || '',
+    conditions: config?.conditions || [],
+    featureGates: config?.featureGates || [],
+    pciHostDevices: config?.pciHostDevices || [],
+    usb: config?.usb || [],
+  })
+
+  getEditableConfig = config => ({
+    featureGates: config?.featureGates || [],
+    pciHostDevices: config?.pciHostDevices || [],
+    usb: config?.usb || [],
+  })
+
+  hasUnsavedChanges = (config, lastSyncedEditableConfig = this.state.lastSyncedEditableConfig) => {
+    return JSON.stringify(this.getEditableConfig(config)) !== JSON.stringify(lastSyncedEditableConfig)
+  }
+
+  loadData = async ({ showLoading = true } = {}) => {
+    if (this.loadingData || (!showLoading && this.state.saving)) {
+      return
+    }
+
+    this.loadingData = true
+    if (showLoading) {
+      this.setState({ loading: true })
+    }
+
     try {
       const [installStatus, config] = await Promise.all([
         fetchInstallStatus(this.props.baseInfo),
         fetchKubeVirtConfig(this.props.baseInfo),
       ])
-      this.setState({
-        loading: false,
-        installStatus,
-        config: {
-          kubevirtExists: !!config.kubevirtExists,
-          phase: config.phase || '',
-          conditions: config.conditions || [],
-          featureGates: config.featureGates || [],
-          pciHostDevices: config.pciHostDevices || [],
-          usb: config.usb || [],
-        },
+      const normalizedConfig = this.normalizeConfig(config)
+
+      if (this.isUnmounted) {
+        return
+      }
+
+      this.setState(prevState => {
+        const hasUnsavedChanges = this.hasUnsavedChanges(prevState.config, prevState.lastSyncedEditableConfig)
+        return {
+          loading: false,
+          installStatus,
+          lastSyncedEditableConfig: hasUnsavedChanges
+            ? prevState.lastSyncedEditableConfig
+            : this.getEditableConfig(normalizedConfig),
+          config: hasUnsavedChanges
+            ? {
+                ...prevState.config,
+                kubevirtExists: normalizedConfig.kubevirtExists,
+                phase: normalizedConfig.phase,
+                conditions: normalizedConfig.conditions,
+              }
+            : normalizedConfig,
+        }
       })
     } catch (error) {
-      this.setState({ loading: false })
-      notification.error({
-        message: intl.get('message.loadFailed'),
-        description: error?.response?.data?.message || error?.message,
-      })
+      if (!this.isUnmounted) {
+        this.setState({ loading: false })
+        if (showLoading) {
+          notification.error({
+            message: intl.get('message.loadFailed'),
+            description: error?.response?.data?.message || error?.message,
+          })
+        }
+      }
+    } finally {
+      this.loadingData = false
     }
   }
 
@@ -227,16 +301,11 @@ export default class index extends Component {
         pciHostDevices: this.state.config.pciHostDevices,
         usb: this.state.config.usb,
       })
+      const normalizedConfig = this.normalizeConfig(updated)
       this.setState({
         saving: false,
-        config: {
-          kubevirtExists: !!updated.kubevirtExists,
-          phase: updated.phase || '',
-          conditions: updated.conditions || [],
-          featureGates: updated.featureGates || [],
-          pciHostDevices: updated.pciHostDevices || [],
-          usb: updated.usb || [],
-        },
+        lastSyncedEditableConfig: this.getEditableConfig(normalizedConfig),
+        config: normalizedConfig,
       })
       notification.success({
         message: intl.get('message.saveSuccess'),
@@ -385,10 +454,7 @@ export default class index extends Component {
                 {intl.get('page.description')}
               </Paragraph>
             </div>
-            <Space>
-              <Button icon={<ReloadOutlined />} onClick={this.loadData}>
-                {intl.get('action.refresh')}
-              </Button>
+            <Space className={styles.heroActions}>
               <Button
                 type="primary"
                 icon={<SaveOutlined />}
