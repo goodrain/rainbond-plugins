@@ -2,10 +2,12 @@ import React, { Component } from 'react'
 import {
   Button,
   Card,
+  Drawer,
   Empty,
   Input,
   notification,
   Select,
+  Segmented,
   Space,
   Spin,
   Tag,
@@ -14,6 +16,7 @@ import {
 import {
   DeleteOutlined,
   PlusOutlined,
+  QuestionCircleOutlined,
   SaveOutlined,
 } from '@ant-design/icons'
 import intl from 'react-intl-universal'
@@ -22,18 +25,20 @@ import {
   fetchKubeVirtConfig,
   updateKubeVirtConfig,
 } from '../../api'
-import styles from './index.less'
-
-const featureGateModule = require('../../constants/featureGates')
-const { Paragraph, Text, Title } = Typography
-const {
+import {
   buildFeatureGateOptions,
   defaultFeatureGates,
   getFeatureGateMeta,
   isDefaultFeatureGate,
-} = featureGateModule
+  mergeRequiredFeatureGates,
+} from '../../constants/featureGates'
+import styles from './index.less'
+
+const { Paragraph, Text, Title } = Typography
 const AUTO_REFRESH_INTERVAL = 10000
 const FEATURE_GATE_OPTIONS = buildFeatureGateOptions()
+const GUIDE_KIND_PCI = 'pci'
+const GUIDE_KIND_USB = 'usb'
 
 export default class index extends Component {
   constructor(props) {
@@ -44,10 +49,12 @@ export default class index extends Component {
     this.state = {
       loading: true,
       saving: false,
+      guideDrawerVisible: false,
+      activeGuideKey: GUIDE_KIND_PCI,
       installStatus: null,
       loadIssues: [],
       lastSyncedEditableConfig: {
-        featureGates: [],
+        featureGates: mergeRequiredFeatureGates([]),
         pciHostDevices: [],
         usb: [],
       },
@@ -55,7 +62,7 @@ export default class index extends Component {
         kubevirtExists: false,
         phase: '',
         conditions: [],
-        featureGates: [],
+        featureGates: mergeRequiredFeatureGates([]),
         pciHostDevices: [],
         usb: [],
       },
@@ -91,13 +98,13 @@ export default class index extends Component {
     kubevirtExists: !!config?.kubevirtExists,
     phase: config?.phase || '',
     conditions: config?.conditions || [],
-    featureGates: config?.featureGates || [],
+    featureGates: mergeRequiredFeatureGates(config?.featureGates || []),
     pciHostDevices: config?.pciHostDevices || [],
     usb: config?.usb || [],
   })
 
   getEditableConfig = config => ({
-    featureGates: config?.featureGates || [],
+    featureGates: mergeRequiredFeatureGates(config?.featureGates || []),
     pciHostDevices: config?.pciHostDevices || [],
     usb: config?.usb || [],
   })
@@ -341,9 +348,298 @@ export default class index extends Component {
     this.setState(prevState => ({
       config: {
         ...prevState.config,
-        featureGates,
+        featureGates: mergeRequiredFeatureGates(featureGates),
       },
     }))
+  }
+
+  getEditableFeatureGates = featureGates => {
+    return mergeRequiredFeatureGates(featureGates).filter(gate => !isDefaultFeatureGate(gate))
+  }
+
+  renderFeatureGateTag = ({ label, value, onClose }) => {
+    const isRequired = isDefaultFeatureGate(value)
+    return (
+      <Tag
+        closable={!isRequired}
+        color={isRequired ? 'blue' : 'default'}
+        onClose={event => {
+          if (isRequired) {
+            event.preventDefault()
+            return
+          }
+          onClose?.(event)
+        }}
+        onMouseDown={event => {
+          event.preventDefault()
+          event.stopPropagation()
+        }}
+      >
+        {label}
+      </Tag>
+    )
+  }
+
+  openGuide = guideKey => {
+    this.setState({
+      guideDrawerVisible: true,
+      activeGuideKey: guideKey,
+    })
+  }
+
+  closeGuide = () => {
+    this.setState({
+      guideDrawerVisible: false,
+    })
+  }
+
+  getGuideContent = () => ({
+    [GUIDE_KIND_PCI]: {
+      heading: intl.get('guide.pci.heading'),
+      summary: intl.get('guide.pci.summary'),
+      sections: [
+        {
+          key: 'what',
+          title: intl.get('guide.pci.what.title'),
+          items: [
+            intl.get('guide.pci.what.item1'),
+            intl.get('guide.pci.what.item2'),
+          ],
+        },
+        {
+          key: 'prepare',
+          title: intl.get('guide.pci.prepare.title'),
+          items: [
+            intl.get('guide.pci.prepare.item1'),
+            intl.get('guide.pci.prepare.item2'),
+            intl.get('guide.pci.prepare.item3'),
+            intl.get('guide.pci.prepare.item4'),
+          ],
+          codeBlocks: [
+            {
+              title: intl.get('guide.pci.prepare.commandTitle'),
+              content: intl.get('guide.pci.prepare.command'),
+            },
+          ],
+        },
+        {
+          key: 'parameters',
+          title: intl.get('guide.pci.parameters.title'),
+          items: [
+            intl.get('guide.pci.parameters.item1'),
+            intl.get('guide.pci.parameters.item2'),
+            intl.get('guide.pci.parameters.item3'),
+          ],
+          codeBlocks: [
+            {
+              title: intl.get('guide.pci.parameters.commandTitle'),
+              content: intl.get('guide.pci.parameters.command'),
+            },
+          ],
+        },
+        {
+          key: 'example',
+          title: intl.get('guide.pci.example.title'),
+          description: intl.get('guide.pci.example.description'),
+          codeBlocks: [
+            {
+              title: intl.get('guide.pci.example.yamlTitle'),
+              content: intl.get('guide.pci.example.yaml'),
+            },
+          ],
+        },
+        {
+          key: 'notes',
+          title: intl.get('guide.pci.notes.title'),
+          items: [
+            intl.get('guide.pci.notes.item1'),
+            intl.get('guide.pci.notes.item2'),
+            intl.get('guide.pci.notes.item3'),
+          ],
+        },
+      ],
+      mappings: {
+        title: intl.get('guide.pci.mapping.title'),
+        items: [
+          {
+            label: intl.get('guide.pci.mapping.pciVendorSelector.label'),
+            description: intl.get('guide.pci.mapping.pciVendorSelector.description'),
+          },
+          {
+            label: intl.get('guide.pci.mapping.resourceName.label'),
+            description: intl.get('guide.pci.mapping.resourceName.description'),
+          },
+        ],
+      },
+    },
+    [GUIDE_KIND_USB]: {
+      heading: intl.get('guide.usb.heading'),
+      summary: intl.get('guide.usb.summary'),
+      sections: [
+        {
+          key: 'what',
+          title: intl.get('guide.usb.what.title'),
+          items: [
+            intl.get('guide.usb.what.item1'),
+            intl.get('guide.usb.what.item2'),
+          ],
+        },
+        {
+          key: 'prepare',
+          title: intl.get('guide.usb.prepare.title'),
+          items: [
+            intl.get('guide.usb.prepare.item1'),
+            intl.get('guide.usb.prepare.item2'),
+            intl.get('guide.usb.prepare.item3'),
+          ],
+        },
+        {
+          key: 'parameters',
+          title: intl.get('guide.usb.parameters.title'),
+          items: [
+            intl.get('guide.usb.parameters.item1'),
+            intl.get('guide.usb.parameters.item2'),
+            intl.get('guide.usb.parameters.item3'),
+          ],
+          codeBlocks: [
+            {
+              title: intl.get('guide.usb.parameters.commandTitle'),
+              content: intl.get('guide.usb.parameters.command'),
+            },
+          ],
+        },
+        {
+          key: 'example',
+          title: intl.get('guide.usb.example.title'),
+          description: intl.get('guide.usb.example.description'),
+          codeBlocks: [
+            {
+              title: intl.get('guide.usb.example.singleTitle'),
+              content: intl.get('guide.usb.example.singleYaml'),
+            },
+            {
+              title: intl.get('guide.usb.example.bundleTitle'),
+              content: intl.get('guide.usb.example.bundleYaml'),
+            },
+          ],
+        },
+        {
+          key: 'notes',
+          title: intl.get('guide.usb.notes.title'),
+          items: [
+            intl.get('guide.usb.notes.item1'),
+            intl.get('guide.usb.notes.item2'),
+            intl.get('guide.usb.notes.item3'),
+          ],
+        },
+      ],
+      mappings: {
+        title: intl.get('guide.usb.mapping.title'),
+        items: [
+          {
+            label: intl.get('guide.usb.mapping.resourceName.label'),
+            description: intl.get('guide.usb.mapping.resourceName.description'),
+          },
+          {
+            label: intl.get('guide.usb.mapping.vendor.label'),
+            description: intl.get('guide.usb.mapping.vendor.description'),
+          },
+          {
+            label: intl.get('guide.usb.mapping.product.label'),
+            description: intl.get('guide.usb.mapping.product.description'),
+          },
+        ],
+      },
+    },
+  })
+
+  renderGuideSection = section => {
+    return (
+      <div key={section.key} className={styles.guideSection}>
+        <Text className={styles.guideSectionTitle}>{section.title}</Text>
+        {section.description ? (
+          <Paragraph className={styles.guideSectionDescription}>
+            {section.description}
+          </Paragraph>
+        ) : null}
+        {section.items?.length ? (
+          <div className={styles.guideList}>
+            {section.items.map(item => (
+              <div key={item} className={styles.guideListItem}>
+                {item}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {section.codeBlocks?.length ? (
+          <div className={styles.guideCodeBlocks}>
+            {section.codeBlocks.map(codeBlock => (
+              <div key={codeBlock.title} className={styles.guideCodeCard}>
+                <Text className={styles.guideCodeTitle}>{codeBlock.title}</Text>
+                <pre className={styles.guideCodeBlock}>{codeBlock.content}</pre>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  renderGuideMapping = mappings => {
+    return (
+      <div className={styles.guideSection}>
+        <Text className={styles.guideSectionTitle}>{mappings.title}</Text>
+        <div className={styles.guideMappingList}>
+          {mappings.items.map(item => (
+            <div key={item.label} className={styles.guideMappingItem}>
+              <Text className={styles.guideMappingLabel}>{item.label}</Text>
+              <Text className={styles.guideMappingDescription}>{item.description}</Text>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  renderGuideDrawer = () => {
+    const { guideDrawerVisible, activeGuideKey } = this.state
+    const guideContent = this.getGuideContent()
+    const activeGuide = guideContent[activeGuideKey]
+
+    return (
+      <Drawer
+        title={intl.get('guide.title')}
+        open={guideDrawerVisible}
+        width={640}
+        onClose={this.closeGuide}
+      >
+        <div className={styles.guideDrawerBody}>
+          <div className={styles.guideDrawerHeader}>
+            <Text className={styles.guideAudience}>{intl.get('guide.audience')}</Text>
+            <Title level={4} className={styles.guideHeading}>
+              {activeGuide.heading}
+            </Title>
+            <Paragraph className={styles.guideSummary}>
+              {activeGuide.summary}
+            </Paragraph>
+            <Segmented
+              block
+              className={styles.guideSegmented}
+              value={activeGuideKey}
+              options={[
+                { label: intl.get('guide.chapter.pci'), value: GUIDE_KIND_PCI },
+                { label: intl.get('guide.chapter.usb'), value: GUIDE_KIND_USB },
+              ]}
+              onChange={value => this.setState({ activeGuideKey: value })}
+            />
+          </div>
+          <div className={styles.guideContent}>
+            {activeGuide.sections.map(this.renderGuideSection)}
+            {this.renderGuideMapping(activeGuide.mappings)}
+          </div>
+        </div>
+      </Drawer>
+    )
   }
 
   updatePCIField = (index, field, value) => {
@@ -506,6 +802,21 @@ export default class index extends Component {
     return defaultFeatureGates.map(gate => getFeatureGateMeta(gate).titleZh).join('、')
   }
 
+  renderRequiredFeatureGateList = () => {
+    return (
+      <div className={styles.featureGateRequiredList}>
+        {defaultFeatureGates.map(gate => {
+          const meta = getFeatureGateMeta(gate)
+          return (
+            <Tag key={gate} color="blue" className={styles.featureGateRequiredTag}>
+              {meta.titleZh} ({meta.value})
+            </Tag>
+          )
+        })}
+      </div>
+    )
+  }
+
   renderFeatureGateSummary = () => {
     const { featureGates } = this.state.config
 
@@ -527,7 +838,7 @@ export default class index extends Component {
                   </Text>
                 </div>
                 {isDefaultFeatureGate(gate) && (
-                  <Tag color="blue">{intl.get('featureGates.defaultBadge')}</Tag>
+                  <Tag color="blue">{intl.get('featureGates.requiredBadge')}</Tag>
                 )}
               </div>
               <Text type="secondary">{meta.descriptionZh}</Text>
@@ -544,9 +855,14 @@ export default class index extends Component {
       <Card
         title={intl.get('section.pci')}
         extra={
-          <Button type="dashed" icon={<PlusOutlined />} onClick={this.addPCIDevice}>
-            {intl.get('action.add')}
-          </Button>
+          <Space size={4} className={styles.cardExtraActions}>
+            <Button type="link" icon={<QuestionCircleOutlined />} onClick={() => this.openGuide(GUIDE_KIND_PCI)}>
+              {intl.get('action.viewGuide')}
+            </Button>
+            <Button type="dashed" icon={<PlusOutlined />} onClick={this.addPCIDevice}>
+              {intl.get('action.add')}
+            </Button>
+          </Space>
         }
       >
         {pciHostDevices.length === 0 ? (
@@ -585,9 +901,14 @@ export default class index extends Component {
       <Card
         title={intl.get('section.usb')}
         extra={
-          <Button type="dashed" icon={<PlusOutlined />} onClick={this.addUSBDevice}>
-            {intl.get('action.addDevice')}
-          </Button>
+          <Space size={4} className={styles.cardExtraActions}>
+            <Button type="link" icon={<QuestionCircleOutlined />} onClick={() => this.openGuide(GUIDE_KIND_USB)}>
+              {intl.get('action.viewGuide')}
+            </Button>
+            <Button type="dashed" icon={<PlusOutlined />} onClick={this.addUSBDevice}>
+              {intl.get('action.addDevice')}
+            </Button>
+          </Space>
         }
       >
         {usb.length === 0 ? (
@@ -711,11 +1032,16 @@ export default class index extends Component {
               <Text type="secondary">
                 {intl.get('featureGates.defaultEnabled')}: {this.getDefaultFeatureGateLabels()}
               </Text>
+              <Text type="secondary">{intl.get('featureGates.lockedHint')}</Text>
+            </div>
+            <div className={styles.featureGateRequiredBlock}>
+              <Text strong>{intl.get('featureGates.requiredTitle')}</Text>
+              {this.renderRequiredFeatureGateList()}
             </div>
             <Select
               mode="tags"
               className={styles.fullWidth}
-              value={config.featureGates}
+              value={this.getEditableFeatureGates(config.featureGates)}
               tokenSeparators={[',']}
               placeholder={intl.get('placeholder.featureGates')}
               options={FEATURE_GATE_OPTIONS}
@@ -723,6 +1049,7 @@ export default class index extends Component {
               filterOption={(input, option) =>
                 (option?.searchText || option?.data?.searchText || '').includes(input.toLowerCase())
               }
+              tagRender={this.renderFeatureGateTag}
               optionRender={option => (
                 <div className={styles.featureGateOption}>
                   <div className={styles.featureGateOptionHeader}>
@@ -733,7 +1060,7 @@ export default class index extends Component {
                       </Text>
                     </div>
                     {option.data.isDefault && (
-                      <Tag color="blue">{intl.get('featureGates.defaultBadge')}</Tag>
+                      <Tag color="blue">{intl.get('featureGates.requiredBadge')}</Tag>
                     )}
                   </div>
                   <Text type="secondary">{option.data.descriptionZh}</Text>
@@ -750,6 +1077,7 @@ export default class index extends Component {
           {this.renderPCISection()}
           {this.renderUSBSection()}
         </div>
+        {this.renderGuideDrawer()}
       </Spin>
     )
   }

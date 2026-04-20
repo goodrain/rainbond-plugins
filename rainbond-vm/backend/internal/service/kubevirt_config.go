@@ -12,6 +12,8 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
+var requiredFeatureGates = []string{"VMExport", "Snapshot", "HostDevices"}
+
 // KubeVirtConfigService reads and updates controlled KubeVirt configuration.
 type KubeVirtConfigService struct {
 	dynamicClient dynamic.Interface
@@ -78,6 +80,7 @@ func decodeKubeVirtConfig(obj *unstructured.Unstructured) model.KubeVirtConfigRe
 
 	resp.Phase, _, _ = unstructured.NestedString(obj.Object, "status", "phase")
 	resp.FeatureGates, _, _ = unstructured.NestedStringSlice(obj.Object, "spec", "configuration", "developerConfiguration", "featureGates")
+	resp.FeatureGates = normalizeFeatureGates(resp.FeatureGates)
 	resp.PCIHostDevices = decodePCIHostDevices(obj)
 	resp.USB = decodeUSBHostDevices(obj)
 	resp.Conditions = decodeConditions(obj)
@@ -198,8 +201,19 @@ func normalizeUpdate(req model.UpdateKubeVirtConfigRequest) model.UpdateKubeVirt
 }
 
 func normalizeFeatureGates(featureGates []string) []string {
-	result := make([]string, 0, len(featureGates))
-	seen := make(map[string]struct{}, len(featureGates))
+	result := make([]string, 0, len(requiredFeatureGates)+len(featureGates))
+	seen := make(map[string]struct{}, len(requiredFeatureGates)+len(featureGates))
+	for _, gate := range requiredFeatureGates {
+		trimmed := strings.TrimSpace(gate)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		result = append(result, trimmed)
+	}
 	for _, gate := range featureGates {
 		trimmed := strings.TrimSpace(gate)
 		if trimmed == "" {

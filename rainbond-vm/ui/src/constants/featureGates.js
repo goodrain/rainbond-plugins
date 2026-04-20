@@ -377,6 +377,18 @@ function isDefaultFeatureGate(value) {
   return defaultFeatureGates.includes(value)
 }
 
+function mergeRequiredFeatureGates(values = []) {
+  const normalizedValues = Array.isArray(values)
+    ? values
+      .map(value => (typeof value === 'string' ? value.trim() : ''))
+      .filter(Boolean)
+    : []
+  const uniqueValues = Array.from(new Set(normalizedValues))
+  const optionalValues = uniqueValues.filter(value => !isDefaultFeatureGate(value))
+
+  return [...defaultFeatureGates, ...optionalValues]
+}
+
 function getFeatureGateMeta(value) {
   const normalizedValue = typeof value === 'string' ? value.trim() : ''
   if (!normalizedValue) {
@@ -415,13 +427,20 @@ function buildFeatureGateOptions() {
     }))
 }
 
-const featureGateModule = {
+export {
   featureGateCatalog,
   defaultFeatureGates,
+  mergeRequiredFeatureGates,
   isDefaultFeatureGate,
   getFeatureGateMeta,
   buildFeatureGateOptions,
 }
 
-module.exports = featureGateModule
-module.exports.default = featureGateModule
+export default {
+  featureGateCatalog,
+  defaultFeatureGates,
+  mergeRequiredFeatureGates,
+  isDefaultFeatureGate,
+  getFeatureGateMeta,
+  buildFeatureGateOptions,
+}
