@@ -10,6 +10,10 @@ const (
 
 	CDICRDName = "cdis.cdi.kubevirt.io"
 	CDIName    = "cdi"
+
+	PrometheusNamespace     = "rbd-system"
+	PrometheusConfigMapName = "prometheus-config"
+	PrometheusPodSelector   = "name=rbd-monitor"
 )
 
 var (

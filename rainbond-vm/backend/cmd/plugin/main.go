@@ -13,6 +13,7 @@ import (
 	"github.com/goodrain/rainbond-vm/backend/internal/httpapi"
 	"github.com/goodrain/rainbond-vm/backend/internal/kube"
 	"github.com/goodrain/rainbond-vm/backend/internal/provisioner"
+	"github.com/goodrain/rainbond-vm/backend/internal/reconciler"
 	"github.com/goodrain/rainbond-vm/backend/internal/service"
 	"github.com/goodrain/rainbond-vm/backend/internal/watcher"
 	"github.com/goodrain/rainbond-vm/backend/pkg/server"
@@ -55,10 +56,22 @@ func main() {
 	kubeVirtConfigSvc := service.NewKubeVirtConfigService(clients.Dynamic)
 	apiHandler := httpapi.New(statusSvc, kubeVirtConfigSvc)
 	crdWatcher := watcher.NewCRDWatcher(clients.CRD, provisionerSvc, logger)
+	prometheusReconciler := reconciler.NewPrometheusConfigReconciler(reconciler.Config{
+		KubeClient:           clients.Kube,
+		InstallStatusGetter:  statusSvc,
+		KubeVirtConfigGetter: kubeVirtConfigSvc,
+		Logger:               logger,
+	})
 
 	go func() {
 		if err := crdWatcher.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.WithError(err).Fatal("CRD watcher failed")
+		}
+	}()
+
+	go func() {
+		if err := prometheusReconciler.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.WithError(err).Fatal("Prometheus reconciler failed")
 		}
 	}()
 

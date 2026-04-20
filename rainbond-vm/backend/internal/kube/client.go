@@ -3,6 +3,7 @@ package kube
 import (
 	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -10,6 +11,7 @@ import (
 // Clients bundles the Kubernetes clients used by the plugin backend.
 type Clients struct {
 	Config  *rest.Config
+	Kube    kubernetes.Interface
 	Dynamic dynamic.Interface
 	CRD     apiextensionsclient.Interface
 }
@@ -24,6 +26,10 @@ func NewRestConfig(kubeconfig string) (*rest.Config, error) {
 
 // NewClients constructs all Kubernetes clients used by the plugin.
 func NewClients(restConfig *rest.Config) (*Clients, error) {
+	kubeClient, err := kubernetes.NewForConfig(restConfig)
+	if err != nil {
+		return nil, err
+	}
 	dynamicClient, err := dynamic.NewForConfig(restConfig)
 	if err != nil {
 		return nil, err
@@ -35,6 +41,7 @@ func NewClients(restConfig *rest.Config) (*Clients, error) {
 
 	return &Clients{
 		Config:  restConfig,
+		Kube:    kubeClient,
 		Dynamic: dynamicClient,
 		CRD:     crdClient,
 	}, nil
