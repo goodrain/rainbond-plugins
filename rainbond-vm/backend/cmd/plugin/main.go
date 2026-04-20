@@ -54,7 +54,10 @@ func main() {
 	provisionerSvc := provisioner.New(clients.Dynamic)
 	statusSvc := service.NewInstallStatusService(clients.CRD, clients.Dynamic)
 	kubeVirtConfigSvc := service.NewKubeVirtConfigService(clients.Dynamic)
-	apiHandler := httpapi.New(statusSvc, kubeVirtConfigSvc)
+	vmMonitorSvc := service.NewVMMonitorService(service.VMMonitorServiceConfig{
+		Logger: logger,
+	})
+	apiHandler := httpapi.New(statusSvc, kubeVirtConfigSvc, vmMonitorSvc)
 	crdWatcher := watcher.NewCRDWatcher(clients.CRD, provisionerSvc, logger)
 	prometheusReconciler := reconciler.NewPrometheusConfigReconciler(reconciler.Config{
 		KubeClient:           clients.Kube,

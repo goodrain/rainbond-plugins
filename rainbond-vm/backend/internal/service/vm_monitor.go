@@ -1,0 +1,279 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/goodrain/rainbond-vm/backend/internal/model"
+	"github.com/sirupsen/logrus"
+)
+
+const defaultPrometheusURL = "http://rbd-monitor:9999"
+
+var ErrUnknownMetricKey = errors.New("unknown vm monitor metric key")
+
+type vmMetricDefinition struct {
+	Title string
+	Unit  string
+	Query func(filter string) string
+}
+
+var vmMetricDefinitions = map[string]vmMetricDefinition{
+	"cpu_usage": {
+		Title: "CPU使用量",
+		Unit:  "cores",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_cpu_usage_seconds_total{%s}[5m])) by (name, namespace)`, filter)
+		},
+	},
+	"memory_used": {
+		Title: "内存使用量",
+		Unit:  "bytes",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`vmi:kubevirt_vmi_memory_used_bytes:sum{%s}`, filter)
+		},
+	},
+	"network_receive": {
+		Title: "传入流量",
+		Unit:  "B/s",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_network_receive_bytes_total{%s}[5m])) by (name, namespace, interface)`, filter)
+		},
+	},
+	"network_transmit": {
+		Title: "传出流量",
+		Unit:  "B/s",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_network_transmit_bytes_total{%s}[5m])) by (name, namespace, interface)`, filter)
+		},
+	},
+	"storage_read_bytes": {
+		Title: "磁盘读流量",
+		Unit:  "B/s",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_read_traffic_bytes_total{%s}[5m])) by (name, namespace, drive)`, filter)
+		},
+	},
+	"storage_write_bytes": {
+		Title: "磁盘写流量",
+		Unit:  "B/s",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_write_traffic_bytes_total{%s}[5m])) by (name, namespace, drive)`, filter)
+		},
+	},
+	"storage_read_iops": {
+		Title: "读IOPS",
+		Unit:  "ops/s",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_iops_read_total{%s}[5m])) by (name, namespace, drive)`, filter)
+		},
+	},
+	"storage_write_iops": {
+		Title: "写IOPS",
+		Unit:  "ops/s",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_iops_write_total{%s}[5m])) by (name, namespace, drive)`, filter)
+		},
+	},
+	"filesystem_used_bytes": {
+		Title: "文件系统使用量",
+		Unit:  "bytes",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`kubevirt_vmi_filesystem_used_bytes{%s}`, filter)
+		},
+	},
+	"filesystem_usage_percent": {
+		Title: "文件系统使用率",
+		Unit:  "%",
+		Query: func(filter string) string {
+			return fmt.Sprintf(`100 * kubevirt_vmi_filesystem_used_bytes{%[1]s} / kubevirt_vmi_filesystem_capacity_bytes{%[1]s}`, filter)
+		},
+	},
+}
+
+// VMMonitorServiceConfig holds dependencies for VM monitor querying.
+type VMMonitorServiceConfig struct {
+	PrometheusURL string
+	HTTPClient    *http.Client
+	Logger        *logrus.Logger
+}
+
+// VMMonitorService queries Prometheus-backed VM monitoring data.
+type VMMonitorService struct {
+	prometheusURL string
+	httpClient    *http.Client
+	logger        *logrus.Logger
+}
+
+// NewVMMonitorService creates a new VM monitor service.
+func NewVMMonitorService(cfg VMMonitorServiceConfig) *VMMonitorService {
+	promURL := strings.TrimRight(cfg.PrometheusURL, "/")
+	if promURL == "" {
+		promURL = strings.TrimRight(os.Getenv("PROMETHEUS_URL"), "/")
+	}
+	if promURL == "" {
+		promURL = defaultPrometheusURL
+	}
+
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
+	}
+
+	logger := cfg.Logger
+	if logger == nil {
+		logger = logrus.New()
+	}
+
+	return &VMMonitorService{
+		prometheusURL: promURL,
+		httpClient:    httpClient,
+		logger:        logger,
+	}
+}
+
+// QueryRange queries VM monitoring data for the given metric key and time range.
+func (s *VMMonitorService) QueryRange(ctx context.Context, req model.VMMonitorQueryRangeRequest) (model.VMMonitorQueryRangeResponse, error) {
+	definition, ok := vmMetricDefinitions[req.MetricKey]
+	if !ok {
+		return model.VMMonitorQueryRangeResponse{}, ErrUnknownMetricKey
+	}
+
+	query := definition.Query(buildVMServiceAliasFilter(req.ServiceAlias))
+	promResp, err := s.queryRange(ctx, query, req.Start, req.End, req.Step)
+	if err != nil {
+		return model.VMMonitorQueryRangeResponse{}, err
+	}
+
+	return model.VMMonitorQueryRangeResponse{
+		MetricKey: req.MetricKey,
+		Title:     definition.Title,
+		Unit:      definition.Unit,
+		Series:    normalizePrometheusSeries(promResp.Data.Result),
+	}, nil
+}
+
+func buildVMServiceAliasFilter(serviceAlias string) string {
+	return fmt.Sprintf(`kubernetes_vmi_label_service_alias=%q`, serviceAlias)
+}
+
+func (s *VMMonitorService) queryRange(ctx context.Context, query string, start, end int64, step string) (prometheusQueryRangeResponse, error) {
+	endpoint, err := url.Parse(s.prometheusURL + "/api/v1/query_range")
+	if err != nil {
+		return prometheusQueryRangeResponse{}, err
+	}
+
+	params := endpoint.Query()
+	params.Set("query", query)
+	params.Set("start", strconv.FormatInt(start, 10))
+	params.Set("end", strconv.FormatInt(end, 10))
+	params.Set("step", step)
+	endpoint.RawQuery = params.Encode()
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), http.NoBody)
+	if err != nil {
+		return prometheusQueryRangeResponse{}, err
+	}
+
+	resp, err := s.httpClient.Do(httpReq)
+	if err != nil {
+		return prometheusQueryRangeResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return prometheusQueryRangeResponse{}, fmt.Errorf("prometheus query_range returned status %d", resp.StatusCode)
+	}
+
+	var payload prometheusQueryRangeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return prometheusQueryRangeResponse{}, err
+	}
+	if payload.Status != "success" {
+		return prometheusQueryRangeResponse{}, fmt.Errorf("prometheus query_range failed with status %s", payload.Status)
+	}
+	return payload, nil
+}
+
+type prometheusQueryRangeResponse struct {
+	Status string                   `json:"status"`
+	Data   prometheusQueryRangeData `json:"data"`
+}
+
+type prometheusQueryRangeData struct {
+	ResultType string                   `json:"resultType"`
+	Result     []prometheusMatrixResult `json:"result"`
+}
+
+type prometheusMatrixResult struct {
+	Metric map[string]string `json:"metric"`
+	Values [][2]any          `json:"values"`
+}
+
+func normalizePrometheusSeries(results []prometheusMatrixResult) []model.VMMonitorSeries {
+	series := make([]model.VMMonitorSeries, 0, len(results))
+	for _, result := range results {
+		points := make([][2]float64, 0, len(result.Values))
+		for _, pair := range result.Values {
+			timestamp, ok := pair[0].(float64)
+			if !ok {
+				continue
+			}
+
+			valueString, ok := pair[1].(string)
+			if !ok {
+				continue
+			}
+			value, err := strconv.ParseFloat(valueString, 64)
+			if err != nil {
+				continue
+			}
+			points = append(points, [2]float64{timestamp, value})
+		}
+
+		series = append(series, model.VMMonitorSeries{
+			Name:   buildSeriesName(result.Metric),
+			Points: points,
+		})
+	}
+	return series
+}
+
+func buildSeriesName(metric map[string]string) string {
+	name := strings.TrimSpace(metric["name"])
+	iface := strings.TrimSpace(metric["interface"])
+	drive := strings.TrimSpace(metric["drive"])
+	diskName := strings.TrimSpace(metric["disk_name"])
+	mountPoint := strings.TrimSpace(metric["mount_point"])
+
+	switch {
+	case name != "" && iface != "":
+		return fmt.Sprintf("%s / %s", name, iface)
+	case name != "" && drive != "":
+		return fmt.Sprintf("%s / %s", name, drive)
+	case name != "" && diskName != "":
+		return fmt.Sprintf("%s / %s", name, diskName)
+	case name != "" && mountPoint != "":
+		return fmt.Sprintf("%s / %s", name, mountPoint)
+	case name != "":
+		return name
+	case iface != "":
+		return iface
+	case drive != "":
+		return drive
+	case diskName != "":
+		return diskName
+	case mountPoint != "":
+		return mountPoint
+	default:
+		return "series"
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/goodrain/rainbond-vm/backend/internal/model"
+	"github.com/goodrain/rainbond-vm/backend/internal/service"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -24,6 +25,7 @@ func TestInstallStatusHandler(t *testing.T) {
 			},
 		},
 		&stubKubeVirtConfigService{},
+		stubVMMonitorService{},
 	)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/install/status", nil)
@@ -51,6 +53,64 @@ func TestInstallStatusHandler(t *testing.T) {
 	}
 }
 
+func TestHandleVMMonitorQueryRange(t *testing.T) {
+	handler := New(
+		stubInstallStatusService{},
+		&stubKubeVirtConfigService{},
+		stubVMMonitorService{
+			response: model.VMMonitorQueryRangeResponse{
+				MetricKey: "cpu_usage",
+				Title:     "CPU使用量",
+				Unit:      "cores",
+				Series: []model.VMMonitorSeries{
+					{
+						Name: "demo-vmi",
+						Points: [][2]float64{
+							{1713582000, 0.12},
+						},
+					},
+				},
+			},
+		},
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/vm/monitor/query_range?service_alias=demo-vm&metric_key=cpu_usage&start=1713582000&end=1713585600&step=60s", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+}
+
+func TestHandleVMMonitorQueryRangeRejectsMissingMetricKey(t *testing.T) {
+	handler := New(stubInstallStatusService{}, &stubKubeVirtConfigService{}, stubVMMonitorService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/vm/monitor/query_range?service_alias=demo-vm", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+}
+
+func TestHandleVMMonitorQueryRangeRejectsUnknownMetricKey(t *testing.T) {
+	handler := New(
+		stubInstallStatusService{},
+		&stubKubeVirtConfigService{},
+		stubVMMonitorService{err: service.ErrUnknownMetricKey},
+	)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/vm/monitor/query_range?service_alias=demo-vm&metric_key=bad&start=1713582000&end=1713585600&step=60s", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec.Code)
+	}
+}
+
 func TestGetKubeVirtConfigHandler(t *testing.T) {
 	handler := New(
 		stubInstallStatusService{},
@@ -60,6 +120,7 @@ func TestGetKubeVirtConfigHandler(t *testing.T) {
 				FeatureGates:   []string{"Snapshot"},
 			},
 		},
+		stubVMMonitorService{},
 	)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/kubevirt/config", nil)
@@ -78,7 +139,7 @@ func TestPutKubeVirtConfigHandler(t *testing.T) {
 			FeatureGates:   []string{"Snapshot"},
 		},
 	}
-	handler := New(stubInstallStatusService{}, configSvc)
+	handler := New(stubInstallStatusService{}, configSvc, stubVMMonitorService{})
 
 	body := bytes.NewBufferString(`{"featureGates":["Snapshot","Snapshot"],"pciHostDevices":[],"usb":[]}`)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/kubevirt/config", body)
@@ -95,7 +156,7 @@ func TestPutKubeVirtConfigHandler(t *testing.T) {
 }
 
 func TestPutKubeVirtConfigHandlerRejectsInvalidJSON(t *testing.T) {
-	handler := New(stubInstallStatusService{}, &stubKubeVirtConfigService{})
+	handler := New(stubInstallStatusService{}, &stubKubeVirtConfigService{}, stubVMMonitorService{})
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/kubevirt/config", bytes.NewBufferString("{"))
 	req.Header.Set("Content-Type", "application/json")
@@ -113,6 +174,7 @@ func TestPutKubeVirtConfigHandlerReturnsNotFound(t *testing.T) {
 		&stubKubeVirtConfigService{
 			updateErr: apierrors.NewNotFound(schema.GroupResource{Group: "kubevirt.io", Resource: "kubevirts"}, "kubevirt"),
 		},
+		stubVMMonitorService{},
 	)
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/kubevirt/config", bytes.NewBufferString(`{"featureGates":[],"pciHostDevices":[],"usb":[]}`))
@@ -149,6 +211,20 @@ func (s *stubKubeVirtConfigService) Update(_ context.Context, req model.UpdateKu
 	s.lastRequest = req
 	if s.updateErr != nil {
 		return model.KubeVirtConfigResponse{}, s.updateErr
+	}
+	return s.response, nil
+}
+
+type stubVMMonitorService struct {
+	response model.VMMonitorQueryRangeResponse
+	err      error
+	lastReq  model.VMMonitorQueryRangeRequest
+}
+
+func (s stubVMMonitorService) QueryRange(_ context.Context, req model.VMMonitorQueryRangeRequest) (model.VMMonitorQueryRangeResponse, error) {
+	s.lastReq = req
+	if s.err != nil {
+		return model.VMMonitorQueryRangeResponse{}, s.err
 	}
 	return s.response, nil
 }

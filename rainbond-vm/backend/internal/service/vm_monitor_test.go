@@ -1,0 +1,173 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/goodrain/rainbond-vm/backend/internal/model"
+)
+
+func TestVMMonitorRejectsUnknownMetricKey(t *testing.T) {
+	svc := NewVMMonitorService(VMMonitorServiceConfig{})
+
+	_, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "unknown_metric",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err == nil {
+		t.Fatal("expected unknown metric key to fail")
+	}
+}
+
+func TestVMMonitorBuildsPrometheusQueryFromServiceAlias(t *testing.T) {
+	var capturedQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedQuery = r.URL.Query().Get("query")
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result:     []prometheusMatrixResult{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	_, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "cpu_usage",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if !strings.Contains(capturedQuery, `kubernetes_vmi_label_service_alias="demo-vm"`) {
+		t.Fatalf("expected service_alias label in query, got %q", capturedQuery)
+	}
+	if !strings.Contains(capturedQuery, "kubevirt_vmi_cpu_usage_seconds_total") {
+		t.Fatalf("expected cpu metric in query, got %q", capturedQuery)
+	}
+}
+
+func TestVMMonitorNormalizesPrometheusMatrix(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result: []prometheusMatrixResult{
+					{
+						Metric: map[string]string{
+							"name": "demo-vmi",
+						},
+						Values: [][2]any{
+							{float64(1713582000), "0.12"},
+							{float64(1713582060), "0.15"},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	resp, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "cpu_usage",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if resp.MetricKey != "cpu_usage" {
+		t.Fatalf("expected metric key cpu_usage, got %q", resp.MetricKey)
+	}
+	if resp.Title == "" {
+		t.Fatal("expected title to be set")
+	}
+	if len(resp.Series) != 1 {
+		t.Fatalf("expected one series, got %#v", resp.Series)
+	}
+	if resp.Series[0].Name != "demo-vmi" {
+		t.Fatalf("expected series name demo-vmi, got %#v", resp.Series[0])
+	}
+	if len(resp.Series[0].Points) != 2 {
+		t.Fatalf("expected two points, got %#v", resp.Series[0].Points)
+	}
+	if resp.Series[0].Points[0][0] != 1713582000 || resp.Series[0].Points[0][1] != 0.12 {
+		t.Fatalf("unexpected first point %#v", resp.Series[0].Points[0])
+	}
+}
+
+func writePrometheusSuccess(t *testing.T, w http.ResponseWriter, payload prometheusQueryRangeResponse) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		t.Fatalf("encode prometheus response: %v", err)
+	}
+}
+
+func TestVMMonitorEncodesQueryRangeParameters(t *testing.T) {
+	var captured url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured = r.URL.Query()
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result:     []prometheusMatrixResult{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	_, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "network_receive",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "30s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if captured.Get("start") != "1713582000" {
+		t.Fatalf("expected start to be encoded, got %#v", captured)
+	}
+	if captured.Get("end") != "1713585600" {
+		t.Fatalf("expected end to be encoded, got %#v", captured)
+	}
+	if captured.Get("step") != "30s" {
+		t.Fatalf("expected step to be encoded, got %#v", captured)
+	}
+}

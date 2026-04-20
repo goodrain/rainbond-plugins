@@ -26,3 +26,11 @@ export async function updateKubeVirtConfig(baseInfo, data) {
   })
   return unwrap(response)
 }
+
+export async function fetchVMMonitorRange(baseInfo, params) {
+  const response = await request(`${getBasePath(baseInfo)}/api/v1/vm/monitor/query_range`, {
+    method: 'get',
+    params,
+  })
+  return unwrap(response)
+}
