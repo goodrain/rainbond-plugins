@@ -8,14 +8,12 @@ const {
 } = require('../src/constants/featureGates')
 
 test('exposes the plugin default feature gates with Chinese metadata', () => {
-  assert.deepEqual(defaultFeatureGates, ['VMExport', 'Snapshot', 'HostDevices'])
+  assert.deepEqual(defaultFeatureGates, ['VMExport', 'HostDevices'])
 
   const vmExport = getFeatureGateMeta('VMExport')
-  const snapshot = getFeatureGateMeta('Snapshot')
   const hostDevices = getFeatureGateMeta('HostDevices')
 
   assert.equal(vmExport.titleZh, '虚拟机导出')
-  assert.equal(snapshot.titleZh, '虚拟机快照')
   assert.equal(hostDevices.titleZh, '宿主机直通设备')
 })
 

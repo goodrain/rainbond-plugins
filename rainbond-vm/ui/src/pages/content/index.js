@@ -6,7 +6,6 @@ import {
   Empty,
   Input,
   notification,
-  Select,
   Segmented,
   Space,
   Spin,
@@ -26,17 +25,13 @@ import {
   updateKubeVirtConfig,
 } from '../../api'
 import {
-  buildFeatureGateOptions,
   defaultFeatureGates,
   getFeatureGateMeta,
-  isDefaultFeatureGate,
-  mergeRequiredFeatureGates,
 } from '../../constants/featureGates'
 import styles from './index.less'
 
 const { Paragraph, Text, Title } = Typography
 const AUTO_REFRESH_INTERVAL = 10000
-const FEATURE_GATE_OPTIONS = buildFeatureGateOptions()
 const GUIDE_KIND_PCI = 'pci'
 const GUIDE_KIND_USB = 'usb'
 
@@ -54,7 +49,7 @@ export default class index extends Component {
       installStatus: null,
       loadIssues: [],
       lastSyncedEditableConfig: {
-        featureGates: mergeRequiredFeatureGates([]),
+        featureGates: [],
         pciHostDevices: [],
         usb: [],
       },
@@ -62,7 +57,7 @@ export default class index extends Component {
         kubevirtExists: false,
         phase: '',
         conditions: [],
-        featureGates: mergeRequiredFeatureGates([]),
+        featureGates: [],
         pciHostDevices: [],
         usb: [],
       },
@@ -98,13 +93,13 @@ export default class index extends Component {
     kubevirtExists: !!config?.kubevirtExists,
     phase: config?.phase || '',
     conditions: config?.conditions || [],
-    featureGates: mergeRequiredFeatureGates(config?.featureGates || []),
+    featureGates: config?.featureGates || [],
     pciHostDevices: config?.pciHostDevices || [],
     usb: config?.usb || [],
   })
 
   getEditableConfig = config => ({
-    featureGates: mergeRequiredFeatureGates(config?.featureGates || []),
+    featureGates: config?.featureGates || [],
     pciHostDevices: config?.pciHostDevices || [],
     usb: config?.usb || [],
   })
@@ -342,42 +337,6 @@ export default class index extends Component {
     } finally {
       this.loadingData = false
     }
-  }
-
-  handleFeatureGatesChange = featureGates => {
-    this.setState(prevState => ({
-      config: {
-        ...prevState.config,
-        featureGates: mergeRequiredFeatureGates(featureGates),
-      },
-    }))
-  }
-
-  getEditableFeatureGates = featureGates => {
-    return mergeRequiredFeatureGates(featureGates).filter(gate => !isDefaultFeatureGate(gate))
-  }
-
-  renderFeatureGateTag = ({ label, value, onClose }) => {
-    const isRequired = isDefaultFeatureGate(value)
-    return (
-      <Tag
-        closable={!isRequired}
-        color={isRequired ? 'blue' : 'default'}
-        onClose={event => {
-          if (isRequired) {
-            event.preventDefault()
-            return
-          }
-          onClose?.(event)
-        }}
-        onMouseDown={event => {
-          event.preventDefault()
-          event.stopPropagation()
-        }}
-      >
-        {label}
-      </Tag>
-    )
   }
 
   openGuide = guideKey => {
@@ -817,38 +776,6 @@ export default class index extends Component {
     )
   }
 
-  renderFeatureGateSummary = () => {
-    const { featureGates } = this.state.config
-
-    if (!featureGates.length) {
-      return <Text type="secondary">{intl.get('featureGates.empty')}</Text>
-    }
-
-    return (
-      <div className={styles.featureGateSummaryList}>
-        {featureGates.map(gate => {
-          const meta = getFeatureGateMeta(gate)
-          return (
-            <div key={gate} className={styles.featureGateSummaryCard}>
-              <div className={styles.featureGateSummaryHeader}>
-                <div className={styles.featureGateTitleBlock}>
-                  <Text strong>{meta.titleZh}</Text>
-                  <Text type="secondary" className={styles.featureGateCode}>
-                    {meta.value}
-                  </Text>
-                </div>
-                {isDefaultFeatureGate(gate) && (
-                  <Tag color="blue">{intl.get('featureGates.requiredBadge')}</Tag>
-                )}
-              </div>
-              <Text type="secondary">{meta.descriptionZh}</Text>
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-
   renderPCISection = () => {
     const { pciHostDevices } = this.state.config
     return (
@@ -964,7 +891,7 @@ export default class index extends Component {
   }
 
   render() {
-    const { loading, saving, installStatus, loadIssues, config } = this.state
+    const { loading, saving, installStatus, loadIssues } = this.state
     const canSave = !!installStatus?.kubevirtCRExists && loadIssues.length === 0
     const healthStatus = this.getHealthStatus()
     const healthBadgeClassName = {
@@ -1032,45 +959,11 @@ export default class index extends Component {
               <Text type="secondary">
                 {intl.get('featureGates.defaultEnabled')}: {this.getDefaultFeatureGateLabels()}
               </Text>
-              <Text type="secondary">{intl.get('featureGates.lockedHint')}</Text>
+              <Text type="secondary">{intl.get('featureGates.readonlyHint')}</Text>
             </div>
             <div className={styles.featureGateRequiredBlock}>
-              <Text strong>{intl.get('featureGates.requiredTitle')}</Text>
+              <Text strong>{intl.get('featureGates.readonlyTitle')}</Text>
               {this.renderRequiredFeatureGateList()}
-            </div>
-            <Select
-              mode="tags"
-              className={styles.fullWidth}
-              value={this.getEditableFeatureGates(config.featureGates)}
-              tokenSeparators={[',']}
-              placeholder={intl.get('placeholder.featureGates')}
-              options={FEATURE_GATE_OPTIONS}
-              optionFilterProp="label"
-              filterOption={(input, option) =>
-                (option?.searchText || option?.data?.searchText || '').includes(input.toLowerCase())
-              }
-              tagRender={this.renderFeatureGateTag}
-              optionRender={option => (
-                <div className={styles.featureGateOption}>
-                  <div className={styles.featureGateOptionHeader}>
-                    <div className={styles.featureGateTitleBlock}>
-                      <Text strong>{option.data.titleZh}</Text>
-                      <Text type="secondary" className={styles.featureGateCode}>
-                        {option.data.value}
-                      </Text>
-                    </div>
-                    {option.data.isDefault && (
-                      <Tag color="blue">{intl.get('featureGates.requiredBadge')}</Tag>
-                    )}
-                  </div>
-                  <Text type="secondary">{option.data.descriptionZh}</Text>
-                </div>
-              )}
-              onChange={this.handleFeatureGatesChange}
-            />
-            <div className={styles.featureGateSelectedBlock}>
-              <Text strong>{intl.get('featureGates.selected')}</Text>
-              {this.renderFeatureGateSummary()}
             </div>
           </Card>
 

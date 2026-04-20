@@ -366,7 +366,7 @@ const featureGateCatalog = [
   },
 ]
 
-const defaultFeatureGates = ['VMExport', 'Snapshot', 'HostDevices']
+const defaultFeatureGates = ['VMExport', 'HostDevices']
 
 const featureGateMap = featureGateCatalog.reduce((result, item) => {
   result[item.value] = item
@@ -375,18 +375,6 @@ const featureGateMap = featureGateCatalog.reduce((result, item) => {
 
 function isDefaultFeatureGate(value) {
   return defaultFeatureGates.includes(value)
-}
-
-function mergeRequiredFeatureGates(values = []) {
-  const normalizedValues = Array.isArray(values)
-    ? values
-      .map(value => (typeof value === 'string' ? value.trim() : ''))
-      .filter(Boolean)
-    : []
-  const uniqueValues = Array.from(new Set(normalizedValues))
-  const optionalValues = uniqueValues.filter(value => !isDefaultFeatureGate(value))
-
-  return [...defaultFeatureGates, ...optionalValues]
 }
 
 function getFeatureGateMeta(value) {
@@ -430,7 +418,6 @@ function buildFeatureGateOptions() {
 export {
   featureGateCatalog,
   defaultFeatureGates,
-  mergeRequiredFeatureGates,
   isDefaultFeatureGate,
   getFeatureGateMeta,
   buildFeatureGateOptions,
@@ -439,7 +426,6 @@ export {
 export default {
   featureGateCatalog,
   defaultFeatureGates,
-  mergeRequiredFeatureGates,
   isDefaultFeatureGate,
   getFeatureGateMeta,
   buildFeatureGateOptions,
