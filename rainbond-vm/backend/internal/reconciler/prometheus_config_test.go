@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/goodrain/rainbond-vm/backend/internal/model"
+	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -117,11 +118,25 @@ func TestReconcileInsertsManagedBlock(t *testing.T) {
 	if !strings.Contains(promConfig, "job_name: kubevirt-vm") {
 		t.Fatalf("expected kubevirt-vm scrape job, got %q", promConfig)
 	}
+	if !strings.Contains(promConfig, "role: endpoints") {
+		t.Fatalf("expected endpoints discovery role, got %q", promConfig)
+	}
+	if !strings.Contains(promConfig, "__meta_kubernetes_service_label_prometheus_kubevirt_io") {
+		t.Fatalf("expected service label based filtering, got %q", promConfig)
+	}
+	if !strings.Contains(promConfig, "\n  # BEGIN rainbond-vm managed") {
+		t.Fatalf("expected managed block to remain indented under scrape_configs, got %q", promConfig)
+	}
 	if !strings.Contains(promConfig, "# END rainbond-vm managed") {
 		t.Fatalf("expected managed block end marker, got %q", promConfig)
 	}
 	if !strings.Contains(promConfig, "job_name: existing") {
 		t.Fatalf("expected existing scrape jobs to remain, got %q", promConfig)
+	}
+
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(promConfig), &parsed); err != nil {
+		t.Fatalf("expected generated prometheus config to be valid yaml, got err=%v config=%q", err, promConfig)
 	}
 }
 

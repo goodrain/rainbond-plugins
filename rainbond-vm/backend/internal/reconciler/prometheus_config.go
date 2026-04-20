@@ -156,32 +156,30 @@ func (r *PrometheusConfigReconciler) syncPrometheusConfig(ctx context.Context) e
 
 func renderManagedBlock() string {
 	return strings.Join([]string{
-		managedBlockStart,
-		"- job_name: kubevirt-vm",
-		"  scrape_interval: 15s",
-		"  scrape_timeout: 10s",
-		"  metrics_path: /metrics",
-		"  scheme: https",
-		"  kubernetes_sd_configs:",
-		"    - role: pod",
-		"  bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
-		"  tls_config:",
-		"    ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
-		"    insecure_skip_verify: true",
-		"  relabel_configs:",
-		"    - source_labels: [__meta_kubernetes_namespace]",
-		"      regex: rbd-plugins",
-		"      action: keep",
-		"    - source_labels: [__meta_kubernetes_pod_label_kubevirt_io]",
-		"      regex: virt-handler",
-		"      action: keep",
-		"    - source_labels: [__meta_kubernetes_pod_phase]",
-		"      regex: Running",
-		"      action: keep",
-		"    - source_labels: [__meta_kubernetes_pod_container_port_name]",
-		"      regex: metrics",
-		"      action: keep",
-		managedBlockEnd,
+		"  " + managedBlockStart,
+		"  - job_name: kubevirt-vm",
+		"    honor_labels: true",
+		"    scrape_interval: 15s",
+		"    scrape_timeout: 10s",
+		"    metrics_path: /metrics",
+		"    scheme: https",
+		"    kubernetes_sd_configs:",
+		"      - role: endpoints",
+		"    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
+		"    tls_config:",
+		"      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+		"      insecure_skip_verify: true",
+		"    relabel_configs:",
+		"      - source_labels: [__meta_kubernetes_namespace]",
+		"        regex: rbd-plugins",
+		"        action: keep",
+		"      - source_labels: [__meta_kubernetes_service_label_prometheus_kubevirt_io]",
+		"        regex: true",
+		"        action: keep",
+		"      - source_labels: [__meta_kubernetes_endpoint_port_name]",
+		"        regex: metrics",
+		"        action: keep",
+		"  " + managedBlockEnd,
 	}, "\n")
 }
 
@@ -189,8 +187,25 @@ func upsertManagedBlock(current, managedBlock string) string {
 	start := strings.Index(current, managedBlockStart)
 	end := strings.Index(current, managedBlockEnd)
 	if start >= 0 && end >= 0 && end >= start {
+		lineStart := strings.LastIndex(current[:start], "\n")
+		if lineStart == -1 {
+			lineStart = 0
+		} else {
+			lineStart += 1
+		}
+
 		end += len(managedBlockEnd)
-		replaced := current[:start] + managedBlock + current[end:]
+		lineEnd := strings.Index(current[end:], "\n")
+		if lineEnd == -1 {
+			lineEnd = len(current)
+		} else {
+			lineEnd = end + lineEnd + 1
+		}
+
+		replaced := current[:lineStart] + managedBlock
+		if lineEnd < len(current) {
+			replaced += current[lineEnd:]
+		}
 		return strings.TrimSuffix(replaced, "\n") + "\n"
 	}
 
