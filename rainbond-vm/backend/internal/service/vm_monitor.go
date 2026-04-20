@@ -16,7 +16,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const defaultPrometheusURL = "http://rbd-monitor:9999"
+const defaultPrometheusURL = "http://rbd-monitor.rbd-system.svc.cluster.local:9999"
 
 var ErrUnknownMetricKey = errors.New("unknown vm monitor metric key")
 
@@ -150,6 +150,11 @@ func (s *VMMonitorService) QueryRange(ctx context.Context, req model.VMMonitorQu
 	query := definition.Query(buildVMServiceAliasFilter(req.ServiceAlias))
 	promResp, err := s.queryRange(ctx, query, req.Start, req.End, req.Step)
 	if err != nil {
+		s.logger.WithError(err).WithFields(logrus.Fields{
+			"service_alias": req.ServiceAlias,
+			"metric_key":    req.MetricKey,
+			"query":         query,
+		}).Warn("Failed to query VM monitor range")
 		return model.VMMonitorQueryRangeResponse{}, err
 	}
 

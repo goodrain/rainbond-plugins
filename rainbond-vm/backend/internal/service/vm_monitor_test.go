@@ -27,6 +27,13 @@ func TestVMMonitorRejectsUnknownMetricKey(t *testing.T) {
 	}
 }
 
+func TestVMMonitorDefaultsToMonitorServiceInRBDSystem(t *testing.T) {
+	svc := NewVMMonitorService(VMMonitorServiceConfig{})
+	if svc.prometheusURL != "http://rbd-monitor.rbd-system.svc.cluster.local:9999" {
+		t.Fatalf("unexpected default prometheus url %q", svc.prometheusURL)
+	}
+}
+
 func TestVMMonitorBuildsPrometheusQueryFromServiceAlias(t *testing.T) {
 	var capturedQuery string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
