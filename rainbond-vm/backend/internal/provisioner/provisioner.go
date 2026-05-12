@@ -71,13 +71,24 @@ func baseKubeVirt() *unstructured.Unstructured {
 				"namespace": config.PluginNamespace,
 			},
 			"spec": map[string]any{
+				"workloadUpdateStrategy": map[string]any{
+					"workloadUpdateMethods": []any{
+						"LiveMigrate",
+					},
+				},
 				"configuration": map[string]any{
 					"developerConfiguration": map[string]any{
 						"featureGates": []any{
 							"VMExport",
 							"Snapshot",
 							"HostDevices",
+							"HotplugVolumes",
+							"DeclarativeHotplugVolumes",
 						},
+					},
+					"vmRolloutStrategy": "LiveUpdate",
+					"liveUpdateConfiguration": map[string]any{
+						"maxHotplugRatio": int64(4),
 					},
 					"imagePullPolicy": "IfNotPresent",
 				},

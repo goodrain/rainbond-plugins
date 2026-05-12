@@ -76,7 +76,7 @@ func TestGetKubeVirtConfigReadsControlledFieldsAndStatus(t *testing.T) {
 	if got.Phase != "Deployed" {
 		t.Fatalf("expected phase Deployed, got %q", got.Phase)
 	}
-	if !reflect.DeepEqual(got.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices"}) {
+	if !reflect.DeepEqual(got.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}) {
 		t.Fatalf("unexpected featureGates %#v", got.FeatureGates)
 	}
 	if len(got.PCIHostDevices) != 1 || got.PCIHostDevices[0].PCIVendorSelector != "10DE:2208" {
@@ -151,7 +151,7 @@ func TestUpdateKubeVirtConfigPatchesOnlyControlledFields(t *testing.T) {
 		t.Fatalf("update config: %v", err)
 	}
 
-	if !reflect.DeepEqual(updated.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices"}) {
+	if !reflect.DeepEqual(updated.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}) {
 		t.Fatalf("expected normalized featureGates, got %#v", updated.FeatureGates)
 	}
 
@@ -164,7 +164,7 @@ func TestUpdateKubeVirtConfigPatchesOnlyControlledFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read featureGates: %v", err)
 	}
-	if !found || !reflect.DeepEqual(featureGates, []string{"VMExport", "Snapshot", "HostDevices"}) {
+	if !found || !reflect.DeepEqual(featureGates, []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}) {
 		t.Fatalf("unexpected featureGates %#v", featureGates)
 	}
 

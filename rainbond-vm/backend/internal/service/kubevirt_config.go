@@ -12,7 +12,7 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-var requiredFeatureGates = []string{"VMExport", "Snapshot", "HostDevices"}
+var requiredFeatureGates = []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}
 
 // KubeVirtConfigService reads and updates controlled KubeVirt configuration.
 type KubeVirtConfigService struct {

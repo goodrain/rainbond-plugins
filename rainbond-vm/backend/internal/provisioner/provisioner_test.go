@@ -44,7 +44,7 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 	if !found {
 		t.Fatal("expected featureGates to be written during bootstrap")
 	}
-	expected := []string{"VMExport", "Snapshot", "HostDevices"}
+	expected := []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}
 	if len(featureGates) != len(expected) {
 		t.Fatalf("expected %d featureGates, got %#v", len(expected), featureGates)
 	}
@@ -52,6 +52,30 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 		if featureGates[index] != item {
 			t.Fatalf("expected featureGates[%d]=%q, got %#v", index, item, featureGates)
 		}
+	}
+
+	workloadMethods, found, err := unstructured.NestedStringSlice(obj.Object, "spec", "workloadUpdateStrategy", "workloadUpdateMethods")
+	if err != nil {
+		t.Fatalf("read workloadUpdateMethods: %v", err)
+	}
+	if !found || len(workloadMethods) != 1 || workloadMethods[0] != "LiveMigrate" {
+		t.Fatalf("expected workloadUpdateMethods [LiveMigrate], got %#v", workloadMethods)
+	}
+
+	rolloutStrategy, found, err := unstructured.NestedString(obj.Object, "spec", "configuration", "vmRolloutStrategy")
+	if err != nil {
+		t.Fatalf("read vmRolloutStrategy: %v", err)
+	}
+	if !found || rolloutStrategy != "LiveUpdate" {
+		t.Fatalf("expected vmRolloutStrategy LiveUpdate, got value=%q found=%v", rolloutStrategy, found)
+	}
+
+	maxHotplugRatio, found, err := unstructured.NestedInt64(obj.Object, "spec", "configuration", "liveUpdateConfiguration", "maxHotplugRatio")
+	if err != nil {
+		t.Fatalf("read maxHotplugRatio: %v", err)
+	}
+	if !found || maxHotplugRatio != 4 {
+		t.Fatalf("expected maxHotplugRatio 4, got value=%d found=%v", maxHotplugRatio, found)
 	}
 }
 
