@@ -1,0 +1,8 @@
+{
+  "type": "page-app",
+  "name": "rainbond-hub",
+  "id": "rainbond-hub",
+  "version": "%VERSION%",
+  "updated": "%TODAY%",
+  "to": "/plugins/%PLUGIN_ID%"
+}

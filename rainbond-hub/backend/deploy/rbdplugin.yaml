@@ -1,0 +1,12 @@
+apiVersion: rainbond.io/v1alpha1
+kind: RBDPlugin
+metadata:
+  name: rainbond-hub
+  labels:
+    plugin.rainbond.io/enable: "true"
+spec:
+  display_name: "ImageHub 管理"
+  description: "Rainbond 集群镜像仓库管理插件"
+  plugin_type: JSInject
+  version: "1.0.0"
+  fronted_path: "http://rainbond-hub-frontend.rbd-plugins.svc:8080/static/main.js"

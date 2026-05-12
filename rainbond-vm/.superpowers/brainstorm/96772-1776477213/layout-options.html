@@ -1,0 +1,86 @@
+<h2>Rainbond VM 文档嵌入方案</h2>
+<p class="subtitle">目标用户是平台管理员，重点帮助他们在配置 PCI / USB 主机直通设备时理解前置条件、参数来源和底层准备流程。</p>
+
+<div class="cards">
+  <div class="card" data-choice="inline" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">方案 A: 卡片内联说明</div>
+        <div class="mockup-body">
+          <div class="section">
+            <div class="mock-nav">PCI 主机直通设备</div>
+            <div class="mock-content">
+              <p><strong>说明区常驻显示</strong></p>
+              <p>1. BIOS / IOMMU / vfio-pci</p>
+              <p>2. 如何找到 vendor:product</p>
+              <p>3. resourceName 填写示例</p>
+            </div>
+          </div>
+          <div class="placeholder">下面继续是表单输入区</div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>方案 A</h3>
+      <p>帮助内容始终可见，学习成本低，但会明显拉长页面，PCI 和 USB 同时展开时表单会变重。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="drawer" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">方案 B: 卡片 + 指南抽屉</div>
+        <div class="mockup-body">
+          <div class="split">
+            <div>
+              <div class="mock-nav">PCI 主机直通设备</div>
+              <div class="mock-content">
+                <p>输入框保持简洁</p>
+                <button class="mock-button">查看配置指南</button>
+              </div>
+            </div>
+            <div>
+              <div class="mock-nav">右侧抽屉</div>
+              <div class="mock-content">
+                <p><strong>1. 这是什么</strong></p>
+                <p><strong>2. 宿主机前置条件</strong></p>
+                <p><strong>3. 参数怎么找</strong></p>
+                <p><strong>4. YAML 示例</strong></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>方案 B</h3>
+      <p>表单保持干净，长文档放进抽屉按需查看；适合承载步骤多、命令多、示例多的管理员指引。</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="top-guide" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">方案 C: 顶部管理员指南卡片</div>
+        <div class="mockup-body">
+          <div class="mock-content">
+            <p><strong>管理员配置指南</strong></p>
+            <p>PCI 准备流程</p>
+            <p>USB 准备流程</p>
+            <p>常见命令与示例</p>
+          </div>
+          <div class="placeholder">下方依次是 Health / Feature Gates / PCI / USB 表单</div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>方案 C</h3>
+      <p>文档入口统一、容易发现，但会把所有用户都先带到说明区，操作路径比方案 B 更长。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>我的推荐</h3>
+  <p>优先建议方案 B：在 PCI / USB 卡片标题旁放“查看配置指南”，点击后打开同一个抽屉，并自动定位到当前章节。这样既能保留简洁的配置表单，也能装下较长的管理员操作说明。</p>
+</div>

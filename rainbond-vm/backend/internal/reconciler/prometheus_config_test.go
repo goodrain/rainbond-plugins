@@ -140,6 +140,72 @@ func TestReconcileInsertsManagedBlock(t *testing.T) {
 	}
 }
 
+func TestReconcileMatchesExistingScrapeConfigIndent(t *testing.T) {
+	ctx := context.Background()
+	initialConfig := strings.Join([]string{
+		"global:",
+		"    scrape_interval: 5s",
+		"scrape_configs:",
+		"    - honor_labels: true",
+		"      job_name: gpu-observer",
+		"      metrics_path: /metrics",
+		"      scrape_interval: 5s",
+		"      scrape_timeout: 3s",
+		"      static_configs:",
+		"        - targets:",
+		"            - gpu-observer.rbd-plugins.svc.cluster.local:9108",
+		"",
+	}, "\n")
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "prometheus-config",
+				Namespace: "rbd-system",
+			},
+			Data: map[string]string{
+				"prometheus.yml": initialConfig,
+			},
+		},
+	)
+
+	reconciler := NewPrometheusConfigReconciler(Config{
+		KubeClient: kubeClient,
+		InstallStatusGetter: stubInstallStatusGetter{
+			resp: model.InstallStatusResponse{
+				KubeVirtCRDReady: true,
+				KubeVirtCRExists: true,
+				CDICRDReady:      true,
+				CDICRExists:      true,
+			},
+		},
+		KubeVirtConfigGetter: stubKubeVirtConfigGetter{
+			resp: model.KubeVirtConfigResponse{
+				KubeVirtExists: true,
+				Phase:          "Deployed",
+			},
+		},
+	})
+
+	if err := reconciler.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps("rbd-system").Get(ctx, "prometheus-config", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get configmap: %v", err)
+	}
+	promConfig := cm.Data["prometheus.yml"]
+	if !strings.Contains(promConfig, "\n    # BEGIN rainbond-vm managed\n") {
+		t.Fatalf("expected managed block marker to align with existing 4-space scrape config indent, got:\n%s", promConfig)
+	}
+	if !strings.Contains(promConfig, "\n    - job_name: kubevirt-vm\n") {
+		t.Fatalf("expected kubevirt-vm job to align with existing 4-space scrape config indent, got:\n%s", promConfig)
+	}
+	if strings.Contains(promConfig, "\n  # BEGIN rainbond-vm managed\n") {
+		t.Fatalf("expected no 2-space managed block marker in 4-space scrape config, got:\n%s", promConfig)
+	}
+}
+
 func TestReconcileDeletesMonitorPodsAfterConfigUpdate(t *testing.T) {
 	ctx := context.Background()
 	kubeClient := kubefake.NewSimpleClientset(
@@ -193,7 +259,7 @@ func TestReconcileDeletesMonitorPodsAfterConfigUpdate(t *testing.T) {
 
 func TestReconcileDoesNotRestartMonitorWhenConfigMatches(t *testing.T) {
 	ctx := context.Background()
-	initialConfig := "scrape_configs:\n  - job_name: existing\n" + renderManagedBlock() + "\n"
+	initialConfig := "scrape_configs:\n  - job_name: existing\n" + renderManagedBlock("  ") + "\n"
 	kubeClient := kubefake.NewSimpleClientset(
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
@@ -247,6 +313,95 @@ func TestReconcileDoesNotRestartMonitorWhenConfigMatches(t *testing.T) {
 
 	if _, err := kubeClient.CoreV1().Pods("rbd-system").Get(ctx, "rbd-monitor-0", metav1.GetOptions{}); err != nil {
 		t.Fatalf("expected monitor pod to remain when config matches, got err=%v", err)
+	}
+}
+
+func TestReconcileCollapsesDuplicateManagedBlocks(t *testing.T) {
+	ctx := context.Background()
+	initialConfig := strings.Join([]string{
+		"scrape_configs:",
+		"  - job_name: dcgm-exporter",
+		"    honor_labels: true",
+		"    metrics_path: /metrics",
+		"    scrape_interval: 5s",
+		"    scrape_timeout: 3s",
+		"    static_configs:",
+		"      - targets: ['dcgm-exporter.rbd-plugins.svc.cluster.local:9400']",
+		"  - job_name: gpu-observer",
+		"    honor_labels: true",
+		"    metrics_path: /metrics",
+		"    scrape_interval: 5s",
+		"    scrape_timeout: 3s",
+		"    static_configs:",
+		"      - targets: ['gpu-observer.rbd-plugins.svc.cluster.local:9108']",
+		"  # BEGIN rainbond-vm managed",
+		"  - job_name: kubevirt-vm",
+		"    honor_labels: true",
+		"    scrape_interval: 10s",
+		"  # END rainbond-vm managed",
+		"  # BEGIN rainbond-vm managed",
+		"  - job_name: kubevirt-vm",
+		"    honor_labels: true",
+		"    scrape_interval: 12s",
+		"  # END rainbond-vm managed",
+		"",
+	}, "\n")
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "prometheus-config",
+				Namespace: "rbd-system",
+			},
+			Data: map[string]string{
+				"prometheus.yml": initialConfig,
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "rbd-monitor-0",
+				Namespace: "rbd-system",
+				Labels: map[string]string{
+					"name": "rbd-monitor",
+				},
+			},
+		},
+	)
+
+	reconciler := NewPrometheusConfigReconciler(Config{
+		KubeClient: kubeClient,
+		InstallStatusGetter: stubInstallStatusGetter{
+			resp: model.InstallStatusResponse{
+				KubeVirtCRDReady: true,
+				KubeVirtCRExists: true,
+				CDICRDReady:      true,
+				CDICRExists:      true,
+			},
+		},
+		KubeVirtConfigGetter: stubKubeVirtConfigGetter{
+			resp: model.KubeVirtConfigResponse{
+				KubeVirtExists: true,
+				Phase:          "Deployed",
+			},
+		},
+	})
+
+	if err := reconciler.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps("rbd-system").Get(ctx, "prometheus-config", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get configmap: %v", err)
+	}
+	promConfig := cm.Data["prometheus.yml"]
+	if got := strings.Count(promConfig, managedBlockStart); got != 1 {
+		t.Fatalf("expected exactly one managed block start marker, got %d in config:\n%s", got, promConfig)
+	}
+	if got := strings.Count(promConfig, managedBlockEnd); got != 1 {
+		t.Fatalf("expected exactly one managed block end marker, got %d in config:\n%s", got, promConfig)
+	}
+	if got := strings.Count(promConfig, "job_name: kubevirt-vm"); got != 1 {
+		t.Fatalf("expected exactly one kubevirt-vm scrape job, got %d in config:\n%s", got, promConfig)
 	}
 }
 

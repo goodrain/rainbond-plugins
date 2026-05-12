@@ -139,7 +139,7 @@ func (r *PrometheusConfigReconciler) syncPrometheusConfig(ctx context.Context) e
 	}
 
 	current := configMap.Data["prometheus.yml"]
-	desired := upsertManagedBlock(current, renderManagedBlock())
+	desired := upsertManagedBlock(current, renderManagedBlock(detectScrapeConfigIndent(current)))
 	if desired == current {
 		return nil
 	}
@@ -154,66 +154,108 @@ func (r *PrometheusConfigReconciler) syncPrometheusConfig(ctx context.Context) e
 	return r.deleteMonitorPods(ctx)
 }
 
-func renderManagedBlock() string {
+func renderManagedBlock(indent string) string {
+	fieldIndent := indent + "  "
+	nestedListIndent := fieldIndent + "  "
+	nestedFieldIndent := nestedListIndent + "  "
+
 	return strings.Join([]string{
-		"  " + managedBlockStart,
-		"  - job_name: kubevirt-vm",
-		"    honor_labels: true",
-		"    scrape_interval: 15s",
-		"    scrape_timeout: 10s",
-		"    metrics_path: /metrics",
-		"    scheme: https",
-		"    kubernetes_sd_configs:",
-		"      - role: endpoints",
-		"    bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
-		"    tls_config:",
-		"      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
-		"      insecure_skip_verify: true",
-		"    relabel_configs:",
-		"      - source_labels: [__meta_kubernetes_namespace]",
-		"        regex: rbd-plugins",
-		"        action: keep",
-		"      - source_labels: [__meta_kubernetes_service_label_prometheus_kubevirt_io]",
-		"        regex: true",
-		"        action: keep",
-		"      - source_labels: [__meta_kubernetes_endpoint_port_name]",
-		"        regex: metrics",
-		"        action: keep",
-		"  " + managedBlockEnd,
+		indent + managedBlockStart,
+		indent + "- job_name: kubevirt-vm",
+		fieldIndent + "honor_labels: true",
+		fieldIndent + "scrape_interval: 15s",
+		fieldIndent + "scrape_timeout: 10s",
+		fieldIndent + "metrics_path: /metrics",
+		fieldIndent + "scheme: https",
+		fieldIndent + "kubernetes_sd_configs:",
+		nestedListIndent + "- role: endpoints",
+		fieldIndent + "bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
+		fieldIndent + "tls_config:",
+		nestedListIndent + "ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+		nestedListIndent + "insecure_skip_verify: true",
+		fieldIndent + "relabel_configs:",
+		nestedListIndent + "- source_labels: [__meta_kubernetes_namespace]",
+		nestedFieldIndent + "regex: rbd-plugins",
+		nestedFieldIndent + "action: keep",
+		nestedListIndent + "- source_labels: [__meta_kubernetes_service_label_prometheus_kubevirt_io]",
+		nestedFieldIndent + "regex: true",
+		nestedFieldIndent + "action: keep",
+		nestedListIndent + "- source_labels: [__meta_kubernetes_endpoint_port_name]",
+		nestedFieldIndent + "regex: metrics",
+		nestedFieldIndent + "action: keep",
+		indent + managedBlockEnd,
 	}, "\n")
 }
 
-func upsertManagedBlock(current, managedBlock string) string {
-	start := strings.Index(current, managedBlockStart)
-	end := strings.Index(current, managedBlockEnd)
-	if start >= 0 && end >= 0 && end >= start {
-		lineStart := strings.LastIndex(current[:start], "\n")
-		if lineStart == -1 {
-			lineStart = 0
-		} else {
-			lineStart += 1
+func detectScrapeConfigIndent(current string) string {
+	const defaultIndent = "  "
+
+	lines := strings.Split(strings.TrimRight(current, "\n"), "\n")
+	inScrapeConfigs := false
+	scrapeConfigIndent := -1
+
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !inScrapeConfigs {
+			if trimmed == "scrape_configs:" {
+				inScrapeConfigs = true
+				scrapeConfigIndent = len(line) - len(strings.TrimLeft(line, " \t"))
+			}
+			continue
 		}
 
-		end += len(managedBlockEnd)
-		lineEnd := strings.Index(current[end:], "\n")
-		if lineEnd == -1 {
-			lineEnd = len(current)
-		} else {
-			lineEnd = end + lineEnd + 1
+		if trimmed == "" {
+			continue
 		}
 
-		replaced := current[:lineStart] + managedBlock
-		if lineEnd < len(current) {
-			replaced += current[lineEnd:]
+		lineIndent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if lineIndent <= scrapeConfigIndent {
+			break
 		}
-		return strings.TrimSuffix(replaced, "\n") + "\n"
+		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "#") {
+			return line[:lineIndent]
+		}
 	}
 
+	return defaultIndent
+}
+
+func upsertManagedBlock(current, managedBlock string) string {
 	trimmed := strings.TrimRight(current, "\n")
 	if trimmed == "" {
 		return managedBlock + "\n"
 	}
-	return trimmed + "\n" + managedBlock + "\n"
+
+	lines := strings.Split(trimmed, "\n")
+	managedLines := strings.Split(managedBlock, "\n")
+	result := make([]string, 0, len(lines)+len(managedLines))
+	inserted := false
+	inManagedBlock := false
+
+	for _, line := range lines {
+		switch {
+		case strings.Contains(line, managedBlockStart):
+			if !inserted {
+				result = append(result, managedLines...)
+				inserted = true
+			}
+			inManagedBlock = true
+			continue
+		case strings.Contains(line, managedBlockEnd):
+			inManagedBlock = false
+			continue
+		case inManagedBlock:
+			continue
+		}
+
+		result = append(result, line)
+	}
+
+	if !inserted {
+		result = append(result, managedLines...)
+	}
+
+	return strings.Join(result, "\n") + "\n"
 }
 
 func (r *PrometheusConfigReconciler) deleteMonitorPods(ctx context.Context) error {
