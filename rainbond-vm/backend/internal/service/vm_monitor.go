@@ -21,9 +21,10 @@ const defaultPrometheusURL = "http://rbd-monitor.rbd-system.svc.cluster.local:99
 var ErrUnknownMetricKey = errors.New("unknown vm monitor metric key")
 
 type vmMetricDefinition struct {
-	Title string
-	Unit  string
-	Query func(filter string) string
+	Title         string
+	Unit          string
+	Query         func(filter string) string
+	FallbackQuery func(filter string) string
 }
 
 var vmMetricDefinitions = map[string]vmMetricDefinition{
@@ -39,6 +40,9 @@ var vmMetricDefinitions = map[string]vmMetricDefinition{
 		Unit:  "bytes",
 		Query: func(filter string) string {
 			return fmt.Sprintf(`vmi:kubevirt_vmi_memory_used_bytes:sum{%s}`, filter)
+		},
+		FallbackQuery: func(filter string) string {
+			return fmt.Sprintf(`kubevirt_vmi_memory_available_bytes{%[1]s} - kubevirt_vmi_memory_usable_bytes{%[1]s}`, filter)
 		},
 	},
 	"network_receive": {
@@ -147,7 +151,8 @@ func (s *VMMonitorService) QueryRange(ctx context.Context, req model.VMMonitorQu
 		return model.VMMonitorQueryRangeResponse{}, ErrUnknownMetricKey
 	}
 
-	query := definition.Query(buildVMServiceAliasFilter(req.ServiceAlias))
+	filter := buildVMServiceAliasFilter(req.ServiceAlias)
+	query := definition.Query(filter)
 	promResp, err := s.queryRange(ctx, query, req.Start, req.End, req.Step)
 	if err != nil {
 		s.logger.WithError(err).WithFields(logrus.Fields{
@@ -156,6 +161,20 @@ func (s *VMMonitorService) QueryRange(ctx context.Context, req model.VMMonitorQu
 			"query":         query,
 		}).Warn("Failed to query VM monitor range")
 		return model.VMMonitorQueryRangeResponse{}, err
+	}
+	if len(promResp.Data.Result) == 0 && definition.FallbackQuery != nil {
+		fallbackQuery := definition.FallbackQuery(filter)
+		fallbackResp, fallbackErr := s.queryRange(ctx, fallbackQuery, req.Start, req.End, req.Step)
+		if fallbackErr != nil {
+			s.logger.WithError(fallbackErr).WithFields(logrus.Fields{
+				"service_alias":   req.ServiceAlias,
+				"metric_key":      req.MetricKey,
+				"query":           query,
+				"fallback_query":  fallbackQuery,
+			}).Warn("Failed to query fallback VM monitor range")
+		} else if len(fallbackResp.Data.Result) > 0 {
+			promResp = fallbackResp
+		}
 	}
 
 	return model.VMMonitorQueryRangeResponse{

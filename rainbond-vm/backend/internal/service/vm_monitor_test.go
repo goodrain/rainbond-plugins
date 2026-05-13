@@ -72,6 +72,79 @@ func TestVMMonitorBuildsPrometheusQueryFromServiceAlias(t *testing.T) {
 	}
 }
 
+func TestVMMonitorFallsBackToBaseMemoryMetricsWhenRecordingRuleReturnsNoData(t *testing.T) {
+	var capturedQueries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query().Get("query")
+		capturedQueries = append(capturedQueries, query)
+
+		switch {
+		case strings.Contains(query, "vmi:kubevirt_vmi_memory_used_bytes:sum"):
+			writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+				Status: "success",
+				Data: prometheusQueryRangeData{
+					ResultType: "matrix",
+					Result:     []prometheusMatrixResult{},
+				},
+			})
+		case strings.Contains(query, "kubevirt_vmi_memory_available_bytes") &&
+			strings.Contains(query, "kubevirt_vmi_memory_usable_bytes"):
+			writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+				Status: "success",
+				Data: prometheusQueryRangeData{
+					ResultType: "matrix",
+					Result: []prometheusMatrixResult{
+						{
+							Metric: map[string]string{
+								"name": "demo-vmi",
+							},
+							Values: [][2]any{
+								{float64(1713582000), "1048576"},
+							},
+						},
+					},
+				},
+			})
+		default:
+			t.Fatalf("unexpected query %q", query)
+		}
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	resp, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "memory_used",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if len(capturedQueries) != 2 {
+		t.Fatalf("expected fallback query to run, got %d queries", len(capturedQueries))
+	}
+	if !strings.Contains(capturedQueries[0], "vmi:kubevirt_vmi_memory_used_bytes:sum") {
+		t.Fatalf("expected recording rule query first, got %q", capturedQueries[0])
+	}
+	if !strings.Contains(capturedQueries[1], "kubevirt_vmi_memory_available_bytes") ||
+		!strings.Contains(capturedQueries[1], "kubevirt_vmi_memory_usable_bytes") {
+		t.Fatalf("expected base memory metrics in fallback query, got %q", capturedQueries[1])
+	}
+	if len(resp.Series) != 1 {
+		t.Fatalf("expected one series from fallback query, got %#v", resp.Series)
+	}
+	if got := resp.Series[0].Points[0][1]; got != 1048576 {
+		t.Fatalf("expected fallback memory value, got %#v", resp.Series[0].Points)
+	}
+}
+
 func TestVMMonitorNormalizesPrometheusMatrix(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
