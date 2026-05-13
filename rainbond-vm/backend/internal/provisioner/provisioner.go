@@ -3,6 +3,7 @@ package provisioner
 import (
 	"context"
 	"errors"
+	"reflect"
 
 	"github.com/goodrain/rainbond-vm/backend/internal/config"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,20 +22,29 @@ func New(dynamicClient dynamic.Interface) *Provisioner {
 	return &Provisioner{dynamicClient: dynamicClient}
 }
 
-// EnsureKubeVirt creates the base KubeVirt CR if it does not exist yet.
+// EnsureKubeVirt creates the base KubeVirt CR when missing and reconciles managed defaults when it already exists.
 func (p *Provisioner) EnsureKubeVirt(ctx context.Context) error {
 	if p == nil || p.dynamicClient == nil {
 		return errors.New("dynamic client is required")
 	}
 
 	resource := p.dynamicClient.Resource(config.KubeVirtGVR).Namespace(config.PluginNamespace)
-	if _, err := resource.Get(ctx, config.KubeVirtName, metav1.GetOptions{}); err == nil {
-		return nil
+	obj, err := resource.Get(ctx, config.KubeVirtName, metav1.GetOptions{})
+	if err == nil {
+		changed, err := reconcileKubeVirtDefaults(obj)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+		_, err = resource.Update(ctx, obj, metav1.UpdateOptions{})
+		return err
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
 
-	_, err := resource.Create(ctx, baseKubeVirt(), metav1.CreateOptions{})
+	_, err = resource.Create(ctx, baseKubeVirt(), metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return nil
 	}
@@ -73,22 +83,16 @@ func baseKubeVirt() *unstructured.Unstructured {
 			"spec": map[string]any{
 				"workloadUpdateStrategy": map[string]any{
 					"workloadUpdateMethods": []any{
-						"LiveMigrate",
+						config.KubeVirtDefaultWorkloadUpdateMethod,
 					},
 				},
 				"configuration": map[string]any{
 					"developerConfiguration": map[string]any{
-						"featureGates": []any{
-							"VMExport",
-							"Snapshot",
-							"HostDevices",
-							"HotplugVolumes",
-							"DeclarativeHotplugVolumes",
-						},
+						"featureGates": stringSliceToAny(config.RequiredKubeVirtFeatureGates),
 					},
-					"vmRolloutStrategy": "LiveUpdate",
+					"vmRolloutStrategy": config.KubeVirtDefaultVMRolloutStrategy,
 					"liveUpdateConfiguration": map[string]any{
-						"maxHotplugRatio": int64(4),
+						"maxHotplugRatio": config.KubeVirtDefaultMaxHotplugRatio,
 					},
 					"imagePullPolicy": "IfNotPresent",
 				},
@@ -96,6 +100,89 @@ func baseKubeVirt() *unstructured.Unstructured {
 			},
 		},
 	}
+}
+
+func reconcileKubeVirtDefaults(obj *unstructured.Unstructured) (bool, error) {
+	changed := false
+
+	featureGates, _, err := unstructured.NestedStringSlice(obj.Object, "spec", "configuration", "developerConfiguration", "featureGates")
+	if err != nil {
+		return false, err
+	}
+	mergedFeatureGates := mergeUniqueStrings(featureGates, config.RequiredKubeVirtFeatureGates)
+	if !reflect.DeepEqual(featureGates, mergedFeatureGates) {
+		if err := unstructured.SetNestedStringSlice(obj.Object, mergedFeatureGates, "spec", "configuration", "developerConfiguration", "featureGates"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	workloadUpdateMethods, _, err := unstructured.NestedStringSlice(obj.Object, "spec", "workloadUpdateStrategy", "workloadUpdateMethods")
+	if err != nil {
+		return false, err
+	}
+	mergedWorkloadUpdateMethods := mergeUniqueStrings(workloadUpdateMethods, []string{config.KubeVirtDefaultWorkloadUpdateMethod})
+	if !reflect.DeepEqual(workloadUpdateMethods, mergedWorkloadUpdateMethods) {
+		if err := unstructured.SetNestedStringSlice(obj.Object, mergedWorkloadUpdateMethods, "spec", "workloadUpdateStrategy", "workloadUpdateMethods"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	vmRolloutStrategy, found, err := unstructured.NestedString(obj.Object, "spec", "configuration", "vmRolloutStrategy")
+	if err != nil {
+		return false, err
+	}
+	if !found || vmRolloutStrategy != config.KubeVirtDefaultVMRolloutStrategy {
+		if err := unstructured.SetNestedField(obj.Object, config.KubeVirtDefaultVMRolloutStrategy, "spec", "configuration", "vmRolloutStrategy"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	maxHotplugRatio, found, err := unstructured.NestedInt64(obj.Object, "spec", "configuration", "liveUpdateConfiguration", "maxHotplugRatio")
+	if err != nil {
+		return false, err
+	}
+	if !found || maxHotplugRatio != config.KubeVirtDefaultMaxHotplugRatio {
+		if err := unstructured.SetNestedField(obj.Object, config.KubeVirtDefaultMaxHotplugRatio, "spec", "configuration", "liveUpdateConfiguration", "maxHotplugRatio"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	return changed, nil
+}
+
+func mergeUniqueStrings(existing, defaults []string) []string {
+	result := make([]string, 0, len(existing)+len(defaults))
+	seen := make(map[string]struct{}, len(existing)+len(defaults))
+
+	for _, item := range existing {
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		result = append(result, item)
+	}
+
+	for _, item := range defaults {
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		result = append(result, item)
+	}
+
+	return result
+}
+
+func stringSliceToAny(items []string) []any {
+	result := make([]any, 0, len(items))
+	for _, item := range items {
+		result = append(result, item)
+	}
+	return result
 }
 
 func baseCDI() *unstructured.Unstructured {

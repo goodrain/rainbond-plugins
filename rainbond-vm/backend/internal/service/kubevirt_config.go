@@ -12,8 +12,6 @@ import (
 	"k8s.io/client-go/dynamic"
 )
 
-var requiredFeatureGates = []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}
-
 // KubeVirtConfigService reads and updates controlled KubeVirt configuration.
 type KubeVirtConfigService struct {
 	dynamicClient dynamic.Interface
@@ -201,9 +199,9 @@ func normalizeUpdate(req model.UpdateKubeVirtConfigRequest) model.UpdateKubeVirt
 }
 
 func normalizeFeatureGates(featureGates []string) []string {
-	result := make([]string, 0, len(requiredFeatureGates)+len(featureGates))
-	seen := make(map[string]struct{}, len(requiredFeatureGates)+len(featureGates))
-	for _, gate := range requiredFeatureGates {
+	result := make([]string, 0, len(config.RequiredKubeVirtFeatureGates)+len(featureGates))
+	seen := make(map[string]struct{}, len(config.RequiredKubeVirtFeatureGates)+len(featureGates))
+	for _, gate := range config.RequiredKubeVirtFeatureGates {
 		trimmed := strings.TrimSpace(gate)
 		if trimmed == "" {
 			continue

@@ -14,9 +14,21 @@ const (
 	PrometheusNamespace     = "rbd-system"
 	PrometheusConfigMapName = "prometheus-config"
 	PrometheusPodSelector   = "name=rbd-monitor"
+
+	KubeVirtDefaultWorkloadUpdateMethod = "LiveMigrate"
+	KubeVirtDefaultVMRolloutStrategy    = "LiveUpdate"
+	KubeVirtDefaultMaxHotplugRatio      = int64(4)
 )
 
 var (
+	RequiredKubeVirtFeatureGates = []string{
+		"VMExport",
+		"Snapshot",
+		"HostDevices",
+		"HotplugVolumes",
+		"DeclarativeHotplugVolumes",
+	}
+
 	KubeVirtGVR = schema.GroupVersionResource{
 		Group:    "kubevirt.io",
 		Version:  "v1",

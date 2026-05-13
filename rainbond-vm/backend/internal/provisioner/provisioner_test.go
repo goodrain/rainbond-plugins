@@ -2,6 +2,7 @@ package provisioner
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/goodrain/rainbond-vm/backend/internal/config"
@@ -44,7 +45,7 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 	if !found {
 		t.Fatal("expected featureGates to be written during bootstrap")
 	}
-	expected := []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}
+	expected := config.RequiredKubeVirtFeatureGates
 	if len(featureGates) != len(expected) {
 		t.Fatalf("expected %d featureGates, got %#v", len(expected), featureGates)
 	}
@@ -58,7 +59,7 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read workloadUpdateMethods: %v", err)
 	}
-	if !found || len(workloadMethods) != 1 || workloadMethods[0] != "LiveMigrate" {
+	if !found || len(workloadMethods) != 1 || workloadMethods[0] != config.KubeVirtDefaultWorkloadUpdateMethod {
 		t.Fatalf("expected workloadUpdateMethods [LiveMigrate], got %#v", workloadMethods)
 	}
 
@@ -66,7 +67,7 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read vmRolloutStrategy: %v", err)
 	}
-	if !found || rolloutStrategy != "LiveUpdate" {
+	if !found || rolloutStrategy != config.KubeVirtDefaultVMRolloutStrategy {
 		t.Fatalf("expected vmRolloutStrategy LiveUpdate, got value=%q found=%v", rolloutStrategy, found)
 	}
 
@@ -74,12 +75,12 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read maxHotplugRatio: %v", err)
 	}
-	if !found || maxHotplugRatio != 4 {
+	if !found || maxHotplugRatio != config.KubeVirtDefaultMaxHotplugRatio {
 		t.Fatalf("expected maxHotplugRatio 4, got value=%d found=%v", maxHotplugRatio, found)
 	}
 }
 
-func TestEnsureKubeVirtDoesNotOverwriteExistingResource(t *testing.T) {
+func TestEnsureKubeVirtMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	ctx := context.Background()
 	existing := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -90,9 +91,41 @@ func TestEnsureKubeVirtDoesNotOverwriteExistingResource(t *testing.T) {
 				"namespace": config.PluginNamespace,
 			},
 			"spec": map[string]any{
+				"workloadUpdateStrategy": map[string]any{
+					"workloadUpdateMethods": []any{"Evict"},
+				},
 				"configuration": map[string]any{
 					"developerConfiguration": map[string]any{
 						"featureGates": []any{"HostDevices"},
+					},
+					"vmRolloutStrategy": "Stage",
+					"liveUpdateConfiguration": map[string]any{
+						"maxHotplugRatio": int64(2),
+					},
+					"permittedHostDevices": map[string]any{
+						"mediatedDevices": []any{
+							map[string]any{
+								"mediatedDeviceType": "nvidia-222",
+								"resourceName":       "nvidia.com/vgpu",
+							},
+						},
+						"pciHostDevices": []any{
+							map[string]any{
+								"pciVendorSelector": "10DE:2208",
+								"resourceName":      "nvidia.com/rtx3080ti",
+							},
+						},
+						"usb": []any{
+							map[string]any{
+								"resourceName": "kubevirt.io/storage",
+								"selectors": []any{
+									map[string]any{
+										"vendor":  "08e2",
+										"product": "0008",
+									},
+								},
+							},
+						},
 					},
 				},
 			},
@@ -118,8 +151,57 @@ func TestEnsureKubeVirtDoesNotOverwriteExistingResource(t *testing.T) {
 	if !found {
 		t.Fatal("expected featureGates to remain present")
 	}
-	if len(featureGates) != 1 || featureGates[0] != "HostDevices" {
-		t.Fatalf("expected existing featureGates to remain untouched, got %#v", featureGates)
+	expectedFeatureGates := []string{"HostDevices", "VMExport", "Snapshot", "HotplugVolumes", "DeclarativeHotplugVolumes"}
+	if !reflect.DeepEqual(featureGates, expectedFeatureGates) {
+		t.Fatalf("expected merged featureGates %#v, got %#v", expectedFeatureGates, featureGates)
+	}
+
+	workloadMethods, found, err := unstructured.NestedStringSlice(obj.Object, "spec", "workloadUpdateStrategy", "workloadUpdateMethods")
+	if err != nil {
+		t.Fatalf("read workloadUpdateMethods: %v", err)
+	}
+	if !found || !reflect.DeepEqual(workloadMethods, []string{"Evict", config.KubeVirtDefaultWorkloadUpdateMethod}) {
+		t.Fatalf("expected merged workloadUpdateMethods, got %#v", workloadMethods)
+	}
+
+	rolloutStrategy, found, err := unstructured.NestedString(obj.Object, "spec", "configuration", "vmRolloutStrategy")
+	if err != nil {
+		t.Fatalf("read vmRolloutStrategy: %v", err)
+	}
+	if !found || rolloutStrategy != config.KubeVirtDefaultVMRolloutStrategy {
+		t.Fatalf("expected vmRolloutStrategy %q, got %q", config.KubeVirtDefaultVMRolloutStrategy, rolloutStrategy)
+	}
+
+	maxHotplugRatio, found, err := unstructured.NestedInt64(obj.Object, "spec", "configuration", "liveUpdateConfiguration", "maxHotplugRatio")
+	if err != nil {
+		t.Fatalf("read maxHotplugRatio: %v", err)
+	}
+	if !found || maxHotplugRatio != config.KubeVirtDefaultMaxHotplugRatio {
+		t.Fatalf("expected maxHotplugRatio %d, got %d", config.KubeVirtDefaultMaxHotplugRatio, maxHotplugRatio)
+	}
+
+	pciHostDevices, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "permittedHostDevices", "pciHostDevices")
+	if err != nil {
+		t.Fatalf("read pciHostDevices: %v", err)
+	}
+	if !found || len(pciHostDevices) != 1 {
+		t.Fatalf("expected pciHostDevices to remain, got %#v", pciHostDevices)
+	}
+
+	usbDevices, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "permittedHostDevices", "usb")
+	if err != nil {
+		t.Fatalf("read usb: %v", err)
+	}
+	if !found || len(usbDevices) != 1 {
+		t.Fatalf("expected usb devices to remain, got %#v", usbDevices)
+	}
+
+	mediatedDevices, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "permittedHostDevices", "mediatedDevices")
+	if err != nil {
+		t.Fatalf("read mediatedDevices: %v", err)
+	}
+	if !found || len(mediatedDevices) != 1 {
+		t.Fatalf("expected mediatedDevices to remain, got %#v", mediatedDevices)
 	}
 }
 
