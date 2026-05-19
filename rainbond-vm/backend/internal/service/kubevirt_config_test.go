@@ -27,7 +27,7 @@ func TestGetKubeVirtConfigReadsControlledFieldsAndStatus(t *testing.T) {
 			"spec": map[string]any{
 				"configuration": map[string]any{
 					"developerConfiguration": map[string]any{
-						"featureGates": []any{"VMExport", "HostDevices"},
+						"featureGates": []any{"VMExport", "HostDevices", "HotplugVolumes"},
 					},
 					"permittedHostDevices": map[string]any{
 						"pciHostDevices": []any{
@@ -76,7 +76,7 @@ func TestGetKubeVirtConfigReadsControlledFieldsAndStatus(t *testing.T) {
 	if got.Phase != "Deployed" {
 		t.Fatalf("expected phase Deployed, got %q", got.Phase)
 	}
-	if !reflect.DeepEqual(got.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}) {
+	if !reflect.DeepEqual(got.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices", "DeclarativeHotplugVolumes"}) {
 		t.Fatalf("unexpected featureGates %#v", got.FeatureGates)
 	}
 	if len(got.PCIHostDevices) != 1 || got.PCIHostDevices[0].PCIVendorSelector != "10DE:2208" {
@@ -131,7 +131,7 @@ func TestUpdateKubeVirtConfigPatchesOnlyControlledFields(t *testing.T) {
 
 	svc := NewKubeVirtConfigService(client)
 	updated, err := svc.Update(ctx, model.UpdateKubeVirtConfigRequest{
-		FeatureGates: []string{"Snapshot", "Snapshot"},
+		FeatureGates: []string{"Snapshot", "HotplugVolumes", "Snapshot"},
 		PCIHostDevices: []model.PCIHostDevice{
 			{
 				PCIVendorSelector: "10DE:2208",
@@ -151,7 +151,7 @@ func TestUpdateKubeVirtConfigPatchesOnlyControlledFields(t *testing.T) {
 		t.Fatalf("update config: %v", err)
 	}
 
-	if !reflect.DeepEqual(updated.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}) {
+	if !reflect.DeepEqual(updated.FeatureGates, []string{"VMExport", "Snapshot", "HostDevices", "DeclarativeHotplugVolumes"}) {
 		t.Fatalf("expected normalized featureGates, got %#v", updated.FeatureGates)
 	}
 
@@ -164,7 +164,7 @@ func TestUpdateKubeVirtConfigPatchesOnlyControlledFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read featureGates: %v", err)
 	}
-	if !found || !reflect.DeepEqual(featureGates, []string{"VMExport", "Snapshot", "HostDevices", "HotplugVolumes", "DeclarativeHotplugVolumes"}) {
+	if !found || !reflect.DeepEqual(featureGates, []string{"VMExport", "Snapshot", "HostDevices", "DeclarativeHotplugVolumes"}) {
 		t.Fatalf("unexpected featureGates %#v", featureGates)
 	}
 

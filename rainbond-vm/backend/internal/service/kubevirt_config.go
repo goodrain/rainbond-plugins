@@ -201,27 +201,24 @@ func normalizeUpdate(req model.UpdateKubeVirtConfigRequest) model.UpdateKubeVirt
 func normalizeFeatureGates(featureGates []string) []string {
 	result := make([]string, 0, len(config.RequiredKubeVirtFeatureGates)+len(featureGates))
 	seen := make(map[string]struct{}, len(config.RequiredKubeVirtFeatureGates)+len(featureGates))
-	for _, gate := range config.RequiredKubeVirtFeatureGates {
+
+	add := func(gate string) {
 		trimmed := strings.TrimSpace(gate)
-		if trimmed == "" {
-			continue
+		if trimmed == "" || config.IsDeprecatedKubeVirtFeatureGate(trimmed) {
+			return
 		}
 		if _, exists := seen[trimmed]; exists {
-			continue
+			return
 		}
 		seen[trimmed] = struct{}{}
 		result = append(result, trimmed)
 	}
+
+	for _, gate := range config.RequiredKubeVirtFeatureGates {
+		add(gate)
+	}
 	for _, gate := range featureGates {
-		trimmed := strings.TrimSpace(gate)
-		if trimmed == "" {
-			continue
-		}
-		if _, exists := seen[trimmed]; exists {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		result = append(result, trimmed)
+		add(gate)
 	}
 	return result
 }

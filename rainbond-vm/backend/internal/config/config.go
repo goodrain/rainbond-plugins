@@ -1,6 +1,10 @@
 package config
 
-import "k8s.io/apimachinery/pkg/runtime/schema"
+import (
+	"strings"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
 
 const (
 	PluginNamespace = "rbd-plugins"
@@ -25,8 +29,11 @@ var (
 		"VMExport",
 		"Snapshot",
 		"HostDevices",
-		"HotplugVolumes",
 		"DeclarativeHotplugVolumes",
+	}
+
+	DeprecatedKubeVirtFeatureGates = []string{
+		"HotplugVolumes",
 	}
 
 	KubeVirtGVR = schema.GroupVersionResource{
@@ -41,3 +48,18 @@ var (
 		Resource: "cdis",
 	}
 )
+
+// IsDeprecatedKubeVirtFeatureGate reports whether a feature gate should no longer
+// be managed by the plugin.
+func IsDeprecatedKubeVirtFeatureGate(gate string) bool {
+	trimmed := strings.TrimSpace(gate)
+	if trimmed == "" {
+		return false
+	}
+	for _, deprecated := range DeprecatedKubeVirtFeatureGates {
+		if trimmed == deprecated {
+			return true
+		}
+	}
+	return false
+}

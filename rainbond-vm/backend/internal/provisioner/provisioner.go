@@ -109,7 +109,7 @@ func reconcileKubeVirtDefaults(obj *unstructured.Unstructured) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	mergedFeatureGates := mergeUniqueStrings(featureGates, config.RequiredKubeVirtFeatureGates)
+	mergedFeatureGates := mergeManagedFeatureGates(featureGates, config.RequiredKubeVirtFeatureGates)
 	if !reflect.DeepEqual(featureGates, mergedFeatureGates) {
 		if err := unstructured.SetNestedStringSlice(obj.Object, mergedFeatureGates, "spec", "configuration", "developerConfiguration", "featureGates"); err != nil {
 			return false, err
@@ -152,6 +152,31 @@ func reconcileKubeVirtDefaults(obj *unstructured.Unstructured) (bool, error) {
 	}
 
 	return changed, nil
+}
+
+func mergeManagedFeatureGates(existing, defaults []string) []string {
+	result := make([]string, 0, len(existing)+len(defaults))
+	seen := make(map[string]struct{}, len(existing)+len(defaults))
+
+	add := func(item string) {
+		if item == "" || config.IsDeprecatedKubeVirtFeatureGate(item) {
+			return
+		}
+		if _, ok := seen[item]; ok {
+			return
+		}
+		seen[item] = struct{}{}
+		result = append(result, item)
+	}
+
+	for _, item := range existing {
+		add(item)
+	}
+	for _, item := range defaults {
+		add(item)
+	}
+
+	return result
 }
 
 func mergeUniqueStrings(existing, defaults []string) []string {
