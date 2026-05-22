@@ -58,13 +58,22 @@ func (p *Provisioner) EnsureCDI(ctx context.Context) error {
 	}
 
 	resource := p.dynamicClient.Resource(config.CDIGVR)
-	if _, err := resource.Get(ctx, config.CDIName, metav1.GetOptions{}); err == nil {
-		return nil
+	obj, err := resource.Get(ctx, config.CDIName, metav1.GetOptions{})
+	if err == nil {
+		changed, err := reconcileCDIDefaults(obj)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return nil
+		}
+		_, err = resource.Update(ctx, obj, metav1.UpdateOptions{})
+		return err
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
 
-	_, err := resource.Create(ctx, baseCDI(), metav1.CreateOptions{})
+	_, err = resource.Create(ctx, baseCDI(), metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return nil
 	}
@@ -154,6 +163,24 @@ func reconcileKubeVirtDefaults(obj *unstructured.Unstructured) (bool, error) {
 	return changed, nil
 }
 
+func reconcileCDIDefaults(obj *unstructured.Unstructured) (bool, error) {
+	changed := false
+
+	insecureRegistries, _, err := unstructured.NestedStringSlice(obj.Object, "spec", "config", "insecureRegistries")
+	if err != nil {
+		return false, err
+	}
+	mergedInsecureRegistries := mergeUniqueStrings(insecureRegistries, []string{config.CDIDefaultInsecureRegistry})
+	if !reflect.DeepEqual(insecureRegistries, mergedInsecureRegistries) {
+		if err := unstructured.SetNestedStringSlice(obj.Object, mergedInsecureRegistries, "spec", "config", "insecureRegistries"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	return changed, nil
+}
+
 func mergeManagedFeatureGates(existing, defaults []string) []string {
 	result := make([]string, 0, len(existing)+len(defaults))
 	seen := make(map[string]struct{}, len(existing)+len(defaults))
@@ -223,6 +250,9 @@ func baseCDI() *unstructured.Unstructured {
 					"featureGates": []any{
 						"HonorWaitForFirstConsumer",
 						"WebhookPvcRendering",
+					},
+					"insecureRegistries": []any{
+						config.CDIDefaultInsecureRegistry,
 					},
 				},
 				"imagePullPolicy": "IfNotPresent",

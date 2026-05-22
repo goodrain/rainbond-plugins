@@ -15,6 +15,8 @@ const (
 	CDICRDName = "cdis.cdi.kubevirt.io"
 	CDIName    = "cdi"
 
+	CDIDefaultInsecureRegistry = "goodrain.me"
+
 	PrometheusNamespace     = "rbd-system"
 	PrometheusConfigMapName = "prometheus-config"
 	PrometheusPodSelector   = "name=rbd-monitor"

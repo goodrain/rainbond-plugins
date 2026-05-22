@@ -233,6 +233,55 @@ func TestEnsureCDICreatesBaseResource(t *testing.T) {
 	if len(featureGates) != 2 || featureGates[0] != "HonorWaitForFirstConsumer" || featureGates[1] != "WebhookPvcRendering" {
 		t.Fatalf("unexpected cdi featureGates %#v", featureGates)
 	}
+
+	insecureRegistries, found, err := unstructured.NestedStringSlice(obj.Object, "spec", "config", "insecureRegistries")
+	if err != nil {
+		t.Fatalf("read cdi insecure registries: %v", err)
+	}
+	if !found || !reflect.DeepEqual(insecureRegistries, []string{"goodrain.me"}) {
+		t.Fatalf("expected cdi insecure registries [goodrain.me], got %#v", insecureRegistries)
+	}
+}
+
+func TestEnsureCDIMergesInsecureRegistryIntoExistingResource(t *testing.T) {
+	ctx := context.Background()
+	existing := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "cdi.kubevirt.io/v1beta1",
+			"kind":       "CDI",
+			"metadata": map[string]any{
+				"name": config.CDIName,
+			},
+			"spec": map[string]any{
+				"config": map[string]any{
+					"featureGates": []any{"HonorWaitForFirstConsumer"},
+					"insecureRegistries": []any{
+						"registry.local",
+					},
+				},
+			},
+		},
+	}
+
+	client := newFakeDynamicClient(existing)
+	p := New(client)
+
+	if err := p.EnsureCDI(ctx); err != nil {
+		t.Fatalf("ensure cdi: %v", err)
+	}
+
+	obj, err := client.Resource(config.CDIGVR).Get(ctx, config.CDIName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get cdi: %v", err)
+	}
+	insecureRegistries, found, err := unstructured.NestedStringSlice(obj.Object, "spec", "config", "insecureRegistries")
+	if err != nil {
+		t.Fatalf("read cdi insecure registries: %v", err)
+	}
+	expected := []string{"registry.local", "goodrain.me"}
+	if !found || !reflect.DeepEqual(insecureRegistries, expected) {
+		t.Fatalf("expected cdi insecure registries %#v, got %#v", expected, insecureRegistries)
+	}
 }
 
 func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
