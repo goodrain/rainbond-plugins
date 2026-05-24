@@ -316,6 +316,173 @@ func TestReconcileDoesNotRestartMonitorWhenConfigMatches(t *testing.T) {
 	}
 }
 
+func TestReconcileDoesNotAppendManagedBlockWhenKubeVirtJobAlreadyExists(t *testing.T) {
+	ctx := context.Background()
+	initialConfig := strings.Join([]string{
+		"scrape_configs:",
+		"  - bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
+		"    honor_labels: true",
+		"    job_name: kubevirt-vm",
+		"    kubernetes_sd_configs:",
+		"      - role: endpoints",
+		"    metrics_path: /metrics",
+		"    relabel_configs:",
+		"      - action: keep",
+		"        regex: rbd-plugins",
+		"        source_labels:",
+		"          - __meta_kubernetes_namespace",
+		"    scheme: https",
+		"    scrape_interval: 15s",
+		"    scrape_timeout: 10s",
+		"",
+	}, "\n")
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "prometheus-config",
+				Namespace: "rbd-system",
+			},
+			Data: map[string]string{
+				"prometheus.yml": initialConfig,
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "rbd-monitor-0",
+				Namespace: "rbd-system",
+				Labels: map[string]string{
+					"name": "rbd-monitor",
+				},
+			},
+		},
+	)
+
+	reconciler := NewPrometheusConfigReconciler(Config{
+		KubeClient: kubeClient,
+		InstallStatusGetter: stubInstallStatusGetter{
+			resp: model.InstallStatusResponse{
+				KubeVirtCRDReady: true,
+				KubeVirtCRExists: true,
+				CDICRDReady:      true,
+				CDICRExists:      true,
+			},
+		},
+		KubeVirtConfigGetter: stubKubeVirtConfigGetter{
+			resp: model.KubeVirtConfigResponse{
+				KubeVirtExists: true,
+				Phase:          "Deployed",
+			},
+		},
+	})
+
+	if err := reconciler.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps("rbd-system").Get(ctx, "prometheus-config", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get configmap: %v", err)
+	}
+	promConfig := cm.Data["prometheus.yml"]
+	if got := strings.Count(promConfig, "job_name: kubevirt-vm"); got != 1 {
+		t.Fatalf("expected exactly one kubevirt-vm scrape job, got %d in config:\n%s", got, promConfig)
+	}
+	if strings.Contains(promConfig, managedBlockStart) || strings.Contains(promConfig, managedBlockEnd) {
+		t.Fatalf("expected existing unmanaged kubevirt-vm job to remain unmanaged, got:\n%s", promConfig)
+	}
+	if got := cm.Data["prometheus.yml"]; got != initialConfig {
+		t.Fatalf("expected prometheus config to stay unchanged, got:\n%s", got)
+	}
+	if _, err := kubeClient.CoreV1().Pods("rbd-system").Get(ctx, "rbd-monitor-0", metav1.GetOptions{}); err != nil {
+		t.Fatalf("expected monitor pod to remain when config matches, got err=%v", err)
+	}
+}
+
+func TestReconcileRemovesManagedBlockWhenUnmanagedKubeVirtJobExists(t *testing.T) {
+	ctx := context.Background()
+	initialConfig := strings.Join([]string{
+		"scrape_configs:",
+		"  - bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token",
+		"    honor_labels: true",
+		"    job_name: kubevirt-vm",
+		"    kubernetes_sd_configs:",
+		"      - role: endpoints",
+		"    metrics_path: /metrics",
+		"    scheme: https",
+		"    scrape_interval: 15s",
+		"    scrape_timeout: 10s",
+		"  - job_name: gpu-observer",
+		"    honor_labels: true",
+		"    metrics_path: /metrics",
+		"  # BEGIN rainbond-vm managed",
+		"  - job_name: kubevirt-vm",
+		"    honor_labels: true",
+		"    scrape_interval: 15s",
+		"  # END rainbond-vm managed",
+		"",
+	}, "\n")
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "prometheus-config",
+				Namespace: "rbd-system",
+			},
+			Data: map[string]string{
+				"prometheus.yml": initialConfig,
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "rbd-monitor-0",
+				Namespace: "rbd-system",
+				Labels: map[string]string{
+					"name": "rbd-monitor",
+				},
+			},
+		},
+	)
+
+	reconciler := NewPrometheusConfigReconciler(Config{
+		KubeClient: kubeClient,
+		InstallStatusGetter: stubInstallStatusGetter{
+			resp: model.InstallStatusResponse{
+				KubeVirtCRDReady: true,
+				KubeVirtCRExists: true,
+				CDICRDReady:      true,
+				CDICRExists:      true,
+			},
+		},
+		KubeVirtConfigGetter: stubKubeVirtConfigGetter{
+			resp: model.KubeVirtConfigResponse{
+				KubeVirtExists: true,
+				Phase:          "Deployed",
+			},
+		},
+	})
+
+	if err := reconciler.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps("rbd-system").Get(ctx, "prometheus-config", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get configmap: %v", err)
+	}
+	promConfig := cm.Data["prometheus.yml"]
+	if got := strings.Count(promConfig, "job_name: kubevirt-vm"); got != 1 {
+		t.Fatalf("expected exactly one kubevirt-vm scrape job, got %d in config:\n%s", got, promConfig)
+	}
+	if strings.Contains(promConfig, managedBlockStart) || strings.Contains(promConfig, managedBlockEnd) {
+		t.Fatalf("expected managed block to be removed when an unmanaged kubevirt-vm job exists, got:\n%s", promConfig)
+	}
+	if !strings.Contains(promConfig, "job_name: gpu-observer") {
+		t.Fatalf("expected unrelated scrape jobs to remain, got:\n%s", promConfig)
+	}
+	if _, err := kubeClient.CoreV1().Pods("rbd-system").Get(ctx, "rbd-monitor-0", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected monitor pod to restart after config cleanup, got err=%v", err)
+	}
+}
+
 func TestReconcileCollapsesDuplicateManagedBlocks(t *testing.T) {
 	ctx := context.Background()
 	initialConfig := strings.Join([]string{

@@ -15,6 +15,7 @@ import (
 const (
 	managedBlockStart   = "# BEGIN rainbond-vm managed"
 	managedBlockEnd     = "# END rainbond-vm managed"
+	kubeVirtVMJobName   = "kubevirt-vm"
 	defaultSyncInterval = time.Minute
 )
 
@@ -231,11 +232,12 @@ func upsertManagedBlock(current, managedBlock string) string {
 	result := make([]string, 0, len(lines)+len(managedLines))
 	inserted := false
 	inManagedBlock := false
+	hasUnmanagedKubeVirtVMJob := containsUnmanagedKubeVirtVMJob(lines)
 
 	for _, line := range lines {
 		switch {
 		case strings.Contains(line, managedBlockStart):
-			if !inserted {
+			if !hasUnmanagedKubeVirtVMJob && !inserted {
 				result = append(result, managedLines...)
 				inserted = true
 			}
@@ -251,11 +253,42 @@ func upsertManagedBlock(current, managedBlock string) string {
 		result = append(result, line)
 	}
 
-	if !inserted {
+	if !hasUnmanagedKubeVirtVMJob && !inserted {
 		result = append(result, managedLines...)
 	}
 
 	return strings.Join(result, "\n") + "\n"
+}
+
+func containsUnmanagedKubeVirtVMJob(lines []string) bool {
+	inManagedBlock := false
+	for _, line := range lines {
+		switch {
+		case strings.Contains(line, managedBlockStart):
+			inManagedBlock = true
+			continue
+		case strings.Contains(line, managedBlockEnd):
+			inManagedBlock = false
+			continue
+		case inManagedBlock:
+			continue
+		}
+
+		if isKubeVirtVMJobLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func isKubeVirtVMJobLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "job_name:") {
+		return false
+	}
+	value := strings.TrimSpace(strings.TrimPrefix(trimmed, "job_name:"))
+	value = strings.Trim(value, `"'`)
+	return value == kubeVirtVMJobName
 }
 
 func (r *PrometheusConfigReconciler) deleteMonitorPods(ctx context.Context) error {
