@@ -203,6 +203,123 @@ func TestVMMonitorNormalizesPrometheusMatrix(t *testing.T) {
 	}
 }
 
+func TestVMMonitorFormatsFilesystemSeriesForWindowsVolumes(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result: []prometheusMatrixResult{
+					{
+						Metric: map[string]string{
+							"name":             "wintest-win",
+							"disk_name":        `\\?\Volume{e5ae622d-57db-11f1-8fc5-806e6f6e6963}\`,
+							"file_system_type": "CDFS",
+							"mount_point":      `D:\`,
+						},
+						Values: [][2]any{
+							{float64(1713582000), "789645312"},
+						},
+					},
+					{
+						Metric: map[string]string{
+							"name":             "wintest-win",
+							"disk_name":        `\\?\Volume{2a1fedb0-0000-0000-0000-300300000000}\`,
+							"file_system_type": "NTFS",
+							"mount_point":      `C:\`,
+						},
+						Values: [][2]any{
+							{float64(1713582000), "21988859904"},
+						},
+					},
+					{
+						Metric: map[string]string{
+							"name":             "wintest-win",
+							"disk_name":        `\\?\Volume{2a1fedb0-0000-0000-0000-100000000000}\`,
+							"file_system_type": "NTFS",
+							"mount_point":      "System Reserved",
+						},
+						Values: [][2]any{
+							{float64(1713582000), "0"},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	resp, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "filesystem_used_bytes",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if len(resp.Series) != 1 {
+		t.Fatalf("expected only the C drive series, got %#v", resp.Series)
+	}
+	if resp.Series[0].Name != "C盘" {
+		t.Fatalf("expected Windows drive label C盘, got %#v", resp.Series[0])
+	}
+	if got := resp.Series[0].Points[0][1]; got != 21988859904 {
+		t.Fatalf("expected C drive used bytes, got %#v", resp.Series[0].Points)
+	}
+}
+
+func TestVMMonitorFiltersFilesystemQueryToReadableGuestVolumes(t *testing.T) {
+	var capturedQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedQuery = r.URL.Query().Get("query")
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result:     []prometheusMatrixResult{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	_, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "filesystem_usage_percent",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if !strings.Contains(capturedQuery, `mount_point=~".+"`) {
+		t.Fatalf("expected filesystem query to require mount_point, got %q", capturedQuery)
+	}
+	if !strings.Contains(capturedQuery, `mount_point!="System Reserved"`) {
+		t.Fatalf("expected filesystem query to hide Windows reserved partitions, got %q", capturedQuery)
+	}
+	if !strings.Contains(capturedQuery, `file_system_type!~"`) ||
+		!strings.Contains(capturedQuery, `[cC][dD][fF][sS]`) ||
+		!strings.Contains(capturedQuery, `[uU][dD][fF]`) ||
+		!strings.Contains(capturedQuery, `[iI][sS][oO]9660`) {
+		t.Fatalf("expected filesystem query to hide optical media filesystems, got %q", capturedQuery)
+	}
+}
+
 func writePrometheusSuccess(t *testing.T, w http.ResponseWriter, payload prometheusQueryRangeResponse) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")

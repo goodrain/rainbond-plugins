@@ -20,6 +20,8 @@ const defaultPrometheusURL = "http://rbd-monitor.rbd-system.svc.cluster.local:99
 
 var ErrUnknownMetricKey = errors.New("unknown vm monitor metric key")
 
+const excludedFilesystemTypesRegex = `[cC][dD][fF][sS]|[uU][dD][fF]|[iI][sS][oO]9660|squashfs|cramfs|tmpfs|devtmpfs|proc|sysfs|selinuxfs|securityfs|pstore|debugfs|tracefs|configfs|binfmt_misc|bpf|devpts|mqueue|nsfs|rpc_pipefs|ramfs|rootfs|overlay|cgroup.*|fuse\\..*|fusectl`
+
 type vmMetricDefinition struct {
 	Title         string
 	Unit          string
@@ -91,14 +93,15 @@ var vmMetricDefinitions = map[string]vmMetricDefinition{
 		Title: "文件系统使用量",
 		Unit:  "bytes",
 		Query: func(filter string) string {
-			return fmt.Sprintf(`kubevirt_vmi_filesystem_used_bytes{%s}`, filter)
+			return fmt.Sprintf(`kubevirt_vmi_filesystem_used_bytes{%s}`, buildFilesystemMetricFilter(filter))
 		},
 	},
 	"filesystem_usage_percent": {
 		Title: "文件系统使用率",
 		Unit:  "%",
 		Query: func(filter string) string {
-			return fmt.Sprintf(`100 * kubevirt_vmi_filesystem_used_bytes{%[1]s} / kubevirt_vmi_filesystem_capacity_bytes{%[1]s}`, filter)
+			filesystemFilter := buildFilesystemMetricFilter(filter)
+			return fmt.Sprintf(`100 * kubevirt_vmi_filesystem_used_bytes{%[1]s} / kubevirt_vmi_filesystem_capacity_bytes{%[1]s}`, filesystemFilter)
 		},
 	},
 }
@@ -167,10 +170,10 @@ func (s *VMMonitorService) QueryRange(ctx context.Context, req model.VMMonitorQu
 		fallbackResp, fallbackErr := s.queryRange(ctx, fallbackQuery, req.Start, req.End, req.Step)
 		if fallbackErr != nil {
 			s.logger.WithError(fallbackErr).WithFields(logrus.Fields{
-				"service_alias":   req.ServiceAlias,
-				"metric_key":      req.MetricKey,
-				"query":           query,
-				"fallback_query":  fallbackQuery,
+				"service_alias":  req.ServiceAlias,
+				"metric_key":     req.MetricKey,
+				"query":          query,
+				"fallback_query": fallbackQuery,
 			}).Warn("Failed to query fallback VM monitor range")
 		} else if len(fallbackResp.Data.Result) > 0 {
 			promResp = fallbackResp
@@ -181,12 +184,16 @@ func (s *VMMonitorService) QueryRange(ctx context.Context, req model.VMMonitorQu
 		MetricKey: req.MetricKey,
 		Title:     definition.Title,
 		Unit:      definition.Unit,
-		Series:    normalizePrometheusSeries(promResp.Data.Result),
+		Series:    normalizePrometheusSeries(req.MetricKey, promResp.Data.Result),
 	}, nil
 }
 
 func buildVMServiceAliasFilter(serviceAlias string) string {
 	return fmt.Sprintf(`kubernetes_vmi_label_service_alias=%q`, serviceAlias)
+}
+
+func buildFilesystemMetricFilter(baseFilter string) string {
+	return fmt.Sprintf(`%s,mount_point=~".+",mount_point!="System Reserved",file_system_type!~"%s"`, baseFilter, excludedFilesystemTypesRegex)
 }
 
 func (s *VMMonitorService) queryRange(ctx context.Context, query string, start, end int64, step string) (prometheusQueryRangeResponse, error) {
@@ -242,7 +249,7 @@ type prometheusMatrixResult struct {
 	Values [][2]any          `json:"values"`
 }
 
-func normalizePrometheusSeries(results []prometheusMatrixResult) []model.VMMonitorSeries {
+func normalizePrometheusSeries(metricKey string, results []prometheusMatrixResult) []model.VMMonitorSeries {
 	series := make([]model.VMMonitorSeries, 0, len(results))
 	for _, result := range results {
 		points := make([][2]float64, 0, len(result.Values))
@@ -263,12 +270,67 @@ func normalizePrometheusSeries(results []prometheusMatrixResult) []model.VMMonit
 			points = append(points, [2]float64{timestamp, value})
 		}
 
+		name, ok := buildSeriesNameForMetric(metricKey, result.Metric)
+		if !ok {
+			continue
+		}
 		series = append(series, model.VMMonitorSeries{
-			Name:   buildSeriesName(result.Metric),
+			Name:   name,
 			Points: points,
 		})
 	}
 	return series
+}
+
+func buildSeriesNameForMetric(metricKey string, metric map[string]string) (string, bool) {
+	if metricKey == "filesystem_used_bytes" || metricKey == "filesystem_usage_percent" {
+		return buildFilesystemSeriesName(metric)
+	}
+	return buildSeriesName(metric), true
+}
+
+func buildFilesystemSeriesName(metric map[string]string) (string, bool) {
+	mountPoint := strings.TrimSpace(metric["mount_point"])
+	if mountPoint == "" || strings.EqualFold(mountPoint, "System Reserved") {
+		return "", false
+	}
+	if isExcludedFilesystemType(metric["file_system_type"]) {
+		return "", false
+	}
+	if label, ok := formatWindowsDriveLabel(mountPoint); ok {
+		return label, true
+	}
+	return mountPoint, true
+}
+
+func isExcludedFilesystemType(fileSystemType string) bool {
+	switch normalized := strings.ToLower(strings.TrimSpace(fileSystemType)); normalized {
+	case "cdfs", "udf", "iso9660", "squashfs", "cramfs", "tmpfs", "devtmpfs",
+		"proc", "sysfs", "selinuxfs", "securityfs", "pstore", "debugfs", "tracefs",
+		"configfs", "binfmt_misc", "bpf", "devpts", "mqueue", "nsfs", "rpc_pipefs",
+		"ramfs", "rootfs", "overlay", "fusectl":
+		return true
+	default:
+		return strings.HasPrefix(normalized, "cgroup") || strings.HasPrefix(normalized, "fuse.")
+	}
+}
+
+func formatWindowsDriveLabel(mountPoint string) (string, bool) {
+	trimmed := strings.TrimSpace(mountPoint)
+	if len(trimmed) < 2 || trimmed[1] != ':' {
+		return "", false
+	}
+	drive := trimmed[0]
+	if !((drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z')) {
+		return "", false
+	}
+	if len(trimmed) > 3 {
+		return "", false
+	}
+	if len(trimmed) == 3 && trimmed[2] != '\\' && trimmed[2] != '/' {
+		return "", false
+	}
+	return strings.ToUpper(string(drive)) + "盘", true
 }
 
 func buildSeriesName(metric map[string]string) string {
