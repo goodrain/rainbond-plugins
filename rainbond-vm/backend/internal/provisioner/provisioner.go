@@ -99,6 +99,9 @@ func baseKubeVirt() *unstructured.Unstructured {
 					"developerConfiguration": map[string]any{
 						"featureGates": stringSliceToAny(config.RequiredKubeVirtFeatureGates),
 					},
+					"supportContainerResources": []any{
+						vmExportSupportContainerResource(),
+					},
 					"vmRolloutStrategy": config.KubeVirtDefaultVMRolloutStrategy,
 					"liveUpdateConfiguration": map[string]any{
 						"maxHotplugRatio": config.KubeVirtDefaultMaxHotplugRatio,
@@ -155,6 +158,22 @@ func reconcileKubeVirtDefaults(obj *unstructured.Unstructured) (bool, error) {
 	}
 	if !found || maxHotplugRatio != config.KubeVirtDefaultMaxHotplugRatio {
 		if err := unstructured.SetNestedField(obj.Object, config.KubeVirtDefaultMaxHotplugRatio, "spec", "configuration", "liveUpdateConfiguration", "maxHotplugRatio"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
+	supportContainerResources, _, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "supportContainerResources")
+	if err != nil {
+		return false, err
+	}
+	mergedSupportContainerResources := mergeSupportContainerResources(
+		supportContainerResources,
+		vmExportSupportContainerResource(),
+		config.KubeVirtVMExportSupportType,
+	)
+	if !reflect.DeepEqual(supportContainerResources, mergedSupportContainerResources) {
+		if err := unstructured.SetNestedSlice(obj.Object, mergedSupportContainerResources, "spec", "configuration", "supportContainerResources"); err != nil {
 			return false, err
 		}
 		changed = true
@@ -233,6 +252,44 @@ func stringSliceToAny(items []string) []any {
 	result := make([]any, 0, len(items))
 	for _, item := range items {
 		result = append(result, item)
+	}
+	return result
+}
+
+func vmExportSupportContainerResource() map[string]any {
+	return map[string]any{
+		"type": config.KubeVirtVMExportSupportType,
+		"resources": map[string]any{
+			"requests": map[string]any{
+				"cpu":    config.KubeVirtVMExportCPURequest,
+				"memory": config.KubeVirtVMExportMemoryRequest,
+			},
+			"limits": map[string]any{
+				"cpu":    config.KubeVirtVMExportCPULimit,
+				"memory": config.KubeVirtVMExportMemoryLimit,
+			},
+		},
+	}
+}
+
+func mergeSupportContainerResources(existing []any, managed map[string]any, managedType string) []any {
+	result := make([]any, 0, len(existing)+1)
+	replaced := false
+	for _, item := range existing {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			result = append(result, item)
+			continue
+		}
+		if entry["type"] == managedType {
+			result = append(result, managed)
+			replaced = true
+			continue
+		}
+		result = append(result, item)
+	}
+	if !replaced {
+		result = append(result, managed)
 	}
 	return result
 }

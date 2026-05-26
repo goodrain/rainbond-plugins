@@ -24,6 +24,11 @@ const (
 	KubeVirtDefaultWorkloadUpdateMethod = "LiveMigrate"
 	KubeVirtDefaultVMRolloutStrategy    = "LiveUpdate"
 	KubeVirtDefaultMaxHotplugRatio      = int64(4)
+	KubeVirtVMExportSupportType         = "vmexport"
+	KubeVirtVMExportCPURequest          = "500m"
+	KubeVirtVMExportMemoryRequest       = "512Mi"
+	KubeVirtVMExportCPULimit            = "4"
+	KubeVirtVMExportMemoryLimit         = "4Gi"
 )
 
 var (

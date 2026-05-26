@@ -78,6 +78,9 @@ func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
 	if !found || maxHotplugRatio != config.KubeVirtDefaultMaxHotplugRatio {
 		t.Fatalf("expected maxHotplugRatio 4, got value=%d found=%v", maxHotplugRatio, found)
 	}
+
+	assertVMExportSupportContainerResources(t, obj)
+	assertSupportContainerResourceCount(t, obj, 1)
 }
 
 func TestEnsureKubeVirtMergesManagedDefaultsIntoExistingResource(t *testing.T) {
@@ -101,6 +104,16 @@ func TestEnsureKubeVirtMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 					"vmRolloutStrategy": "Stage",
 					"liveUpdateConfiguration": map[string]any{
 						"maxHotplugRatio": int64(2),
+					},
+					"supportContainerResources": []any{
+						map[string]any{
+							"type": "containerdisk",
+							"resources": map[string]any{
+								"requests": map[string]any{
+									"cpu": "100m",
+								},
+							},
+						},
 					},
 					"permittedHostDevices": map[string]any{
 						"mediatedDevices": []any{
@@ -179,6 +192,10 @@ func TestEnsureKubeVirtMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	if !found || maxHotplugRatio != config.KubeVirtDefaultMaxHotplugRatio {
 		t.Fatalf("expected maxHotplugRatio %d, got %d", config.KubeVirtDefaultMaxHotplugRatio, maxHotplugRatio)
 	}
+
+	assertVMExportSupportContainerResources(t, obj)
+	assertSupportContainerResourceCount(t, obj, 2)
+	assertContainerDiskSupportContainerResourcePreserved(t, obj)
 
 	pciHostDevices, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "permittedHostDevices", "pciHostDevices")
 	if err != nil {
@@ -294,4 +311,95 @@ func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicCli
 		},
 		objects...,
 	)
+}
+
+func assertVMExportSupportContainerResources(t *testing.T, obj *unstructured.Unstructured) {
+	t.Helper()
+
+	items, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "supportContainerResources")
+	if err != nil {
+		t.Fatalf("read supportContainerResources: %v", err)
+	}
+	if !found {
+		t.Fatal("expected supportContainerResources to exist")
+	}
+
+	entry, found := findSupportContainerResourceByType(t, items, "vmexport")
+	if !found {
+		t.Fatalf("expected vmexport supportContainerResources entry, got %#v", items)
+	}
+
+	resources, ok := entry["resources"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected resources to be a map, got %#v", entry["resources"])
+	}
+
+	requests, ok := resources["requests"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected resources.requests to be a map, got %#v", resources["requests"])
+	}
+	if requests["cpu"] != "500m" || requests["memory"] != "512Mi" {
+		t.Fatalf("expected vmexport requests cpu=500m memory=512Mi, got %#v", requests)
+	}
+
+	limits, ok := resources["limits"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected resources.limits to be a map, got %#v", resources["limits"])
+	}
+	if limits["cpu"] != "4" || limits["memory"] != "4Gi" {
+		t.Fatalf("expected vmexport limits cpu=4 memory=4Gi, got %#v", limits)
+	}
+}
+
+func assertSupportContainerResourceCount(t *testing.T, obj *unstructured.Unstructured, expected int) {
+	t.Helper()
+
+	items, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "supportContainerResources")
+	if err != nil {
+		t.Fatalf("read supportContainerResources: %v", err)
+	}
+	if !found || len(items) != expected {
+		t.Fatalf("expected %d supportContainerResources entries, got found=%v items=%#v", expected, found, items)
+	}
+}
+
+func assertContainerDiskSupportContainerResourcePreserved(t *testing.T, obj *unstructured.Unstructured) {
+	t.Helper()
+
+	items, found, err := unstructured.NestedSlice(obj.Object, "spec", "configuration", "supportContainerResources")
+	if err != nil {
+		t.Fatalf("read supportContainerResources: %v", err)
+	}
+	if !found {
+		t.Fatal("expected supportContainerResources to exist")
+	}
+
+	entry, found := findSupportContainerResourceByType(t, items, "containerdisk")
+	if !found {
+		t.Fatalf("expected containerdisk supportContainerResources entry to be preserved, got %#v", items)
+	}
+
+	resources, ok := entry["resources"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected containerdisk resources to be a map, got %#v", entry["resources"])
+	}
+	requests, ok := resources["requests"].(map[string]any)
+	if !ok || requests["cpu"] != "100m" {
+		t.Fatalf("expected containerdisk requests cpu=100m to be preserved, got %#v", resources["requests"])
+	}
+}
+
+func findSupportContainerResourceByType(t *testing.T, items []any, resourceType string) (map[string]any, bool) {
+	t.Helper()
+
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("expected supportContainerResources entry to be a map, got %#v", item)
+		}
+		if entry["type"] == resourceType {
+			return entry, true
+		}
+	}
+	return nil, false
 }
