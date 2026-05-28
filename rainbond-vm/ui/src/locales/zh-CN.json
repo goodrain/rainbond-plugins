@@ -140,6 +140,7 @@
   "monitor.action.cardRefresh": "刷新",
   "monitor.group.resource": "资源监控",
   "monitor.group.storage": "存储监控",
+  "monitor.card.disk": "磁盘",
   "monitor.card.cpu": "CPU使用量",
   "monitor.card.memory": "内存使用量",
   "monitor.card.networkReceive": "传入流量",
@@ -156,5 +157,6 @@
   "monitor.contextMissing.title": "缺少组件上下文",
   "monitor.contextMissing.desc": "当前没有识别到组件别名，暂时无法查询虚拟机监控数据。",
   "monitor.error.generic": "查询监控数据失败，请稍后重试。",
-  "monitor.series.default": "监控序列"
+  "monitor.series.default": "监控序列",
+  "monitor.disk.unknown": "--"
 }

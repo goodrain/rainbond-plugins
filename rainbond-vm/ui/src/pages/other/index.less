@@ -36,19 +36,128 @@
   border-radius: 8px;
 }
 
-.groupTabs {
-  background: transparent;
-}
-
 .grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
+.diskCard {
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.diskCard :global(.rainbond-vm-ant-card-head) {
+  min-height: 48px;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.diskCard :global(.rainbond-vm-ant-card-body) {
+  padding: 18px 20px 20px;
+  background: linear-gradient(180deg, #fbfdff 0%, #ffffff 72%);
+}
+
 .chartCard {
   min-height: 360px;
-  border-radius: 12px;
+  border-radius: 8px;
+}
+
+.diskLoading,
+.diskEmpty,
+.diskError {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 140px;
+}
+
+.diskBars {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(280px, 1fr));
+  gap: 18px 22px;
+}
+
+.diskBarRow {
+  min-width: 0;
+  padding: 14px 16px 15px;
+  background: #fff;
+  border: 1px solid #edf0f5;
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(31, 45, 61, 0.04);
+}
+
+.diskBarHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+  margin-bottom: 11px;
+}
+
+.diskBarTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.diskBarIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: #1677ff;
+  background: #e6f4ff;
+  border-radius: 7px;
+}
+
+.diskBarName {
+  overflow: hidden;
+  color: #17233d;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diskBarStats {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.diskBarUsed {
+  color: #5f6f89;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diskBarPercent {
+  color: #17233d;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.diskBarTrack {
+  position: relative;
+  height: 12px;
+  overflow: hidden;
+  background: #edf1f7;
+  border-radius: 999px;
+}
+
+.diskBarFill {
+  height: 100%;
+  background: linear-gradient(90deg, #2f7bff 0%, #18b7c6 100%);
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px rgba(22, 119, 255, 0.08), 0 5px 12px rgba(22, 119, 255, 0.2);
+  transition: width 0.2s ease;
 }
 
 .chartLoading,
@@ -139,5 +248,15 @@
   .header {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .diskBars {
+    grid-template-columns: 1fr;
+  }
+
+  .diskBarHeader {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
   }
 }

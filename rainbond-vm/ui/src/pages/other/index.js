@@ -6,10 +6,9 @@ import {
   DatePicker,
   Empty,
   Spin,
-  Tabs,
   Typography,
 } from 'antd'
-import { ReloadOutlined } from '@ant-design/icons'
+import { HddOutlined, ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import intl from 'react-intl-universal'
 import { fetchVMMonitorRange } from '../../api'
@@ -18,8 +17,6 @@ import styles from './index.less'
 const { RangePicker } = DatePicker
 const { Text } = Typography
 
-const RESOURCE_GROUP = 'resource'
-const STORAGE_GROUP = 'storage'
 const DEFAULT_RANGE_HOURS = 1
 const CHART_WIDTH = 620
 const CHART_HEIGHT = 240
@@ -31,22 +28,19 @@ const CHART_PADDING = {
 }
 const SERIES_COLORS = ['#1677ff', '#13c2c2', '#52c41a', '#fa8c16', '#eb2f96', '#722ed1']
 
-const GROUP_METRICS = {
-  [RESOURCE_GROUP]: [
-    { key: 'cpu_usage', titleKey: 'monitor.card.cpu' },
-    { key: 'memory_used', titleKey: 'monitor.card.memory' },
-    { key: 'network_receive', titleKey: 'monitor.card.networkReceive' },
-    { key: 'network_transmit', titleKey: 'monitor.card.networkTransmit' },
-  ],
-  [STORAGE_GROUP]: [
-    { key: 'storage_read_bytes', titleKey: 'monitor.card.storageReadBytes' },
-    { key: 'storage_write_bytes', titleKey: 'monitor.card.storageWriteBytes' },
-    { key: 'storage_read_iops', titleKey: 'monitor.card.storageReadIops' },
-    { key: 'storage_write_iops', titleKey: 'monitor.card.storageWriteIops' },
-    { key: 'filesystem_used_bytes', titleKey: 'monitor.card.filesystemUsedBytes' },
-    { key: 'filesystem_usage_percent', titleKey: 'monitor.card.filesystemUsagePercent' },
-  ],
-}
+const DISK_USAGE_PERCENT_METRIC = { key: 'filesystem_usage_percent', titleKey: 'monitor.card.disk' }
+const DISK_USED_BYTES_METRIC = { key: 'filesystem_used_bytes', titleKey: 'monitor.card.filesystemUsedBytes' }
+
+const MONITOR_METRICS = [
+  { key: 'cpu_usage', titleKey: 'monitor.card.cpu' },
+  { key: 'memory_used', titleKey: 'monitor.card.memory' },
+  { key: 'storage_read_bytes', titleKey: 'monitor.card.storageReadBytes' },
+  { key: 'storage_write_bytes', titleKey: 'monitor.card.storageWriteBytes' },
+  { key: 'storage_read_iops', titleKey: 'monitor.card.storageReadIops' },
+  { key: 'storage_write_iops', titleKey: 'monitor.card.storageWriteIops' },
+  { key: 'network_receive', titleKey: 'monitor.card.networkReceive' },
+  { key: 'network_transmit', titleKey: 'monitor.card.networkTransmit' },
+]
 
 const getHashParts = () => {
   const hash = window.location.hash || ''
@@ -199,6 +193,19 @@ const buildPath = (points, geometry) => {
     .join(' ')
 }
 
+const getLatestPointValue = series => {
+  const points = [...(series?.points || [])].sort((left, right) => left[0] - right[0])
+  const latestPoint = points[points.length - 1]
+  return latestPoint ? Number(latestPoint[1] || 0) : null
+}
+
+const buildLatestValueMap = series => {
+  return (series || []).reduce((map, item) => {
+    map[buildSeriesName(item)] = getLatestPointValue(item)
+    return map
+  }, {})
+}
+
 const ChartLegend = ({ series = [] }) => {
   if (series.length <= 1) {
     return null
@@ -330,11 +337,104 @@ const MonitorCard = ({ metricKey, title, state, onRefresh }) => {
   )
 }
 
+const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
+  const percentMap = buildLatestValueMap(percentSeries)
+  const usedMap = buildLatestValueMap(usedSeries)
+  const diskNames = Array.from(
+    new Set([
+      ...percentSeries.map(item => buildSeriesName(item)),
+      ...usedSeries.map(item => buildSeriesName(item)),
+    ])
+  )
+  const bars = diskNames
+    .map(name => ({
+      name,
+      percent: percentMap[name],
+      used: usedMap[name],
+    }))
+    .filter(item => item.percent !== null || item.used !== null)
+
+  if (!bars.length) {
+    return (
+      <div className={styles.diskEmpty}>
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={intl.get('monitor.empty.card')} />
+      </div>
+    )
+  }
+
+  return (
+    <div className={styles.diskBars}>
+      {bars.map(item => {
+        const hasPercent = item.percent !== null && item.percent !== undefined
+        const displayValue = hasPercent ? Math.max(0, Math.min(100, item.percent)) : 0
+        return (
+          <div className={styles.diskBarRow} key={item.name}>
+            <div className={styles.diskBarHeader}>
+              <div className={styles.diskBarTitle}>
+                <span className={styles.diskBarIcon}><HddOutlined /></span>
+                <Text className={styles.diskBarName}>{item.name}</Text>
+              </div>
+              <div className={styles.diskBarStats}>
+                <Text className={styles.diskBarUsed}>
+                  {item.used !== null && item.used !== undefined
+                    ? formatDisplayValue(item.used, 'filesystem_used_bytes', 'bytes')
+                    : intl.get('monitor.disk.unknown')}
+                </Text>
+                <Text className={styles.diskBarPercent}>
+                  {hasPercent
+                    ? formatDisplayValue(item.percent, 'filesystem_usage_percent', '%')
+                    : intl.get('monitor.disk.unknown')}
+                </Text>
+              </div>
+            </div>
+            <div className={styles.diskBarTrack}>
+              <div className={styles.diskBarFill} style={{ width: `${displayValue}%` }} />
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+const DiskUsageCard = ({ percentState, usedState, onRefresh }) => {
+  const extra = (
+    <Button
+      type="link"
+      size="small"
+      onClick={onRefresh}
+      icon={<ReloadOutlined />}
+    >
+      {intl.get('monitor.action.cardRefresh')}
+    </Button>
+  )
+
+  return (
+    <Card className={styles.diskCard} title={intl.get(DISK_USAGE_PERCENT_METRIC.titleKey)} extra={extra}>
+      {percentState?.loading || usedState?.loading ? (
+        <div className={styles.diskLoading}>
+          <Spin />
+        </div>
+      ) : (percentState?.error || usedState?.error) &&
+        !(percentState?.series || []).length &&
+        !(usedState?.series || []).length ? (
+        <div className={styles.diskError}>
+          <Alert type="error" showIcon message={percentState?.error || usedState?.error} />
+        </div>
+      ) : (
+        <DiskUsageBars
+          percentSeries={percentState?.series || []}
+          usedSeries={usedState?.series || []}
+        />
+      )}
+    </Card>
+  )
+}
+
 export default class index extends Component {
   constructor(props) {
     super(props)
     this.state = {
-      activeGroup: RESOURCE_GROUP,
       range: [dayjs().subtract(DEFAULT_RANGE_HOURS, 'hour'), dayjs()],
       chartState: {},
     }
@@ -342,11 +442,11 @@ export default class index extends Component {
 
   componentDidMount() {
     if (this.canQueryCurrentContext()) {
-      this.loadGroupMetrics(this.state.activeGroup)
+      this.loadMetrics()
     }
   }
 
-  componentDidUpdate(prevProps, prevState) {
+  componentDidUpdate(prevProps) {
     const prevContext = buildContext(prevProps)
     const nextContext = buildContext(this.props)
     if (
@@ -355,14 +455,10 @@ export default class index extends Component {
     ) {
       this.setState({ chartState: {} }, () => {
         if (this.canQueryCurrentContext()) {
-          this.loadGroupMetrics(this.state.activeGroup)
+          this.loadMetrics()
         }
       })
       return
-    }
-
-    if (prevState.activeGroup !== this.state.activeGroup && this.canQueryCurrentContext()) {
-      this.loadGroupMetrics(this.state.activeGroup)
     }
   }
 
@@ -437,8 +533,8 @@ export default class index extends Component {
       })
   }
 
-  loadGroupMetrics = groupKey => {
-    const definitions = GROUP_METRICS[groupKey] || []
+  loadMetrics = () => {
+    const definitions = [DISK_USAGE_PERCENT_METRIC, DISK_USED_BYTES_METRIC, ...MONITOR_METRICS]
     definitions.forEach(item => {
       this.loadMetric(item.key)
     })
@@ -452,15 +548,16 @@ export default class index extends Component {
   }
 
   handleQuery = () => {
-    this.loadGroupMetrics(this.state.activeGroup)
+    this.loadMetrics()
   }
 
   handleCardRefresh = metricKey => {
     this.loadMetric(metricKey)
   }
 
-  handleGroupChange = activeGroup => {
-    this.setState({ activeGroup })
+  handleDiskRefresh = () => {
+    this.loadMetric(DISK_USAGE_PERCENT_METRIC.key)
+    this.loadMetric(DISK_USED_BYTES_METRIC.key)
   }
 
   renderUnsupported = () => {
@@ -502,33 +599,12 @@ export default class index extends Component {
     )
   }
 
-  renderGroupTabs = () => {
-    return (
-      <Tabs
-        className={styles.groupTabs}
-        activeKey={this.state.activeGroup}
-        onChange={this.handleGroupChange}
-        items={[
-          {
-            key: RESOURCE_GROUP,
-            label: intl.get('monitor.group.resource'),
-          },
-          {
-            key: STORAGE_GROUP,
-            label: intl.get('monitor.group.storage'),
-          },
-        ]}
-      />
-    )
-  }
-
   renderCards = () => {
-    const definitions = GROUP_METRICS[this.state.activeGroup] || []
     const { chartState } = this.state
 
     return (
       <div className={styles.grid}>
-        {definitions.map(item => (
+        {MONITOR_METRICS.map(item => (
           <MonitorCard
             key={item.key}
             metricKey={item.key}
@@ -568,7 +644,11 @@ export default class index extends Component {
         <div className={styles.container}>
           {this.renderHeader()}
           {this.renderToolbar()}
-          {this.renderGroupTabs()}
+          <DiskUsageCard
+            percentState={this.state.chartState[DISK_USAGE_PERCENT_METRIC.key]}
+            usedState={this.state.chartState[DISK_USED_BYTES_METRIC.key]}
+            onRefresh={this.handleDiskRefresh}
+          />
           {this.renderCards()}
         </div>
       </Fragment>

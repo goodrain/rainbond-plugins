@@ -140,6 +140,7 @@
   "monitor.action.cardRefresh": "Refresh",
   "monitor.group.resource": "Resource Monitoring",
   "monitor.group.storage": "Storage Monitoring",
+  "monitor.card.disk": "Disk",
   "monitor.card.cpu": "CPU Usage",
   "monitor.card.memory": "Memory Usage",
   "monitor.card.networkReceive": "Inbound Traffic",
@@ -156,5 +157,6 @@
   "monitor.contextMissing.title": "Missing component context",
   "monitor.contextMissing.desc": "The component alias could not be detected, so VM monitoring data cannot be queried right now.",
   "monitor.error.generic": "Failed to query monitoring data. Please try again later.",
-  "monitor.series.default": "Series"
+  "monitor.series.default": "Series",
+  "monitor.disk.unknown": "--"
 }
