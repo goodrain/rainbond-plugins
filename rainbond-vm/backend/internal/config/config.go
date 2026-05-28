@@ -16,6 +16,10 @@ const (
 	CDIName    = "cdi"
 
 	CDIDefaultInsecureRegistry = "goodrain.me"
+	CDIPodCPURequest           = "4"
+	CDIPodMemoryRequest        = "4Gi"
+	CDIPodCPULimit             = "4"
+	CDIPodMemoryLimit          = "4Gi"
 
 	PrometheusNamespace     = "rbd-system"
 	PrometheusConfigMapName = "prometheus-config"

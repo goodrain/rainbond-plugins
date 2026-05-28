@@ -258,9 +258,11 @@ func TestEnsureCDICreatesBaseResource(t *testing.T) {
 	if !found || !reflect.DeepEqual(insecureRegistries, []string{"goodrain.me"}) {
 		t.Fatalf("expected cdi insecure registries [goodrain.me], got %#v", insecureRegistries)
 	}
+
+	assertCDIPodResourceRequirements(t, obj)
 }
 
-func TestEnsureCDIMergesInsecureRegistryIntoExistingResource(t *testing.T) {
+func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	ctx := context.Background()
 	existing := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -274,6 +276,16 @@ func TestEnsureCDIMergesInsecureRegistryIntoExistingResource(t *testing.T) {
 					"featureGates": []any{"HonorWaitForFirstConsumer"},
 					"insecureRegistries": []any{
 						"registry.local",
+					},
+					"podResourceRequirements": map[string]any{
+						"requests": map[string]any{
+							"cpu":    "100m",
+							"memory": "60M",
+						},
+						"limits": map[string]any{
+							"cpu":    "750m",
+							"memory": "600M",
+						},
 					},
 				},
 			},
@@ -299,6 +311,8 @@ func TestEnsureCDIMergesInsecureRegistryIntoExistingResource(t *testing.T) {
 	if !found || !reflect.DeepEqual(insecureRegistries, expected) {
 		t.Fatalf("expected cdi insecure registries %#v, got %#v", expected, insecureRegistries)
 	}
+
+	assertCDIPodResourceRequirements(t, obj)
 }
 
 func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
@@ -386,6 +400,34 @@ func assertContainerDiskSupportContainerResourcePreserved(t *testing.T, obj *uns
 	requests, ok := resources["requests"].(map[string]any)
 	if !ok || requests["cpu"] != "100m" {
 		t.Fatalf("expected containerdisk requests cpu=100m to be preserved, got %#v", resources["requests"])
+	}
+}
+
+func assertCDIPodResourceRequirements(t *testing.T, obj *unstructured.Unstructured) {
+	t.Helper()
+
+	resources, found, err := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
+	if err != nil {
+		t.Fatalf("read cdi podResourceRequirements: %v", err)
+	}
+	if !found {
+		t.Fatal("expected cdi podResourceRequirements to exist")
+	}
+
+	requests, ok := resources["requests"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected cdi podResourceRequirements.requests to be a map, got %#v", resources["requests"])
+	}
+	if requests["cpu"] != "4" || requests["memory"] != "4Gi" {
+		t.Fatalf("expected cdi requests cpu=4 memory=4Gi, got %#v", requests)
+	}
+
+	limits, ok := resources["limits"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected cdi podResourceRequirements.limits to be a map, got %#v", resources["limits"])
+	}
+	if limits["cpu"] != "4" || limits["memory"] != "4Gi" {
+		t.Fatalf("expected cdi limits cpu=4 memory=4Gi, got %#v", limits)
 	}
 }
 

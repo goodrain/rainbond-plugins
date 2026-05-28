@@ -197,6 +197,18 @@ func reconcileCDIDefaults(obj *unstructured.Unstructured) (bool, error) {
 		changed = true
 	}
 
+	podResourceRequirements := cdiPodResourceRequirements()
+	existingPodResourceRequirements, found, err := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
+	if err != nil {
+		return false, err
+	}
+	if !found || !reflect.DeepEqual(existingPodResourceRequirements, podResourceRequirements) {
+		if err := unstructured.SetNestedMap(obj.Object, podResourceRequirements, "spec", "config", "podResourceRequirements"); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+
 	return changed, nil
 }
 
@@ -311,6 +323,7 @@ func baseCDI() *unstructured.Unstructured {
 					"insecureRegistries": []any{
 						config.CDIDefaultInsecureRegistry,
 					},
+					"podResourceRequirements": cdiPodResourceRequirements(),
 				},
 				"imagePullPolicy": "IfNotPresent",
 				"infra": map[string]any{
@@ -324,6 +337,19 @@ func baseCDI() *unstructured.Unstructured {
 					},
 				},
 			},
+		},
+	}
+}
+
+func cdiPodResourceRequirements() map[string]any {
+	return map[string]any{
+		"requests": map[string]any{
+			"cpu":    config.CDIPodCPURequest,
+			"memory": config.CDIPodMemoryRequest,
+		},
+		"limits": map[string]any{
+			"cpu":    config.CDIPodCPULimit,
+			"memory": config.CDIPodMemoryLimit,
 		},
 	}
 }
