@@ -13,6 +13,7 @@ import dayjs from 'dayjs'
 import intl from 'react-intl-universal'
 import { fetchVMMonitorRange } from '../../api'
 import styles from './index.less'
+const { buildDiskUsageRows } = require('./diskUsageHelpers')
 
 const { RangePicker } = DatePicker
 const { Text } = Typography
@@ -193,19 +194,6 @@ const buildPath = (points, geometry) => {
     .join(' ')
 }
 
-const getLatestPointValue = series => {
-  const points = [...(series?.points || [])].sort((left, right) => left[0] - right[0])
-  const latestPoint = points[points.length - 1]
-  return latestPoint ? Number(latestPoint[1] || 0) : null
-}
-
-const buildLatestValueMap = series => {
-  return (series || []).reduce((map, item) => {
-    map[buildSeriesName(item)] = getLatestPointValue(item)
-    return map
-  }, {})
-}
-
 const ChartLegend = ({ series = [] }) => {
   if (series.length <= 1) {
     return null
@@ -338,21 +326,11 @@ const MonitorCard = ({ metricKey, title, state, onRefresh }) => {
 }
 
 const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
-  const percentMap = buildLatestValueMap(percentSeries)
-  const usedMap = buildLatestValueMap(usedSeries)
-  const diskNames = Array.from(
-    new Set([
-      ...percentSeries.map(item => buildSeriesName(item)),
-      ...usedSeries.map(item => buildSeriesName(item)),
-    ])
-  )
-  const bars = diskNames
-    .map(name => ({
-      name,
-      percent: percentMap[name],
-      used: usedMap[name],
-    }))
-    .filter(item => item.percent !== null || item.used !== null)
+  const bars = buildDiskUsageRows({
+    percentSeries,
+    usedSeries,
+    fallbackName: intl.get('monitor.series.default'),
+  })
 
   if (!bars.length) {
     return (
@@ -365,8 +343,14 @@ const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
   return (
     <div className={styles.diskBars}>
       {bars.map(item => {
-        const hasPercent = item.percent !== null && item.percent !== undefined
-        const displayValue = hasPercent ? Math.max(0, Math.min(100, item.percent)) : 0
+        const hasPercent = item.displayPercent !== null && item.displayPercent !== undefined
+        const displayValue = hasPercent ? item.displayPercent : 0
+        const usedText = item.used !== null && item.used !== undefined
+          ? formatDisplayValue(item.used, 'filesystem_used_bytes', 'bytes')
+          : intl.get('monitor.disk.unknown')
+        const totalText = item.total !== null && item.total !== undefined
+          ? formatDisplayValue(item.total, 'filesystem_used_bytes', 'bytes')
+          : intl.get('monitor.disk.unknown')
         return (
           <div className={styles.diskBarRow} key={item.name}>
             <div className={styles.diskBarHeader}>
@@ -376,19 +360,29 @@ const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
               </div>
               <div className={styles.diskBarStats}>
                 <Text className={styles.diskBarUsed}>
-                  {item.used !== null && item.used !== undefined
-                    ? formatDisplayValue(item.used, 'filesystem_used_bytes', 'bytes')
-                    : intl.get('monitor.disk.unknown')}
+                  {intl.get('monitor.disk.usedLabel')} {usedText}
                 </Text>
                 <Text className={styles.diskBarPercent}>
                   {hasPercent
-                    ? formatDisplayValue(item.percent, 'filesystem_usage_percent', '%')
+                    ? formatDisplayValue(item.displayPercent, 'filesystem_usage_percent', '%')
                     : intl.get('monitor.disk.unknown')}
                 </Text>
               </div>
             </div>
             <div className={styles.diskBarTrack}>
-              <div className={styles.diskBarFill} style={{ width: `${displayValue}%` }} />
+              <div
+                className={styles.diskBarFill}
+                style={{
+                  width: `${displayValue}%`,
+                  minWidth: hasPercent && displayValue > 0 ? '10px' : '0',
+                }}
+              />
+            </div>
+            <div className={styles.diskBarScale}>
+              <Text className={styles.diskBarScaleValue}>0</Text>
+              <Text className={styles.diskBarTotal}>
+                {intl.get('monitor.disk.totalLabel')} {totalText}
+              </Text>
             </div>
           </div>
         )

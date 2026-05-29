@@ -158,5 +158,7 @@
   "monitor.contextMissing.desc": "The component alias could not be detected, so VM monitoring data cannot be queried right now.",
   "monitor.error.generic": "Failed to query monitoring data. Please try again later.",
   "monitor.series.default": "Series",
+  "monitor.disk.usedLabel": "Used",
+  "monitor.disk.totalLabel": "Total",
   "monitor.disk.unknown": "--"
 }

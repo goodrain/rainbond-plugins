@@ -158,5 +158,7 @@
   "monitor.contextMissing.desc": "当前没有识别到组件别名，暂时无法查询虚拟机监控数据。",
   "monitor.error.generic": "查询监控数据失败，请稍后重试。",
   "monitor.series.default": "监控序列",
+  "monitor.disk.usedLabel": "已用",
+  "monitor.disk.totalLabel": "总量",
   "monitor.disk.unknown": "--"
 }

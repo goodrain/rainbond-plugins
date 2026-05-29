@@ -124,14 +124,15 @@
 
 .diskBarStats {
   display: inline-flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   flex-shrink: 0;
 }
 
 .diskBarUsed {
   color: #5f6f89;
   font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -146,18 +147,53 @@
 
 .diskBarTrack {
   position: relative;
-  height: 12px;
+  box-sizing: border-box;
+  height: 14px;
+  padding: 2px;
   overflow: hidden;
-  background: #edf1f7;
+  background: linear-gradient(180deg, #f8fbff 0%, #edf3f9 100%);
+  border: 1px solid #d7e1ee;
   border-radius: 999px;
+  box-shadow: inset 0 1px 2px rgba(76, 96, 122, 0.08);
+}
+
+.diskBarTrack::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0,
+    transparent calc(25% - 1px),
+    rgba(125, 149, 178, 0.18) calc(25% - 1px),
+    rgba(125, 149, 178, 0.18) 25%
+  );
+  pointer-events: none;
 }
 
 .diskBarFill {
+  position: relative;
   height: 100%;
   background: linear-gradient(90deg, #2f7bff 0%, #18b7c6 100%);
   border-radius: 999px;
   box-shadow: 0 0 0 1px rgba(22, 119, 255, 0.08), 0 5px 12px rgba(22, 119, 255, 0.2);
   transition: width 0.2s ease;
+}
+
+.diskBarScale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.diskBarScaleValue,
+.diskBarTotal {
+  color: #7a8799;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .chartLoading,
