@@ -2,14 +2,13 @@ import React, { Component } from 'react'
 import {
   Button,
   Card,
-  Drawer,
   Empty,
   Input,
+  Modal,
   notification,
   Segmented,
   Space,
   Spin,
-  Tag,
   Typography,
 } from 'antd'
 import {
@@ -24,10 +23,6 @@ import {
   fetchKubeVirtConfig,
   updateKubeVirtConfig,
 } from '../../api'
-import {
-  defaultFeatureGates,
-  getFeatureGateMeta,
-} from '../../constants/featureGates'
 import styles from './index.less'
 
 const { Paragraph, Text, Title } = Typography
@@ -44,7 +39,7 @@ export default class index extends Component {
     this.state = {
       loading: true,
       saving: false,
-      guideDrawerVisible: false,
+      guideModalVisible: false,
       activeGuideKey: GUIDE_KIND_PCI,
       installStatus: null,
       loadIssues: [],
@@ -341,14 +336,14 @@ export default class index extends Component {
 
   openGuide = guideKey => {
     this.setState({
-      guideDrawerVisible: true,
+      guideModalVisible: true,
       activeGuideKey: guideKey,
     })
   }
 
   closeGuide = () => {
     this.setState({
-      guideDrawerVisible: false,
+      guideModalVisible: false,
     })
   }
 
@@ -560,20 +555,22 @@ export default class index extends Component {
     )
   }
 
-  renderGuideDrawer = () => {
-    const { guideDrawerVisible, activeGuideKey } = this.state
+  renderGuideModal = () => {
+    const { guideModalVisible, activeGuideKey } = this.state
     const guideContent = this.getGuideContent()
     const activeGuide = guideContent[activeGuideKey]
 
     return (
-      <Drawer
+      <Modal
         title={intl.get('guide.title')}
-        open={guideDrawerVisible}
-        width={640}
-        onClose={this.closeGuide}
+        open={guideModalVisible}
+        width={720}
+        centered
+        footer={null}
+        onCancel={this.closeGuide}
       >
-        <div className={styles.guideDrawerBody}>
-          <div className={styles.guideDrawerHeader}>
+        <div className={styles.guideModalBody}>
+          <div className={styles.guideModalHeader}>
             <Text className={styles.guideAudience}>{intl.get('guide.audience')}</Text>
             <Title level={4} className={styles.guideHeading}>
               {activeGuide.heading}
@@ -597,7 +594,7 @@ export default class index extends Component {
             {this.renderGuideMapping(activeGuide.mappings)}
           </div>
         </div>
-      </Drawer>
+      </Modal>
     )
   }
 
@@ -757,25 +754,6 @@ export default class index extends Component {
     }
   }
 
-  getDefaultFeatureGateLabels = () => {
-    return defaultFeatureGates.map(gate => getFeatureGateMeta(gate).titleZh).join('、')
-  }
-
-  renderRequiredFeatureGateList = () => {
-    return (
-      <div className={styles.featureGateRequiredList}>
-        {defaultFeatureGates.map(gate => {
-          const meta = getFeatureGateMeta(gate)
-          return (
-            <Tag key={gate} color="blue" className={styles.featureGateRequiredTag}>
-              {meta.titleZh} ({meta.value})
-            </Tag>
-          )
-        })}
-      </div>
-    )
-  }
-
   renderPCISection = () => {
     const { pciHostDevices } = this.state.config
     return (
@@ -783,9 +761,6 @@ export default class index extends Component {
         title={intl.get('section.pci')}
         extra={
           <Space size={4} className={styles.cardExtraActions}>
-            <Button type="link" icon={<QuestionCircleOutlined />} onClick={() => this.openGuide(GUIDE_KIND_PCI)}>
-              {intl.get('action.viewGuide')}
-            </Button>
             <Button type="dashed" icon={<PlusOutlined />} onClick={this.addPCIDevice}>
               {intl.get('action.add')}
             </Button>
@@ -829,9 +804,6 @@ export default class index extends Component {
         title={intl.get('section.usb')}
         extra={
           <Space size={4} className={styles.cardExtraActions}>
-            <Button type="link" icon={<QuestionCircleOutlined />} onClick={() => this.openGuide(GUIDE_KIND_USB)}>
-              {intl.get('action.viewGuide')}
-            </Button>
             <Button type="dashed" icon={<PlusOutlined />} onClick={this.addUSBDevice}>
               {intl.get('action.addDevice')}
             </Button>
@@ -903,27 +875,7 @@ export default class index extends Component {
     return (
       <Spin spinning={loading}>
         <div className={styles.container}>
-          <div className={styles.hero}>
-            <div>
-              <Title level={3}>{intl.get('page.title')}</Title>
-              <Paragraph className={styles.heroText}>
-                {intl.get('page.description')}
-              </Paragraph>
-            </div>
-            <Space className={styles.heroActions}>
-              <Button
-                type="primary"
-                icon={<SaveOutlined />}
-                loading={saving}
-                disabled={!canSave}
-                onClick={this.handleSave}
-              >
-                {intl.get('action.save')}
-              </Button>
-            </Space>
-          </div>
-
-          <Card title={intl.get('section.health')}>
+          <Card>
             <div className={styles.healthPanel}>
               <div className={styles.healthHeader}>
                 <span className={`${styles.healthBadge} ${healthBadgeClassName}`}>
@@ -953,24 +905,36 @@ export default class index extends Component {
             </div>
           </Card>
 
-          <Card title={intl.get('section.featureGates')}>
-            <div className={styles.featureGateIntro}>
-              <Text type="secondary">{intl.get('featureGates.helper')}</Text>
-              <Text type="secondary">
-                {intl.get('featureGates.defaultEnabled')}: {this.getDefaultFeatureGateLabels()}
-              </Text>
-              <Text type="secondary">{intl.get('featureGates.readonlyHint')}</Text>
-            </div>
-            <div className={styles.featureGateRequiredBlock}>
-              <Text strong>{intl.get('featureGates.readonlyTitle')}</Text>
-              {this.renderRequiredFeatureGateList()}
+          <Card
+            title={
+              <Space size={8} className={styles.configTitle}>
+                <span>{intl.get('section.advancedConfig')}</span>
+                <Button type="link" icon={<QuestionCircleOutlined />} onClick={() => this.openGuide(GUIDE_KIND_PCI)}>
+                  {intl.get('action.viewGuide')}
+                </Button>
+              </Space>
+            }
+            extra={
+              <Button
+                type="primary"
+                icon={<SaveOutlined />}
+                loading={saving}
+                disabled={!canSave}
+                onClick={this.handleSave}
+              >
+                {intl.get('action.save')}
+              </Button>
+            }
+          >
+            <div className={styles.configSection}>
+              <div className={styles.configCardList}>
+                {this.renderPCISection()}
+                {this.renderUSBSection()}
+              </div>
             </div>
           </Card>
-
-          {this.renderPCISection()}
-          {this.renderUSBSection()}
         </div>
-        {this.renderGuideDrawer()}
+        {this.renderGuideModal()}
       </Spin>
     )
   }

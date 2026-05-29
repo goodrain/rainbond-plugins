@@ -59,7 +59,7 @@ function buildDiskUsageRows({ percentSeries = [], usedSeries = [], fallbackName 
     .filter(item => item.percent !== null || item.used !== null)
 }
 
-module.exports = {
+export {
   buildDiskUsageRows,
   clampDiskPercent,
   deriveTotalBytes,

@@ -1,38 +1,10 @@
 .container {
   width: 100%;
   box-sizing: border-box;
-  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  background: #f2f4f7;
   min-height: 100vh;
-}
-
-.hero {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 24px;
-  border-radius: 12px;
-  border: 1px solid #e8edf5;
-  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 72%);
-  box-shadow:
-    rgba(0, 0, 0, 0) 0 0 0 0,
-    rgba(0, 0, 0, 0) 0 0 0 0,
-    rgba(16, 24, 40, 0.06) 0 1px 2px 0,
-    rgba(16, 24, 40, 0.1) 0 1px 3px 0;
-}
-
-.heroText {
-  max-width: 720px;
-  margin-bottom: 0;
-  color: #676f83;
-}
-
-.heroActions {
-  flex-shrink: 0;
 }
 
 .healthPanel {
@@ -175,82 +147,36 @@
   width: 100%;
 }
 
+.configSection {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.configTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.configDescription {
+  margin-bottom: 0;
+  color: #5f6b7a;
+}
+
+.configCardList {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .cardExtraActions {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
 
-.featureGateIntro,
-.featureGateRequiredBlock,
-.featureGateSelectedBlock,
-.featureGateSummaryList,
-.featureGateTitleBlock,
-.featureGateOption {
-  display: flex;
-  flex-direction: column;
-}
-
-.featureGateIntro {
-  gap: 8px;
-  margin-bottom: 16px;
-}
-
-.featureGateSelectedBlock {
-  gap: 12px;
-  margin-top: 16px;
-}
-
-.featureGateRequiredBlock {
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.featureGateRequiredList {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.featureGateRequiredTag {
-  margin-inline-end: 0 !important;
-}
-
-.featureGateSummaryList {
-  gap: 12px;
-}
-
-.featureGateSummaryCard {
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid #eef2f6;
-  background: #fafbfc;
-}
-
-.featureGateSummaryHeader,
-.featureGateOptionHeader {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 8px;
-}
-
-.featureGateTitleBlock {
-  gap: 4px;
-}
-
-.featureGateOption {
-  gap: 4px;
-  padding: 4px 0;
-}
-
-.featureGateCode {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
-  font-size: 12px;
-}
-
-.guideDrawerBody,
-.guideDrawerHeader,
+.guideModalBody,
+.guideModalHeader,
 .guideContent,
 .guideSection,
 .guideList,
@@ -259,12 +185,12 @@
   flex-direction: column;
 }
 
-.guideDrawerBody,
+.guideModalBody,
 .guideContent {
   gap: 16px;
 }
 
-.guideDrawerHeader {
+.guideModalHeader {
   gap: 10px;
   padding: 16px;
   border-radius: 16px;
@@ -390,34 +316,12 @@
   line-height: 1.7;
 }
 
-.hero :global(.rainbond-vm-ant-typography h3) {
-  margin-bottom: 8px;
-  color: #495464 !important;
-}
-
-.hero :global(.rainbond-vm-ant-typography p) {
-  color: #676f83 !important;
-}
-
 @media (max-width: 768px) {
   .container {
     padding: 16px;
   }
 
-  .hero {
-    flex-direction: column;
-  }
-
-  .heroActions {
-    width: 100%;
-  }
-
   .healthHeader {
-    flex-direction: column;
-  }
-
-  .featureGateSummaryHeader,
-  .featureGateOptionHeader {
     flex-direction: column;
   }
 
@@ -432,12 +336,6 @@
 :global {
   .rainbond-vm-ant-card {
     border-radius: 12px !important;
-    box-shadow:
-      rgba(0, 0, 0, 0) 0 0 0 0,
-      rgba(0, 0, 0, 0) 0 0 0 0,
-      rgba(16, 24, 40, 0.06) 0 1px 2px 0,
-      rgba(16, 24, 40, 0.1) 0 1px 3px 0;
-    border: 1px solid #e8edf5 !important;
     background: #fff !important;
   }
 
@@ -450,7 +348,7 @@
     padding: 20px 24px !important;
   }
 
-  .rainbond-vm-ant-drawer-body {
+  .rainbond-vm-ant-modal-body {
     background: #f7f9fc;
   }
 
@@ -493,9 +391,19 @@
       padding: 16px !important;
     }
 
-    .rainbond-vm-ant-drawer-content-wrapper {
-      width: 100% !important;
-      max-width: 100vw !important;
+    .rainbond-vm-ant-card-extra {
+      margin-inline-start: 12px !important;
+    }
+
+    .rainbond-vm-ant-modal {
+      max-width: calc(100vw - 24px) !important;
+      margin: 0 auto !important;
+      top: 16px !important;
+      padding-bottom: 16px !important;
+    }
+
+    .rainbond-vm-ant-modal-content {
+      border-radius: 16px !important;
     }
 
     .rainbond-vm-ant-space {

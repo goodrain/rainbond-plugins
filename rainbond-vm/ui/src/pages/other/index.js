@@ -1,23 +1,14 @@
 import React, { Component, Fragment } from 'react'
-import {
-  Alert,
-  Button,
-  Card,
-  DatePicker,
-  Empty,
-  Spin,
-  Typography,
-} from 'antd'
+import { Alert, Button, Card, DatePicker, Empty, Spin, Typography } from 'antd'
 import { HddOutlined, ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import intl from 'react-intl-universal'
 import { fetchVMMonitorRange } from '../../api'
+import { buildDiskUsageRows } from './diskUsageHelpers'
 import styles from './index.less'
-const { buildDiskUsageRows } = require('./diskUsageHelpers')
 
 const { RangePicker } = DatePicker
 const { Text } = Typography
-
 const DEFAULT_RANGE_HOURS = 1
 const CHART_WIDTH = 620
 const CHART_HEIGHT = 240
@@ -359,9 +350,6 @@ const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
                 <Text className={styles.diskBarName}>{item.name}</Text>
               </div>
               <div className={styles.diskBarStats}>
-                <Text className={styles.diskBarUsed}>
-                  {intl.get('monitor.disk.usedLabel')} {usedText}
-                </Text>
                 <Text className={styles.diskBarPercent}>
                   {hasPercent
                     ? formatDisplayValue(item.displayPercent, 'filesystem_usage_percent', '%')
@@ -379,9 +367,9 @@ const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
               />
             </div>
             <div className={styles.diskBarScale}>
-              <Text className={styles.diskBarScaleValue}>0</Text>
+              <Text className={styles.diskBarScaleValue}></Text>
               <Text className={styles.diskBarTotal}>
-                {intl.get('monitor.disk.totalLabel')} {totalText}
+               使用量/总量： {usedText} / {totalText}
               </Text>
             </div>
           </div>
@@ -580,15 +568,18 @@ export default class index extends Component {
     const { range } = this.state
     return (
       <div className={styles.toolbar}>
-        <RangePicker
-          value={range}
-          showTime
-          format="YYYY-MM-DD HH:mm:ss"
-          onChange={this.handleRangeChange}
-        />
-        <Button type="primary" onClick={this.handleQuery}>
-          {intl.get('monitor.action.query')}
-        </Button>
+        <Text className={styles.toolbarTitle}>{intl.get('monitor.page.title')}</Text>
+        <div className={styles.toolbarActions}>
+          <RangePicker
+            value={range}
+            showTime
+            format="YYYY-MM-DD HH:mm:ss"
+            onChange={this.handleRangeChange}
+          />
+          <Button type="primary" onClick={this.handleQuery}>
+            {intl.get('monitor.action.query')}
+          </Button>
+        </div>
       </div>
     )
   }
@@ -612,15 +603,8 @@ export default class index extends Component {
   }
 
   renderHeader = () => {
-    const context = this.getContext()
     return (
-      <div className={styles.header}>
-        <div>
-          <div className={styles.headerTitle}>{intl.get('monitor.page.title')}</div>
-          <div className={styles.headerDesc}>{intl.get('monitor.page.desc')}</div>
-        </div>
-        <Text type="secondary">{context.serviceAlias}</Text>
-      </div>
+      <div className={styles.header} />
     )
   }
 
