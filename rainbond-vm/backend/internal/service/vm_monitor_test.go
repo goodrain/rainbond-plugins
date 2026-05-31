@@ -203,6 +203,81 @@ func TestVMMonitorNormalizesPrometheusMatrix(t *testing.T) {
 	}
 }
 
+func TestVMMonitorMergesDuplicateMemorySeriesByVMName(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result: []prometheusMatrixResult{
+					{
+						Metric: map[string]string{
+							"name":      "windows-test",
+							"namespace": "default",
+							"container": "virt-handler",
+							"node":      "node-a",
+						},
+						Values: [][2]any{
+							{float64(1713582000), "1610612736"},
+							{float64(1713582060), "1621098496"},
+						},
+					},
+					{
+						Metric: map[string]string{
+							"name":      "windows-test",
+							"namespace": "default",
+							"container": "virt-handler",
+							"node":      "node-b",
+						},
+						Values: [][2]any{
+							{float64(1713582120), "1509949440"},
+							{float64(1713582180), "1518338048"},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	resp, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "windows-test",
+		MetricKey:    "memory_used",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if len(resp.Series) != 1 {
+		t.Fatalf("expected duplicate memory series to merge into one, got %#v", resp.Series)
+	}
+	if resp.Series[0].Name != "windows-test" {
+		t.Fatalf("expected merged series name windows-test, got %#v", resp.Series[0])
+	}
+	if len(resp.Series[0].Points) != 4 {
+		t.Fatalf("expected merged points from both source series, got %#v", resp.Series[0].Points)
+	}
+	expected := [][2]float64{
+		{1713582000, 1610612736},
+		{1713582060, 1621098496},
+		{1713582120, 1509949440},
+		{1713582180, 1518338048},
+	}
+	for index, point := range expected {
+		if resp.Series[0].Points[index] != point {
+			t.Fatalf("unexpected merged point at %d: got %#v want %#v", index, resp.Series[0].Points[index], point)
+		}
+	}
+}
+
 func TestVMMonitorFormatsFilesystemSeriesForWindowsVolumes(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{

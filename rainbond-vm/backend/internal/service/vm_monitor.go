@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -250,6 +251,10 @@ type prometheusMatrixResult struct {
 }
 
 func normalizePrometheusSeries(metricKey string, results []prometheusMatrixResult) []model.VMMonitorSeries {
+	if metricKey == "memory_used" {
+		return normalizeMergedMemorySeries(results)
+	}
+
 	series := make([]model.VMMonitorSeries, 0, len(results))
 	for _, result := range results {
 		points := make([][2]float64, 0, len(result.Values))
@@ -280,6 +285,90 @@ func normalizePrometheusSeries(metricKey string, results []prometheusMatrixResul
 		})
 	}
 	return series
+}
+
+func normalizeMergedMemorySeries(results []prometheusMatrixResult) []model.VMMonitorSeries {
+	type mergedSeries struct {
+		name   string
+		points [][2]float64
+	}
+
+	merged := make(map[string]*mergedSeries, len(results))
+	order := make([]string, 0, len(results))
+
+	for _, result := range results {
+		points := make([][2]float64, 0, len(result.Values))
+		for _, pair := range result.Values {
+			timestamp, ok := pair[0].(float64)
+			if !ok {
+				continue
+			}
+
+			valueString, ok := pair[1].(string)
+			if !ok {
+				continue
+			}
+			value, err := strconv.ParseFloat(valueString, 64)
+			if err != nil {
+				continue
+			}
+			points = append(points, [2]float64{timestamp, value})
+		}
+
+		name, ok := buildSeriesNameForMetric("memory_used", result.Metric)
+		if !ok {
+			continue
+		}
+
+		key := buildMemorySeriesGroupKey(result.Metric, name)
+		if _, exists := merged[key]; !exists {
+			merged[key] = &mergedSeries{name: name}
+			order = append(order, key)
+		}
+		merged[key].points = append(merged[key].points, points...)
+	}
+
+	series := make([]model.VMMonitorSeries, 0, len(order))
+	for _, key := range order {
+		item := merged[key]
+		sortSeriesPoints(item.points)
+		series = append(series, model.VMMonitorSeries{
+			Name:   item.name,
+			Points: dedupeSeriesPoints(item.points),
+		})
+	}
+	return series
+}
+
+func buildMemorySeriesGroupKey(metric map[string]string, fallbackName string) string {
+	namespace := strings.TrimSpace(metric["namespace"])
+	name := strings.TrimSpace(metric["name"])
+	if namespace != "" || name != "" {
+		return namespace + "/" + name
+	}
+	return fallbackName
+}
+
+func sortSeriesPoints(points [][2]float64) {
+	sort.SliceStable(points, func(i, j int) bool {
+		return points[i][0] < points[j][0]
+	})
+}
+
+func dedupeSeriesPoints(points [][2]float64) [][2]float64 {
+	if len(points) < 2 {
+		return points
+	}
+
+	result := make([][2]float64, 0, len(points))
+	for _, point := range points {
+		if len(result) > 0 && result[len(result)-1][0] == point[0] {
+			result[len(result)-1] = point
+			continue
+		}
+		result = append(result, point)
+	}
+	return result
 }
 
 func buildSeriesNameForMetric(metricKey string, metric map[string]string) (string, bool) {
