@@ -395,6 +395,47 @@ func TestVMMonitorFiltersFilesystemQueryToReadableGuestVolumes(t *testing.T) {
 	}
 }
 
+func TestVMMonitorFiltersInternalHelperDisksFromStorageQueries(t *testing.T) {
+	var capturedQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedQuery = r.URL.Query().Get("query")
+		writePrometheusSuccess(t, w, prometheusQueryRangeResponse{
+			Status: "success",
+			Data: prometheusQueryRangeData{
+				ResultType: "matrix",
+				Result:     []prometheusMatrixResult{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	svc := NewVMMonitorService(VMMonitorServiceConfig{
+		PrometheusURL: server.URL,
+		HTTPClient:    server.Client(),
+	})
+
+	_, err := svc.QueryRange(context.Background(), model.VMMonitorQueryRangeRequest{
+		ServiceAlias: "demo-vm",
+		MetricKey:    "storage_write_bytes",
+		Start:        1713582000,
+		End:          1713585600,
+		Step:         "60s",
+	})
+	if err != nil {
+		t.Fatalf("query range: %v", err)
+	}
+
+	if !strings.Contains(capturedQuery, `drive!~"`) {
+		t.Fatalf("expected storage query to exclude helper disks, got %q", capturedQuery)
+	}
+	if !strings.Contains(capturedQuery, `rainbond-env`) {
+		t.Fatalf("expected storage query to exclude rainbond env disk, got %q", capturedQuery)
+	}
+	if !strings.Contains(capturedQuery, `vm-cfg-.*`) {
+		t.Fatalf("expected storage query to exclude vm config disks, got %q", capturedQuery)
+	}
+}
+
 func writePrometheusSuccess(t *testing.T, w http.ResponseWriter, payload prometheusQueryRangeResponse) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")

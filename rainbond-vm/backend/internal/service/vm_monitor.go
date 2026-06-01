@@ -22,6 +22,7 @@ const defaultPrometheusURL = "http://rbd-monitor.rbd-system.svc.cluster.local:99
 var ErrUnknownMetricKey = errors.New("unknown vm monitor metric key")
 
 const excludedFilesystemTypesRegex = `[cC][dD][fF][sS]|[uU][dD][fF]|[iI][sS][oO]9660|squashfs|cramfs|tmpfs|devtmpfs|proc|sysfs|selinuxfs|securityfs|pstore|debugfs|tracefs|configfs|binfmt_misc|bpf|devpts|mqueue|nsfs|rpc_pipefs|ramfs|rootfs|overlay|cgroup.*|fuse\\..*|fusectl`
+const excludedStorageDrivesRegex = `rainbond-env|vm-cfg-.*`
 
 type vmMetricDefinition struct {
 	Title         string
@@ -66,28 +67,28 @@ var vmMetricDefinitions = map[string]vmMetricDefinition{
 		Title: "磁盘读流量",
 		Unit:  "B/s",
 		Query: func(filter string) string {
-			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_read_traffic_bytes_total{%s}[5m])) by (name, namespace, drive)`, filter)
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_read_traffic_bytes_total{%s}[5m])) by (name, namespace, drive)`, buildStorageMetricFilter(filter))
 		},
 	},
 	"storage_write_bytes": {
 		Title: "磁盘写流量",
 		Unit:  "B/s",
 		Query: func(filter string) string {
-			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_write_traffic_bytes_total{%s}[5m])) by (name, namespace, drive)`, filter)
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_write_traffic_bytes_total{%s}[5m])) by (name, namespace, drive)`, buildStorageMetricFilter(filter))
 		},
 	},
 	"storage_read_iops": {
 		Title: "读IOPS",
 		Unit:  "ops/s",
 		Query: func(filter string) string {
-			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_iops_read_total{%s}[5m])) by (name, namespace, drive)`, filter)
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_iops_read_total{%s}[5m])) by (name, namespace, drive)`, buildStorageMetricFilter(filter))
 		},
 	},
 	"storage_write_iops": {
 		Title: "写IOPS",
 		Unit:  "ops/s",
 		Query: func(filter string) string {
-			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_iops_write_total{%s}[5m])) by (name, namespace, drive)`, filter)
+			return fmt.Sprintf(`sum(rate(kubevirt_vmi_storage_iops_write_total{%s}[5m])) by (name, namespace, drive)`, buildStorageMetricFilter(filter))
 		},
 	},
 	"filesystem_used_bytes": {
@@ -195,6 +196,10 @@ func buildVMServiceAliasFilter(serviceAlias string) string {
 
 func buildFilesystemMetricFilter(baseFilter string) string {
 	return fmt.Sprintf(`%s,mount_point=~".+",mount_point!="System Reserved",file_system_type!~"%s"`, baseFilter, excludedFilesystemTypesRegex)
+}
+
+func buildStorageMetricFilter(baseFilter string) string {
+	return fmt.Sprintf(`%s,drive!~"%s"`, baseFilter, excludedStorageDrivesRegex)
 }
 
 func (s *VMMonitorService) queryRange(ctx context.Context, query string, start, end int64, step string) (prometheusQueryRangeResponse, error) {
