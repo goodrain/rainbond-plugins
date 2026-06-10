@@ -13,6 +13,9 @@ import (
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -50,7 +53,13 @@ func TestListAvailableBackupRepos(t *testing.T) {
 				})
 			},
 			want: []*model.BackupRepo{
-				{Name: "repo1", Type: "s3", AccessMethod: datav1alpha1.AccessMethodMount, Phase: datav1alpha1.BackupRepoReady},
+				{
+					Name:               "repo1",
+					Type:               "s3",
+					StorageProviderRef: "s3",
+					AccessMethod:       datav1alpha1.AccessMethodMount,
+					Phase:              datav1alpha1.BackupRepoReady,
+				},
 			},
 			expectErr: false,
 		},
@@ -93,6 +102,172 @@ func TestListAvailableBackupRepos(t *testing.T) {
 			}
 		})
 	}
+}
+
+// capability_id: rainbond.kb-adapter.backup-repo.crud
+func TestCreateBackupRepoCreatesSecretAndResource(t *testing.T) {
+	ctx := context.Background()
+	c := testutil.NewFakeClient()
+	svc := NewService(c)
+
+	got, err := svc.CreateBackupRepo(ctx, model.BackupRepoInput{
+		Name:               "team-prod",
+		StorageProviderRef: "s3",
+		AccessMethod:       datav1alpha1.AccessMethodTool,
+		VolumeCapacity:     "100Gi",
+		PVReclaimPolicy:    corev1.PersistentVolumeReclaimRetain,
+		Config: map[string]string{
+			"bucket":   "rainbond-backup",
+			"endpoint": "https://s3.example.com",
+			"region":   "cn-hangzhou",
+		},
+		Credential: corev1.SecretReference{
+			Name:      "team-prod-secret",
+			Namespace: "rbd-plugins",
+		},
+		Secrets: map[string]string{
+			"accessKeyId":     "ak",
+			"secretAccessKey": "sk",
+		},
+		PathPrefix: "mysql",
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "team-prod", got.Name)
+
+	var secret corev1.Secret
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "team-prod-secret", Namespace: "rbd-plugins"}, &secret))
+	assert.Equal(t, "ak", string(secret.Data["accessKeyId"]))
+	assert.Equal(t, "sk", string(secret.Data["secretAccessKey"]))
+
+	var repo datav1alpha1.BackupRepo
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "team-prod"}, &repo))
+	assert.Equal(t, "s3", repo.Spec.StorageProviderRef)
+	assert.Equal(t, datav1alpha1.AccessMethodTool, repo.Spec.AccessMethod)
+	assert.Equal(t, corev1.PersistentVolumeReclaimRetain, repo.Spec.PVReclaimPolicy)
+	assert.Equal(t, "rainbond-backup", repo.Spec.Config["bucket"])
+	assert.Equal(t, "https://s3.example.com", repo.Spec.Config["endpoint"])
+	assert.Equal(t, "cn-hangzhou", repo.Spec.Config["region"])
+	require.NotNil(t, repo.Spec.Credential)
+	assert.Equal(t, "team-prod-secret", repo.Spec.Credential.Name)
+	assert.Equal(t, "rbd-plugins", repo.Spec.Credential.Namespace)
+	assert.Equal(t, "100Gi", repo.Spec.VolumeCapacity.String())
+	assert.Equal(t, "mysql", repo.Spec.PathPrefix)
+}
+
+// capability_id: rainbond.kb-adapter.backup-repo.crud
+func TestUpdateBackupRepoKeepsSecretWhenSecretDataIsEmpty(t *testing.T) {
+	ctx := context.Background()
+	repo := testutil.NewBackupRepoBuilder("team-prod").
+		WithStorageProvider("s3").
+		WithAccessMethod(datav1alpha1.AccessMethodTool).
+		Build()
+	repo.Spec.PVReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+	repo.Spec.Config = map[string]string{
+		"bucket":   "old-bucket",
+		"endpoint": "https://old.example.com",
+		"region":   "cn-hangzhou",
+	}
+	repo.Spec.Credential = &corev1.SecretReference{Name: "team-prod-secret", Namespace: "rbd-plugins"}
+
+	secret := testutil.NewSecretBuilder("team-prod-secret", "rbd-plugins").
+		WithStringData("accessKeyId", "old-ak").
+		WithStringData("secretAccessKey", "old-sk").
+		Build()
+	c := testutil.NewFakeClient(repo, secret)
+	svc := NewService(c)
+
+	got, err := svc.UpdateBackupRepo(ctx, model.BackupRepoInput{
+		Name:               "team-prod",
+		StorageProviderRef: "s3",
+		AccessMethod:       datav1alpha1.AccessMethodTool,
+		VolumeCapacity:     "200Gi",
+		PVReclaimPolicy:    corev1.PersistentVolumeReclaimRetain,
+		Config: map[string]string{
+			"bucket":   "new-bucket",
+			"endpoint": "https://new.example.com",
+			"region":   "cn-beijing",
+		},
+		Credential: corev1.SecretReference{Name: "team-prod-secret", Namespace: "rbd-plugins"},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	var updatedSecret corev1.Secret
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "team-prod-secret", Namespace: "rbd-plugins"}, &updatedSecret))
+	assert.Equal(t, "old-ak", string(updatedSecret.Data["accessKeyId"]))
+	assert.Equal(t, "old-sk", string(updatedSecret.Data["secretAccessKey"]))
+
+	var updatedRepo datav1alpha1.BackupRepo
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "team-prod"}, &updatedRepo))
+	assert.Equal(t, "new-bucket", updatedRepo.Spec.Config["bucket"])
+	assert.Equal(t, "https://new.example.com", updatedRepo.Spec.Config["endpoint"])
+	assert.Equal(t, "cn-beijing", updatedRepo.Spec.Config["region"])
+	assert.Equal(t, "200Gi", updatedRepo.Spec.VolumeCapacity.String())
+}
+
+// capability_id: rainbond.kb-adapter.backup-repo.crud
+func TestUpdateBackupRepoRejectsStorageProviderChange(t *testing.T) {
+	ctx := context.Background()
+	repo := testutil.NewBackupRepoBuilder("team-prod").
+		WithStorageProvider("s3").
+		WithAccessMethod(datav1alpha1.AccessMethodTool).
+		Build()
+	repo.Spec.PVReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+	c := testutil.NewFakeClient(repo)
+	svc := NewService(c)
+
+	_, err := svc.UpdateBackupRepo(ctx, model.BackupRepoInput{
+		Name:               "team-prod",
+		StorageProviderRef: "minio",
+	})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "storageProviderRef is immutable")
+}
+
+// capability_id: rainbond.kb-adapter.backup-repo.crud
+func TestDeleteBackupRepoRefusesWhenClusterUsesRepo(t *testing.T) {
+	ctx := context.Background()
+	repo := testutil.NewBackupRepoBuilder("team-prod").
+		WithStorageProvider("s3").
+		WithAccessMethod(datav1alpha1.AccessMethodTool).
+		Build()
+	secret := testutil.NewSecretBuilder("team-prod-secret", "rbd-plugins").Build()
+	cluster := testutil.NewMySQLCluster("mysql", testutil.TestNamespace).
+		WithBackup(&appsv1.ClusterBackup{RepoName: "team-prod"}).
+		Build()
+	c := testutil.NewFakeClient(repo, secret, cluster)
+	svc := NewService(c)
+
+	err := svc.DeleteBackupRepo(ctx, "team-prod")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "in use")
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "team-prod"}, &datav1alpha1.BackupRepo{}))
+	require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "team-prod-secret", Namespace: "rbd-plugins"}, &corev1.Secret{}))
+}
+
+// capability_id: rainbond.kb-adapter.backup-repo.crud
+func TestDeleteBackupRepoDeletesResourceAndSecret(t *testing.T) {
+	ctx := context.Background()
+	repo := testutil.NewBackupRepoBuilder("team-prod").
+		WithStorageProvider("s3").
+		WithAccessMethod(datav1alpha1.AccessMethodTool).
+		Build()
+	repo.Spec.Credential = &corev1.SecretReference{Name: "team-prod-secret", Namespace: "rbd-plugins"}
+	secret := testutil.NewSecretBuilder("team-prod-secret", "rbd-plugins").Build()
+	c := testutil.NewFakeClient(repo, secret)
+	svc := NewService(c)
+
+	require.NoError(t, svc.DeleteBackupRepo(ctx, "team-prod"))
+
+	err := c.Get(ctx, types.NamespacedName{Name: "team-prod"}, &datav1alpha1.BackupRepo{})
+	assert.True(t, apierrors.IsNotFound(err), "expected BackupRepo to be deleted, got %v", err)
+	err = c.Get(ctx, types.NamespacedName{Name: "team-prod-secret", Namespace: "rbd-plugins"}, &corev1.Secret{})
+	assert.True(t, apierrors.IsNotFound(err), "expected Secret to be deleted, got %v", err)
 }
 
 // capability_id: rainbond.kb-adapter.cluster-backup.schedule-reconcile

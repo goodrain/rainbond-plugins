@@ -43,6 +43,11 @@ func BadRequest(err error) error {
 	return newError(http.StatusBadRequest, message)
 }
 
+func Conflict(err error) error {
+	message := err.Error()
+	return newError(http.StatusConflict, message)
+}
+
 func NotFound(err error) error {
 	message := err.Error()
 	return newError(http.StatusNotFound, message)

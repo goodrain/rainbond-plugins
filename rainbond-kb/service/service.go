@@ -34,6 +34,15 @@ type Backup interface {
 	// ListAvailableBackupRepos 返回所有 Available 的 BackupRepo
 	ListAvailableBackupRepos(ctx context.Context) ([]*model.BackupRepo, error)
 
+	// CreateBackupRepo 创建 BackupRepo 与其凭据 Secret
+	CreateBackupRepo(ctx context.Context, repo model.BackupRepoInput) (*model.BackupRepo, error)
+
+	// UpdateBackupRepo 更新 BackupRepo 可变配置与可选凭据 Secret
+	UpdateBackupRepo(ctx context.Context, repo model.BackupRepoInput) (*model.BackupRepo, error)
+
+	// DeleteBackupRepo 删除 BackupRepo 与其凭据 Secret
+	DeleteBackupRepo(ctx context.Context, name string) error
+
 	// ReScheduleBackup 重新调度 Cluster 的备份配置
 	//
 	// 通过 Patch cluster 中的备份字段来实现 back schedule 的更新
@@ -157,6 +166,18 @@ func New(c client.Client) Services {
 
 func (s *DefaultServices) ListAvailableBackupRepos(ctx context.Context) ([]*model.BackupRepo, error) {
 	return s.Backup.ListAvailableBackupRepos(ctx)
+}
+
+func (s *DefaultServices) CreateBackupRepo(ctx context.Context, repo model.BackupRepoInput) (*model.BackupRepo, error) {
+	return s.Backup.CreateBackupRepo(ctx, repo)
+}
+
+func (s *DefaultServices) UpdateBackupRepo(ctx context.Context, repo model.BackupRepoInput) (*model.BackupRepo, error) {
+	return s.Backup.UpdateBackupRepo(ctx, repo)
+}
+
+func (s *DefaultServices) DeleteBackupRepo(ctx context.Context, name string) error {
+	return s.Backup.DeleteBackupRepo(ctx, name)
 }
 
 func (s *DefaultServices) ReScheduleBackup(ctx context.Context, schedule model.BackupScheduleInput) error {

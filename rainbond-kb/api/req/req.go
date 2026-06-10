@@ -20,6 +20,10 @@ type BackupRequest struct {
 	model.ClusterBackup
 }
 
+type BackupRepoRequest struct {
+	model.BackupRepoInput
+}
+
 type DeleteClustersRequest struct {
 	ServiceIDs []string `json:"serviceIDs"`
 }

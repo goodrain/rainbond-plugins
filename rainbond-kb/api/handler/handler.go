@@ -2,6 +2,7 @@ package handler
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/api/req"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/api/res"
@@ -57,6 +58,61 @@ func (h *Handler) GetBackupRepos(c echo.Context) error {
 		return res.InternalError(fmt.Errorf("list available backup repos: %w", err))
 	}
 	return res.ReturnSuccess(c, repos)
+}
+
+// CreateBackupRepo 创建 BackupRepo 与凭据 Secret
+//
+// POST /v1/backuprepos
+func (h *Handler) CreateBackupRepo(c echo.Context) error {
+	ctx := c.Request().Context()
+
+	var request req.BackupRepoRequest
+	if err := c.Bind(&request); err != nil {
+		return res.BadRequest(fmt.Errorf("bind request: %w", err))
+	}
+
+	repo, err := h.svc.CreateBackupRepo(ctx, request.BackupRepoInput)
+	if err != nil {
+		return res.InternalError(fmt.Errorf("create backup repo: %w", err))
+	}
+
+	return res.ReturnSuccess(c, repo)
+}
+
+// UpdateBackupRepo 更新 BackupRepo 可变配置与可选凭据 Secret
+//
+// PUT /v1/backuprepos/:name
+func (h *Handler) UpdateBackupRepo(c echo.Context) error {
+	ctx := c.Request().Context()
+
+	var request req.BackupRepoRequest
+	if err := c.Bind(&request); err != nil {
+		return res.BadRequest(fmt.Errorf("bind request: %w", err))
+	}
+	request.Name = c.Param("name")
+
+	repo, err := h.svc.UpdateBackupRepo(ctx, request.BackupRepoInput)
+	if err != nil {
+		return res.InternalError(fmt.Errorf("update backup repo: %w", err))
+	}
+
+	return res.ReturnSuccess(c, repo)
+}
+
+// DeleteBackupRepo 删除 BackupRepo 与凭据 Secret
+//
+// DELETE /v1/backuprepos/:name
+func (h *Handler) DeleteBackupRepo(c echo.Context) error {
+	ctx := c.Request().Context()
+
+	if err := h.svc.DeleteBackupRepo(ctx, c.Param("name")); err != nil {
+		if strings.Contains(err.Error(), "in use by cluster") {
+			return res.Conflict(fmt.Errorf("delete backup repo: %w", err))
+		}
+		return res.InternalError(fmt.Errorf("delete backup repo: %w", err))
+	}
+
+	return res.ReturnSuccess(c, "Deleted")
 }
 
 // CreateCluster 创建 KubeBlocks 数据库集群

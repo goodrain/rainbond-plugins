@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/index"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/log"
@@ -16,13 +17,19 @@ import (
 	kbappsv1 "github.com/apecloud/kubeblocks/apis/apps/v1"
 	datav1alpha1 "github.com/apecloud/kubeblocks/apis/dataprotection/v1alpha1"
 	"github.com/apecloud/kubeblocks/pkg/constant"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
 	ReasonBackupRunning = "备份正在执行中，无法删除"
+
+	secretKeyAccessKeyID     = "accessKeyId"
+	secretKeySecretAccessKey = "secretAccessKey"
 )
 
 // Service 提供 BackupRepo 相关操作
@@ -49,6 +56,135 @@ func (s *Service) ListAvailableBackupRepos(ctx context.Context) ([]*model.Backup
 	})
 
 	return available, nil
+}
+
+// CreateBackupRepo 创建 BackupRepo 及其凭据 Secret。
+func (s *Service) CreateBackupRepo(ctx context.Context, input model.BackupRepoInput) (*model.BackupRepo, error) {
+	normalized, err := normalizeBackupRepoInput(input)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateBackupRepoInput(normalized, true); err != nil {
+		return nil, err
+	}
+
+	if err := s.applyBackupRepoSecret(ctx, normalized); err != nil {
+		return nil, fmt.Errorf("apply BackupRepo credential secret: %w", err)
+	}
+
+	repo, err := backupRepoFromInput(normalized)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.client.Create(ctx, repo); err != nil {
+		return nil, fmt.Errorf("create BackupRepo %s: %w", normalized.Name, err)
+	}
+
+	return backupRepoToModel(repo), nil
+}
+
+// UpdateBackupRepo 更新 BackupRepo 的可变配置。secrets 为空时不改动 Secret。
+func (s *Service) UpdateBackupRepo(ctx context.Context, input model.BackupRepoInput) (*model.BackupRepo, error) {
+	normalized, err := normalizeBackupRepoInput(input)
+	if err != nil {
+		return nil, err
+	}
+	if normalized.Name == "" {
+		return nil, fmt.Errorf("backup repo name is required")
+	}
+
+	var repo datav1alpha1.BackupRepo
+	if err := s.client.Get(ctx, types.NamespacedName{Name: normalized.Name}, &repo); err != nil {
+		return nil, fmt.Errorf("get BackupRepo %s: %w", normalized.Name, err)
+	}
+
+	if normalized.StorageProviderRef != "" && normalized.StorageProviderRef != repo.Spec.StorageProviderRef {
+		return nil, fmt.Errorf("storageProviderRef is immutable")
+	}
+	if normalized.StorageProviderRef == "" {
+		normalized.StorageProviderRef = repo.Spec.StorageProviderRef
+	}
+	if normalized.AccessMethod == "" {
+		normalized.AccessMethod = repo.Spec.AccessMethod
+	}
+	if normalized.PVReclaimPolicy == "" {
+		normalized.PVReclaimPolicy = repo.Spec.PVReclaimPolicy
+	}
+	if normalized.Credential.Name == "" && repo.Spec.Credential != nil {
+		normalized.Credential = *repo.Spec.Credential
+	}
+
+	if len(normalized.Secrets) > 0 {
+		if err := validateBackupRepoSecretRef(normalized); err != nil {
+			return nil, err
+		}
+		if err := s.applyBackupRepoSecret(ctx, normalized); err != nil {
+			return nil, fmt.Errorf("apply BackupRepo credential secret: %w", err)
+		}
+	}
+
+	if normalized.Config != nil {
+		repo.Spec.Config = copyStringMap(normalized.Config)
+	}
+	if normalized.Credential.Name != "" {
+		repo.Spec.Credential = &corev1.SecretReference{
+			Name:      normalized.Credential.Name,
+			Namespace: normalized.Credential.Namespace,
+		}
+	}
+	if normalized.AccessMethod != "" {
+		repo.Spec.AccessMethod = normalized.AccessMethod
+	}
+	if normalized.PVReclaimPolicy != "" {
+		repo.Spec.PVReclaimPolicy = normalized.PVReclaimPolicy
+	}
+	if normalized.VolumeCapacity != "" {
+		quantity, err := resource.ParseQuantity(normalized.VolumeCapacity)
+		if err != nil {
+			return nil, fmt.Errorf("parse volumeCapacity: %w", err)
+		}
+		repo.Spec.VolumeCapacity = quantity
+	}
+	repo.Spec.PathPrefix = normalized.PathPrefix
+
+	if err := s.client.Update(ctx, &repo); err != nil {
+		return nil, fmt.Errorf("update BackupRepo %s: %w", normalized.Name, err)
+	}
+
+	return backupRepoToModel(&repo), nil
+}
+
+// DeleteBackupRepo 删除 BackupRepo 及其凭据 Secret。被 Cluster 引用时拒绝删除。
+func (s *Service) DeleteBackupRepo(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("backup repo name is required")
+	}
+
+	var repo datav1alpha1.BackupRepo
+	if err := s.client.Get(ctx, types.NamespacedName{Name: name}, &repo); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("get BackupRepo %s: %w", name, err)
+	}
+
+	if err := s.ensureBackupRepoNotInUse(ctx, name); err != nil {
+		return err
+	}
+
+	credential := repo.Spec.Credential
+	if err := s.client.Delete(ctx, &repo); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete BackupRepo %s: %w", name, err)
+	}
+	if credential != nil && credential.Name != "" && credential.Namespace != "" {
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: credential.Name, Namespace: credential.Namespace}}
+		if err := s.client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete BackupRepo credential secret %s/%s: %w", credential.Namespace, credential.Name, err)
+		}
+	}
+
+	return nil
 }
 
 // ReScheduleBackup 重新调度 Cluster 的备份配置
@@ -233,14 +369,187 @@ func (s *Service) listBackupRepos(ctx context.Context) ([]*model.BackupRepo, err
 	}
 	result := make([]*model.BackupRepo, 0, len(repoList.Items))
 	for _, item := range repoList.Items {
-		result = append(result, &model.BackupRepo{
-			Name:         item.Name,
-			Type:         item.Spec.StorageProviderRef,
-			AccessMethod: item.Spec.AccessMethod,
-			Phase:        item.Status.Phase,
-		})
+		result = append(result, backupRepoToModel(&item))
 	}
 	return result, nil
+}
+
+func normalizeBackupRepoInput(input model.BackupRepoInput) (model.BackupRepoInput, error) {
+	input.Name = strings.TrimSpace(input.Name)
+	input.StorageProviderRef = strings.TrimSpace(input.StorageProviderRef)
+	input.VolumeCapacity = strings.TrimSpace(input.VolumeCapacity)
+	input.PathPrefix = strings.TrimSpace(input.PathPrefix)
+	if input.AccessMethod == "" {
+		input.AccessMethod = datav1alpha1.AccessMethodTool
+	}
+	if input.PVReclaimPolicy == "" {
+		input.PVReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+	}
+	if input.Config != nil {
+		input.Config = copyStringMap(input.Config)
+		for k, v := range input.Config {
+			input.Config[k] = strings.TrimSpace(v)
+		}
+	}
+	if input.Credential.Namespace != "" {
+		input.Credential.Namespace = strings.TrimSpace(input.Credential.Namespace)
+	}
+	input.Credential.Name = strings.TrimSpace(input.Credential.Name)
+	return input, nil
+}
+
+func validateBackupRepoInput(input model.BackupRepoInput, requireSecrets bool) error {
+	if input.Name == "" {
+		return fmt.Errorf("backup repo name is required")
+	}
+	if input.StorageProviderRef == "" {
+		return fmt.Errorf("storageProviderRef is required")
+	}
+	if input.Config["bucket"] == "" {
+		return fmt.Errorf("config.bucket is required")
+	}
+	if err := validateBackupRepoSecretRef(input); err != nil {
+		return err
+	}
+	if requireSecrets {
+		if input.Secrets[secretKeyAccessKeyID] == "" {
+			return fmt.Errorf("secrets.%s is required", secretKeyAccessKeyID)
+		}
+		if input.Secrets[secretKeySecretAccessKey] == "" {
+			return fmt.Errorf("secrets.%s is required", secretKeySecretAccessKey)
+		}
+	}
+	if input.VolumeCapacity != "" {
+		if _, err := resource.ParseQuantity(input.VolumeCapacity); err != nil {
+			return fmt.Errorf("parse volumeCapacity: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateBackupRepoSecretRef(input model.BackupRepoInput) error {
+	if input.Credential.Name == "" {
+		return fmt.Errorf("credential.name is required")
+	}
+	if input.Credential.Namespace == "" {
+		return fmt.Errorf("credential.namespace is required")
+	}
+	return nil
+}
+
+func backupRepoFromInput(input model.BackupRepoInput) (*datav1alpha1.BackupRepo, error) {
+	quantity := resource.Quantity{}
+	if input.VolumeCapacity != "" {
+		parsed, err := resource.ParseQuantity(input.VolumeCapacity)
+		if err != nil {
+			return nil, fmt.Errorf("parse volumeCapacity: %w", err)
+		}
+		quantity = parsed
+	}
+
+	return &datav1alpha1.BackupRepo{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: input.Name,
+		},
+		Spec: datav1alpha1.BackupRepoSpec{
+			StorageProviderRef: input.StorageProviderRef,
+			AccessMethod:       input.AccessMethod,
+			VolumeCapacity:     quantity,
+			PVReclaimPolicy:    input.PVReclaimPolicy,
+			Config:             copyStringMap(input.Config),
+			Credential: &corev1.SecretReference{
+				Name:      input.Credential.Name,
+				Namespace: input.Credential.Namespace,
+			},
+			PathPrefix: input.PathPrefix,
+		},
+	}, nil
+}
+
+func backupRepoToModel(item *datav1alpha1.BackupRepo) *model.BackupRepo {
+	volumeCapacity := ""
+	if !item.Spec.VolumeCapacity.IsZero() {
+		volumeCapacity = item.Spec.VolumeCapacity.String()
+	}
+	return &model.BackupRepo{
+		Name:                      item.Name,
+		Type:                      item.Spec.StorageProviderRef,
+		StorageProviderRef:        item.Spec.StorageProviderRef,
+		AccessMethod:              item.Spec.AccessMethod,
+		Phase:                     item.Status.Phase,
+		VolumeCapacity:            volumeCapacity,
+		PVReclaimPolicy:           item.Spec.PVReclaimPolicy,
+		Config:                    copyStringMap(item.Spec.Config),
+		Credential:                item.Spec.Credential,
+		PathPrefix:                item.Spec.PathPrefix,
+		Conditions:                item.Status.Conditions,
+		GeneratedStorageClassName: item.Status.GeneratedStorageClassName,
+		BackupPVCName:             item.Status.BackupPVCName,
+		ToolConfigSecretName:      item.Status.ToolConfigSecretName,
+		IsDefault:                 item.Status.IsDefault,
+	}
+}
+
+func (s *Service) applyBackupRepoSecret(ctx context.Context, input model.BackupRepoInput) error {
+	secret := &corev1.Secret{}
+	key := types.NamespacedName{Name: input.Credential.Name, Namespace: input.Credential.Namespace}
+	err := s.client.Get(ctx, key, secret)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+
+	data := stringMapToSecretData(input.Secrets)
+	if apierrors.IsNotFound(err) {
+		secret = &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      input.Credential.Name,
+				Namespace: input.Credential.Namespace,
+			},
+			Type: corev1.SecretTypeOpaque,
+			Data: data,
+		}
+		return s.client.Create(ctx, secret)
+	}
+
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
+	for k, v := range data {
+		secret.Data[k] = v
+	}
+	return s.client.Update(ctx, secret)
+}
+
+func (s *Service) ensureBackupRepoNotInUse(ctx context.Context, name string) error {
+	var clusterList kbappsv1.ClusterList
+	if err := s.client.List(ctx, &clusterList); err != nil {
+		return fmt.Errorf("list KubeBlocks clusters: %w", err)
+	}
+	for _, cluster := range clusterList.Items {
+		if cluster.Spec.Backup != nil && cluster.Spec.Backup.RepoName == name {
+			return fmt.Errorf("backup repo %s is in use by cluster %s/%s", name, cluster.Namespace, cluster.Name)
+		}
+	}
+	return nil
+}
+
+func copyStringMap(src map[string]string) map[string]string {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func stringMapToSecretData(src map[string]string) map[string][]byte {
+	data := make(map[string][]byte, len(src))
+	for k, v := range src {
+		data[k] = []byte(v)
+	}
+	return data
 }
 
 // getBackupsByIndex 使用索引查询 Backup，失败时回退到标签查询
