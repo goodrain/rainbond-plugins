@@ -95,6 +95,62 @@ func TestFindFailedCondition(t *testing.T) {
 	}
 }
 
+// capability_id: rainbond.kb-adapter.cluster.event-timeline
+func TestConvertPodEventToEventItemLocalizesSchedulingWarnings(t *testing.T) {
+	baseTime := time.Date(2026, 6, 12, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name        string
+		message     string
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name:        "insufficient_memory",
+			message:     "0/1 nodes are available: 1 Insufficient memory. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.",
+			wantReason:  "节点内存不足",
+			wantMessage: "节点内存不足，无法启动实例。请降低内存配置、释放节点资源或扩容节点。",
+		},
+		{
+			name:        "insufficient_cpu",
+			message:     "0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.",
+			wantReason:  "节点 CPU 不足",
+			wantMessage: "节点 CPU 不足，无法启动实例。请降低 CPU 配置、释放节点资源或扩容节点。",
+		},
+		{
+			name:        "unbound_pvc",
+			message:     "0/1 nodes are available: pod has unbound immediate PersistentVolumeClaims. preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.",
+			wantReason:  "存储卷未就绪",
+			wantMessage: "存储卷未就绪，无法启动实例。请检查存储类、PVC 状态或存储插件。",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			event := &corev1.Event{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-cluster-mysql-0.17d2",
+					Namespace: testutil.TestNamespace,
+				},
+				Type:           corev1.EventTypeWarning,
+				Reason:         "FailedScheduling",
+				Message:        tt.message,
+				LastTimestamp:  metav1.NewTime(baseTime),
+				FirstTimestamp: metav1.NewTime(baseTime),
+			}
+
+			item, ok := convertPodEventToEventItem("test-cluster-mysql-0", event)
+
+			require.True(t, ok)
+			assert.Equal(t, "调度失败", item.OpsType)
+			assert.Equal(t, "failure", item.Status)
+			assert.Equal(t, tt.wantReason, item.Reason)
+			assert.Equal(t, tt.wantMessage, item.Message)
+			assert.NotContains(t, item.Message, "preemption")
+			assert.NotContains(t, item.Message, "Insufficient")
+		})
+	}
+}
+
 // TestGetClusterEvents 测试获取集群事件列表功能
 // capability_id: rainbond.kb-adapter.cluster.event-timeline
 func TestGetClusterEvents(t *testing.T) {
@@ -876,11 +932,11 @@ func TestGetClusterEventsIncludesPodWarningEvents(t *testing.T) {
 
 	event := result.Items[0]
 	assert.Equal(t, fmt.Sprintf("%s/%s", pod.Name, podEvent.Name), event.OpsName)
-	assert.Equal(t, "FailedScheduling", event.OpsType)
+	assert.Equal(t, "调度失败", event.OpsType)
 	assert.Equal(t, "failure", event.Status)
 	assert.Equal(t, "complete", event.FinalStatus)
-	assert.Equal(t, podEvent.Message, event.Message)
-	assert.Equal(t, podEvent.Reason, event.Reason)
+	assert.Equal(t, "节点内存不足，无法启动实例。请降低内存配置、释放节点资源或扩容节点。", event.Message)
+	assert.Equal(t, "节点内存不足", event.Reason)
 	assert.Equal(t, "system", event.UserName)
 	assert.NotEmpty(t, event.CreateTime)
 	_, err = time.Parse(time.RFC3339, event.CreateTime)
@@ -935,9 +991,10 @@ func TestGetClusterEventsIncludesPodWarningEventsWhenInstanceStatusIsEmpty(t *te
 	require.NotNil(t, result)
 	require.Len(t, result.Items, 1)
 	assert.Equal(t, 1, result.Total)
-	assert.Equal(t, "FailedScheduling", result.Items[0].OpsType)
+	assert.Equal(t, "调度失败", result.Items[0].OpsType)
 	assert.Equal(t, "failure", result.Items[0].Status)
-	assert.Equal(t, podEvent.Message, result.Items[0].Message)
+	assert.Equal(t, "节点内存不足", result.Items[0].Reason)
+	assert.Equal(t, "节点内存不足，无法启动实例。请降低内存配置、释放节点资源或扩容节点。", result.Items[0].Message)
 }
 
 // TestConvertOpsRequestToEventItem 测试 OpsRequest 转换为 EventItem

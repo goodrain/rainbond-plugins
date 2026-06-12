@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/index"
@@ -179,14 +180,15 @@ func convertPodEventToEventItem(podName string, event *corev1.Event) (model.Even
 	}
 
 	eventTime := podEventTimestamp(event)
+	opsType, reason, message := readablePodEventFields(event)
 	return model.EventItem{
 		OpsName:     fmt.Sprintf("%s/%s", podName, event.Name),
-		OpsType:     podEventType(event),
+		OpsType:     opsType,
 		UserName:    "system",
 		Status:      "failure",
 		FinalStatus: "complete",
-		Message:     event.Message,
-		Reason:      event.Reason,
+		Message:     message,
+		Reason:      reason,
 		CreateTime:  formatTimeWithOffset(eventTime),
 		EndTime:     formatTimeWithOffset(eventTime),
 	}, true
@@ -210,6 +212,28 @@ func podEventType(event *corev1.Event) string {
 		return event.Reason
 	}
 	return event.Type
+}
+
+func readablePodEventFields(event *corev1.Event) (opsType, reason, message string) {
+	opsType = podEventType(event)
+	reason = event.Reason
+	message = event.Message
+
+	if event.Reason != "FailedScheduling" {
+		return opsType, reason, message
+	}
+
+	normalizedMessage := strings.ToLower(event.Message)
+	switch {
+	case strings.Contains(normalizedMessage, "insufficient memory"):
+		return "调度失败", "节点内存不足", "节点内存不足，无法启动实例。请降低内存配置、释放节点资源或扩容节点。"
+	case strings.Contains(normalizedMessage, "insufficient cpu"):
+		return "调度失败", "节点 CPU 不足", "节点 CPU 不足，无法启动实例。请降低 CPU 配置、释放节点资源或扩容节点。"
+	case strings.Contains(normalizedMessage, "unbound") && strings.Contains(normalizedMessage, "persistentvolumeclaim"):
+		return "调度失败", "存储卷未就绪", "存储卷未就绪，无法启动实例。请检查存储类、PVC 状态或存储插件。"
+	default:
+		return "调度失败", "调度失败", "当前没有可用节点可以启动实例。请检查节点资源、存储卷或调度策略。"
+	}
 }
 
 // convertOpsRequestToEventItem 将 OpsRequest 转换为 EventItem
