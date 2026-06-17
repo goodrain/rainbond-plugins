@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/index"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/model"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/adapter"
 
@@ -99,5 +100,20 @@ func (b *Builder) BuildCluster(input model.ClusterInput) (*kbappsv1.Cluster, err
 		}
 	}
 
+	applyRainbondComponentLabels(cluster, input.RBDService.ServiceID)
+
 	return cluster, nil
+}
+
+func applyRainbondComponentLabels(cluster *kbappsv1.Cluster, serviceID string) {
+	for i := range cluster.Spec.ComponentSpecs {
+		if cluster.Spec.ComponentSpecs[i].Labels == nil {
+			cluster.Spec.ComponentSpecs[i].Labels = make(map[string]string)
+		}
+
+		cluster.Spec.ComponentSpecs[i].Labels["creator"] = "Rainbond"
+		if serviceID != "" {
+			cluster.Spec.ComponentSpecs[i].Labels[index.ServiceIDLabel] = serviceID
+		}
+	}
 }
