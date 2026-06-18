@@ -157,6 +157,7 @@ func (h *Handler) CreateCluster(c echo.Context) error {
 		},
 		RBDService: model.RBDService{
 			ServiceID: request.RBDService.ServiceID,
+			AppID:     request.RBDService.AppID,
 		},
 	}
 

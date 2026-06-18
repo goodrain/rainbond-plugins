@@ -18,7 +18,7 @@ func TestBuilderBuildClusterAddsRainbondResourceLabels(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, cluster.Spec.ComponentSpecs, 1)
-	assertRainbondComponentLabels(t, cluster.Spec.ComponentSpecs[0], input.RBDService.ServiceID)
+	assertRainbondComponentLabels(t, cluster.Spec.ComponentSpecs[0], input.RBDService)
 }
 
 func TestRedisBuildClusterAddsRainbondResourceLabelsToAllComponents(t *testing.T) {
@@ -29,7 +29,7 @@ func TestRedisBuildClusterAddsRainbondResourceLabelsToAllComponents(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, cluster.Spec.ComponentSpecs, 2)
 	for _, component := range cluster.Spec.ComponentSpecs {
-		assertRainbondComponentLabels(t, component, input.RBDService.ServiceID)
+		assertRainbondComponentLabels(t, component, input.RBDService)
 	}
 }
 
@@ -42,7 +42,7 @@ func TestPostgreSQLBuildClusterPreservesPatroniScopeAndAddsRainbondResourceLabel
 	require.Len(t, cluster.Spec.ComponentSpecs, 1)
 
 	component := cluster.Spec.ComponentSpecs[0]
-	assertRainbondComponentLabels(t, component, input.RBDService.ServiceID)
+	assertRainbondComponentLabels(t, component, input.RBDService)
 	assert.Equal(t, cluster.Name+"-postgresql", component.Labels["apps.kubeblocks.postgres.patroni/scope"])
 }
 
@@ -64,14 +64,16 @@ func newTestClusterInput(clusterType string) model.ClusterInput {
 		},
 		RBDService: model.RBDService{
 			ServiceID: "test-service-id",
+			AppID:     "test-app-id",
 		},
 	}
 }
 
-func assertRainbondComponentLabels(t *testing.T, component kbappsv1.ClusterComponentSpec, serviceID string) {
+func assertRainbondComponentLabels(t *testing.T, component kbappsv1.ClusterComponentSpec, rbdService model.RBDService) {
 	t.Helper()
 
 	require.NotNil(t, component.Labels)
 	assert.Equal(t, "Rainbond", component.Labels["creator"])
-	assert.Equal(t, serviceID, component.Labels[index.ServiceIDLabel])
+	assert.Equal(t, rbdService.ServiceID, component.Labels[index.ServiceIDLabel])
+	assert.Equal(t, rbdService.AppID, component.Labels[index.AppIDLabel])
 }

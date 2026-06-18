@@ -53,6 +53,7 @@ type ClusterInfo struct {
 // RBDService rainbond service 标识
 type RBDService struct {
 	ServiceID string `json:"service_id" param:"service-id"`
+	AppID     string `json:"app_id" param:"app-id"`
 }
 
 // ClusterBackup KubeBlocks Cluster 的备份相关配置

@@ -69,7 +69,7 @@ func (r *Redis) BuildCluster(input model.ClusterInput) (*kbappsv1.Cluster, error
 		cluster.Spec.Backup.Method = "datafile"
 	}
 
-	applyRainbondComponentLabels(cluster, input.RBDService.ServiceID)
+	applyRainbondComponentLabels(cluster, input.RBDService)
 
 	log.Debug("Build redis replication cluster", log.Any("cluster", cluster))
 	return cluster, nil

@@ -100,20 +100,23 @@ func (b *Builder) BuildCluster(input model.ClusterInput) (*kbappsv1.Cluster, err
 		}
 	}
 
-	applyRainbondComponentLabels(cluster, input.RBDService.ServiceID)
+	applyRainbondComponentLabels(cluster, input.RBDService)
 
 	return cluster, nil
 }
 
-func applyRainbondComponentLabels(cluster *kbappsv1.Cluster, serviceID string) {
+func applyRainbondComponentLabels(cluster *kbappsv1.Cluster, rbdService model.RBDService) {
 	for i := range cluster.Spec.ComponentSpecs {
 		if cluster.Spec.ComponentSpecs[i].Labels == nil {
 			cluster.Spec.ComponentSpecs[i].Labels = make(map[string]string)
 		}
 
 		cluster.Spec.ComponentSpecs[i].Labels["creator"] = "Rainbond"
-		if serviceID != "" {
-			cluster.Spec.ComponentSpecs[i].Labels[index.ServiceIDLabel] = serviceID
+		if rbdService.ServiceID != "" {
+			cluster.Spec.ComponentSpecs[i].Labels[index.ServiceIDLabel] = rbdService.ServiceID
+		}
+		if rbdService.AppID != "" {
+			cluster.Spec.ComponentSpecs[i].Labels[index.AppIDLabel] = rbdService.AppID
 		}
 	}
 }

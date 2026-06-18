@@ -20,6 +20,9 @@ const (
 	// ServiceIDLabel 通过此键关联 KubeBlocks Component 和 Cluster
 	ServiceIDLabel = "service_id"
 
+	// AppIDLabel 通过此键关联 KubeBlocks Pod 和 Rainbond 应用
+	AppIDLabel = "app_id"
+
 	// InstanceLabel 用于索引 Pod 和 Backup 的 instance
 	InstanceLabel = "app.kubernetes.io/instance"
 
