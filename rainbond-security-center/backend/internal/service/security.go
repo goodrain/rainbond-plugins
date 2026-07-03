@@ -31,7 +31,6 @@ func NewMockSecurityService() *MockSecurityService {
 			RegisterCaptchaEnabled: true,
 			ResetCaptchaEnabled:    true,
 			LoginLimitEnabled:      true,
-			FeatureSwitchEnabled:   true,
 		},
 	}
 }
@@ -88,7 +87,7 @@ func (s *MockSecurityService) GetPlatformReport(ctx context.Context) (model.Plat
 			{
 				Key:         "access",
 				Title:       "访问配置",
-				Description: "验证码、登录限制与功能开关状态",
+				Description: "验证码与登录限制状态",
 				Status:      accessStatus,
 				Primary:     accessPrimary,
 				Secondary:   accessSecondary,

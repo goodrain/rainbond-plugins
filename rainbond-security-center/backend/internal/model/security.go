@@ -149,5 +149,4 @@ type SecurityConfig struct {
 	RegisterCaptchaEnabled bool `json:"register_captcha_enabled"`
 	ResetCaptchaEnabled    bool `json:"reset_captcha_enabled"`
 	LoginLimitEnabled      bool `json:"login_limit_enabled"`
-	FeatureSwitchEnabled   bool `json:"feature_switch_enabled"`
 }

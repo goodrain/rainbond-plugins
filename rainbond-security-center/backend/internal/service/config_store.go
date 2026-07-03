@@ -50,6 +50,5 @@ func defaultSecurityConfig() model.SecurityConfig {
 		RegisterCaptchaEnabled: true,
 		ResetCaptchaEnabled:    true,
 		LoginLimitEnabled:      true,
-		FeatureSwitchEnabled:   true,
 	}
 }

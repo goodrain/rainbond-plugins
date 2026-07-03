@@ -88,10 +88,9 @@ const configGroups = [
   },
   {
     title: '访问控制',
-    description: '控制登录失败限制和平台功能开关。',
+    description: '控制登录失败限制。',
     items: [
-      ['login_limit_enabled', '登录限制'],
-      ['feature_switch_enabled', '功能开关']
+      ['login_limit_enabled', '登录限制']
     ]
   }
 ]

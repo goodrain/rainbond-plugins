@@ -126,7 +126,6 @@ func TestTrivySecurityServiceUsesSecurityConfigInAccessDomain(t *testing.T) {
 		RegisterCaptchaEnabled: false,
 		ResetCaptchaEnabled:    true,
 		LoginLimitEnabled:      false,
-		FeatureSwitchEnabled:   true,
 	})
 	if err != nil {
 		t.Fatalf("update config: %v", err)
@@ -152,10 +151,10 @@ func TestTrivySecurityServiceUsesSecurityConfigInAccessDomain(t *testing.T) {
 	if accessDomain == nil {
 		t.Fatalf("expected access domain in %+v", report.Domains)
 	}
-	if accessDomain.Status != "部分启用" || accessDomain.Primary.Value != "3/5" || accessDomain.Secondary.Value != "60%" {
+	if accessDomain.Status != "部分启用" || accessDomain.Primary.Value != "2/4" || accessDomain.Secondary.Value != "50%" {
 		t.Fatalf("expected access domain to reflect actual config, got %+v", *accessDomain)
 	}
-	if accessDomain.Footer != "验证码 2/3 / 登录限制 0/1 / 功能开关 1/1" {
+	if accessDomain.Footer != "验证码 2/3 / 登录限制 0/1" {
 		t.Fatalf("unexpected access domain footer: %+v", accessDomain.Footer)
 	}
 }

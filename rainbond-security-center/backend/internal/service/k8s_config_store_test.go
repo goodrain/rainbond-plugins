@@ -16,7 +16,7 @@ func TestK8sSecurityConfigStoreReturnsDefaultAndPersistsUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get default config: %v", err)
 	}
-	if !defaultConfig.LoginCaptchaEnabled || !defaultConfig.FeatureSwitchEnabled {
+	if !defaultConfig.LoginCaptchaEnabled || !defaultConfig.LoginLimitEnabled {
 		t.Fatalf("expected default config switches enabled, got %+v", defaultConfig)
 	}
 
@@ -25,7 +25,6 @@ func TestK8sSecurityConfigStoreReturnsDefaultAndPersistsUpdates(t *testing.T) {
 		RegisterCaptchaEnabled: true,
 		ResetCaptchaEnabled:    false,
 		LoginLimitEnabled:      true,
-		FeatureSwitchEnabled:   false,
 	}
 	saved, err := store.Update(context.Background(), updated)
 	if err != nil {
