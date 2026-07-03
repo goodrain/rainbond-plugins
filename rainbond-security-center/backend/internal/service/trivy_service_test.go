@@ -885,6 +885,30 @@ func TestTrivySecurityServiceBuildsComponentReportByServiceID(t *testing.T) {
 	}
 }
 
+func TestTrivySecurityServiceFallsBackToComponentAliasWhenServiceIDIsRouteAlias(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("ie0wlhx4", "deployment-gr55fd5f-nginx", "gr55fd5f", "registry.example.com/app/security", "2026.07", "", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH"},
+		}),
+	)
+
+	report, err := svc.GetComponentReport(context.Background(), model.ComponentReportQuery{
+		TeamName:     "ie0wlhx4",
+		ServiceAlias: "gr55fd5f",
+		ServiceID:    "gr55fd5f",
+	})
+	if err != nil {
+		t.Fatalf("get component report with route alias as service id: %v", err)
+	}
+
+	if report.Summary.Total != 1 || len(report.Issues) != 1 {
+		t.Fatalf("expected alias fallback to include report issues, got %+v", report)
+	}
+	if report.Component != "gr55fd5f" || report.ScanTrust.Status != "已完成" {
+		t.Fatalf("expected component identity and scan trust from alias-matched report, got %+v", report)
+	}
+}
+
 func TestTrivySecurityServiceBuildsHealthyComponentReportFromScannedReport(t *testing.T) {
 	svc := newTestTrivySecurityService(
 		trivyVulnerabilityReport("team-a", "healthy-report", "健康服务", "registry.example.com/app/healthy", "2026.07", "svc-healthy", nil),

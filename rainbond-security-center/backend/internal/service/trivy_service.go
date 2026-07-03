@@ -280,20 +280,15 @@ func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query mod
 	}
 
 	matchingReports := filterComponentReports(reports, query)
-	filtered := make([]model.SecurityIssue, 0)
-	componentQuery := strings.ToLower(strings.TrimSpace(query.ServiceAlias))
-	serviceIDQuery := strings.TrimSpace(query.ServiceID)
-	for _, issue := range issues {
-		if query.TeamName != "" && issue.TeamName != query.TeamName {
-			continue
+	filtered := filterComponentIssues(issues, query)
+	usedAliasFallback := false
+	if len(matchingReports) == 0 && len(filtered) == 0 {
+		fallbackQuery := componentAliasFallbackQuery(query)
+		if fallbackQuery.ServiceAlias != "" {
+			matchingReports = filterComponentReports(reports, fallbackQuery)
+			filtered = filterComponentIssues(issues, fallbackQuery)
+			usedAliasFallback = len(matchingReports) > 0 || len(filtered) > 0
 		}
-		if serviceIDQuery != "" && issue.ServiceID != serviceIDQuery {
-			continue
-		}
-		if serviceIDQuery == "" && componentQuery != "" && !strings.Contains(strings.ToLower(issue.Component), componentQuery) {
-			continue
-		}
-		filtered = append(filtered, issue)
 	}
 	sortIssues(filtered)
 	summary := summarizeIssues(filtered)
@@ -317,7 +312,11 @@ func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query mod
 	if len(matchingReports) > 0 {
 		firstReport := matchingReports[0]
 		component = fallback(component, firstReport.component)
-		serviceID = fallback(serviceID, firstReport.serviceID)
+		if usedAliasFallback {
+			serviceID = firstReport.serviceID
+		} else {
+			serviceID = fallback(serviceID, firstReport.serviceID)
+		}
 		teamName = fallback(teamName, firstReport.teamName)
 		regionName = fallback(regionName, s.regionName())
 	}
@@ -332,6 +331,35 @@ func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query mod
 		Issues:       filtered,
 		ScanTrust:    buildScanTrust(matchingReports),
 	}, nil
+}
+
+func filterComponentIssues(issues []model.SecurityIssue, query model.ComponentReportQuery) []model.SecurityIssue {
+	filtered := make([]model.SecurityIssue, 0)
+	componentQuery := strings.ToLower(strings.TrimSpace(query.ServiceAlias))
+	serviceIDQuery := strings.TrimSpace(query.ServiceID)
+	for _, issue := range issues {
+		if query.TeamName != "" && issue.TeamName != query.TeamName {
+			continue
+		}
+		if serviceIDQuery != "" && issue.ServiceID != serviceIDQuery {
+			continue
+		}
+		if serviceIDQuery == "" && componentQuery != "" && !strings.Contains(strings.ToLower(issue.Component), componentQuery) {
+			continue
+		}
+		filtered = append(filtered, issue)
+	}
+	return filtered
+}
+
+func componentAliasFallbackQuery(query model.ComponentReportQuery) model.ComponentReportQuery {
+	serviceAlias := strings.TrimSpace(query.ServiceAlias)
+	if serviceAlias == "" {
+		serviceAlias = strings.TrimSpace(query.ServiceID)
+	}
+	query.ServiceAlias = serviceAlias
+	query.ServiceID = ""
+	return query
 }
 
 func (s *TrivySecurityService) StartScan(ctx context.Context, req model.ScanRequest) (model.ScanTask, error) {
