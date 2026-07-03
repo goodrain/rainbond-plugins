@@ -31,6 +31,56 @@
   font-size: 14px;
 }
 
+.scanProgress {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) minmax(240px, auto);
+  align-items: center;
+  gap: 14px;
+  min-height: 72px;
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border: 1px solid #b7dcff;
+  border-radius: 8px;
+  background: #f4f9ff;
+  color: #3d4960;
+}
+
+.scanProgressIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  background: #e6f4ff;
+  color: #1764e8;
+  font-size: 22px;
+}
+
+.scanProgressBody {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.scanProgressBody strong {
+  color: #2f3b52;
+  font-size: 16px;
+}
+
+.scanProgressBody span,
+.scanProgressMeta {
+  color: #6f7f96;
+  font-size: 14px;
+}
+
+.scanProgressMeta {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  line-height: 22px;
+}
+
 .hero,
 .section {
   border: 1px solid #dceaff;
@@ -557,12 +607,21 @@
   }
 
   .scanTrust,
-  .issueFilters {
+  .issueFilters,
+  .scanProgress {
     flex-direction: column;
     align-items: flex-start;
   }
 
   .scanTrust em {
     margin-left: 0;
+  }
+
+  .scanProgress {
+    display: flex;
+  }
+
+  .scanProgressMeta {
+    justify-items: start;
   }
 }

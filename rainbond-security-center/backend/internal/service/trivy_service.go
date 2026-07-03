@@ -132,6 +132,7 @@ const (
 	platformTeamName      = "平台级"
 	platformComponentName = "集群"
 	trivyReportResetTTL   = 2 * time.Minute
+	maxIssuePageSize      = 5000
 )
 
 func NewTrivySecurityService(client dynamic.Interface, opts TrivyServiceOptions) *TrivySecurityService {
@@ -1098,8 +1099,11 @@ func paginateIssues(issues []model.SecurityIssue, page, pageSize int) model.Issu
 	if page <= 0 {
 		page = 1
 	}
-	if pageSize <= 0 || pageSize > 100 {
+	if pageSize <= 0 {
 		pageSize = 20
+	}
+	if pageSize > maxIssuePageSize {
+		pageSize = maxIssuePageSize
 	}
 	start := (page - 1) * pageSize
 	if start >= total {

@@ -145,8 +145,11 @@ func (s *MockSecurityService) ListIssues(ctx context.Context, query model.IssueQ
 	if page <= 0 {
 		page = 1
 	}
-	if pageSize <= 0 || pageSize > 100 {
+	if pageSize <= 0 {
 		pageSize = 20
+	}
+	if pageSize > maxIssuePageSize {
+		pageSize = maxIssuePageSize
 	}
 	start := (page - 1) * pageSize
 	if start >= total {

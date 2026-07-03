@@ -20,7 +20,8 @@ import {
   HistoryOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  SettingOutlined
+  SettingOutlined,
+  SyncOutlined
 } from '@ant-design/icons'
 import {
   fetchPlatformReport,
@@ -32,7 +33,15 @@ import {
   startGlobalScan,
   updateSecurityConfig
 } from '../../api'
+import scanPolling from './scanPolling'
 import styles from './index.less'
+
+const {
+  SCAN_POLL_INTERVAL_MS,
+  SCAN_POLL_TIMEOUT_MS,
+  createScanBaseline,
+  hasFreshScanReport
+} = scanPolling
 
 const severityMeta = {
   critical: { label: '严重', className: styles.critical },
@@ -87,23 +96,44 @@ export default class PlatformSecurityCenter extends Component {
     configVisible: false,
     configLoading: false,
     scanLoading: false,
+    scanPolling: false,
+    scanBaseline: null,
+    scanStartedAt: '',
+    scanLastCheckedAt: '',
+    scanPollError: false,
     config: null
   }
+
+  scanPollTimer = null
+
+  scanPollDeadline = 0
 
   componentDidMount() {
     this.loadDashboard()
   }
 
-  loadDashboard = () => {
+  componentWillUnmount() {
+    this.clearScanPollTimer()
+  }
+
+  getIssueParams = (state = this.state) => ({
+    page: state.issuePage,
+    page_size: state.issuePageSize,
+    team: state.teamFilter,
+    severity: state.severityFilter,
+    component: state.componentSearch
+  })
+
+  loadDashboard = (options = {}) => {
     const { baseInfo } = this.props
-    this.setState({ loading: true })
+    const { report: knownReport, silent } = options
+    if (!silent) {
+      this.setState({ loading: true })
+    }
     Promise.all([
-      fetchPlatformReport(baseInfo),
+      knownReport ? Promise.resolve(knownReport) : fetchPlatformReport(baseInfo),
       fetchTeamSummaries(baseInfo),
-      fetchSecurityIssues(baseInfo, {
-        page: this.state.issuePage,
-        page_size: this.state.issuePageSize
-      })
+      fetchSecurityIssues(baseInfo, this.getIssueParams())
     ])
       .then(([report, teamSummary, issues]) => {
         this.setState({
@@ -114,8 +144,10 @@ export default class PlatformSecurityCenter extends Component {
         })
       })
       .catch(() => {
-        message.error('安全报告加载失败')
-        this.setState({ loading: false })
+        if (!silent) {
+          message.error('安全报告加载失败')
+          this.setState({ loading: false })
+        }
       })
   }
 
@@ -143,20 +175,119 @@ export default class PlatformSecurityCenter extends Component {
   }
 
   runGlobalScan = () => {
-    this.setState({ scanLoading: true })
+    if (this.state.scanLoading || this.state.scanPolling) {
+      return
+    }
+    const scanBaseline = createScanBaseline(this.state.report)
+    this.clearScanPollTimer()
+    this.setState({
+      scanLoading: true,
+      scanPolling: false,
+      scanBaseline,
+      scanStartedAt: '',
+      scanLastCheckedAt: '',
+      scanPollError: false
+    })
     startGlobalScan(this.props.baseInfo)
       .then(task => {
-        this.setState({ scanLoading: false })
-        if (task.status === 'triggered') {
-          message.success('已触发全局扫描，报告将由集群巡检任务重新生成')
-          return
-        }
-        message.success(`已提交全局扫描：${task.scan_id}`)
+        const scanStartedAt = this.formatTime(new Date())
+        this.scanPollDeadline = Date.now() + SCAN_POLL_TIMEOUT_MS
+        this.setState(
+          {
+            scanLoading: false,
+            scanPolling: true,
+            scanBaseline,
+            scanStartedAt,
+            scanLastCheckedAt: '',
+            scanPollError: false
+          },
+          () => {
+            this.scheduleScanPoll()
+          }
+        )
+        message.success(
+          task.status === 'triggered'
+            ? '已触发全局扫描，正在生成最新报告'
+            : `已提交全局扫描：${task.scan_id}`
+        )
       })
       .catch(() => {
-        this.setState({ scanLoading: false })
+        this.setState({ scanLoading: false, scanPolling: false })
         message.error('全局扫描提交失败')
       })
+  }
+
+  scheduleScanPoll = (delay = SCAN_POLL_INTERVAL_MS) => {
+    this.clearScanPollTimer()
+    this.scanPollTimer = window.setTimeout(this.pollScanReport, delay)
+  }
+
+  clearScanPollTimer = () => {
+    if (this.scanPollTimer) {
+      window.clearTimeout(this.scanPollTimer)
+      this.scanPollTimer = null
+    }
+  }
+
+  pollScanReport = () => {
+    if (!this.state.scanPolling) {
+      return
+    }
+    fetchPlatformReport(this.props.baseInfo)
+      .then(report => {
+        if (!this.state.scanPolling) {
+          return
+        }
+        const scanLastCheckedAt = this.formatTime(new Date())
+        if (hasFreshScanReport(this.state.scanBaseline, report)) {
+          this.loadDashboard({ report, silent: true })
+          this.finishScanPolling()
+          message.success('扫描完成，已加载最新报告')
+          return
+        }
+        if (Date.now() >= this.scanPollDeadline) {
+          this.finishScanPolling()
+          message.warning('扫描仍在进行，可稍后刷新查看最新报告')
+          return
+        }
+        this.setState({ scanLastCheckedAt, scanPollError: false }, () => {
+          this.scheduleScanPoll()
+        })
+      })
+      .catch(() => {
+        if (!this.state.scanPolling) {
+          return
+        }
+        if (Date.now() >= this.scanPollDeadline) {
+          this.finishScanPolling()
+          message.warning('扫描仍在进行，可稍后刷新查看最新报告')
+          return
+        }
+        this.setState(
+          {
+            scanLastCheckedAt: this.formatTime(new Date()),
+            scanPollError: true
+          },
+          () => {
+            this.scheduleScanPoll()
+          }
+        )
+      })
+  }
+
+  finishScanPolling = () => {
+    this.clearScanPollTimer()
+    this.setState({
+      scanPolling: false,
+      scanBaseline: null,
+      scanLastCheckedAt: '',
+      scanPollError: false
+    })
+  }
+
+  formatTime = date => {
+    const pad = value => String(value).padStart(2, '0')
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
   }
 
   openHistory = () => {
@@ -222,6 +353,30 @@ export default class PlatformSecurityCenter extends Component {
   renderDomainIcon = key => {
     const Icon = domainIconMap[key] || SafetyCertificateOutlined
     return <Icon />
+  }
+
+  renderScanProgress() {
+    const { scanPolling, scanStartedAt, scanLastCheckedAt, scanPollError } = this.state
+    if (!scanPolling) return null
+    return (
+      <section className={styles.scanProgress}>
+        <div className={styles.scanProgressIcon}>
+          <SyncOutlined spin />
+        </div>
+        <div className={styles.scanProgressBody}>
+          <strong>扫描进行中</strong>
+          <span>正在生成最新安全报告，完成后页面会自动刷新。</span>
+        </div>
+        <div className={styles.scanProgressMeta}>
+          <span>开始时间：{scanStartedAt || '-'}</span>
+          <span>
+            {scanPollError
+              ? '最近一次检查失败，稍后自动重试'
+              : `最近检查：${scanLastCheckedAt || '-'}`}
+          </span>
+        </div>
+      </section>
+    )
   }
 
   renderOverview() {
@@ -521,10 +676,11 @@ export default class PlatformSecurityCenter extends Component {
             <Button
               type="primary"
               icon={<ReloadOutlined />}
-              loading={this.state.scanLoading}
+              loading={this.state.scanLoading || this.state.scanPolling}
+              disabled={this.state.scanLoading || this.state.scanPolling}
               onClick={this.runGlobalScan}
             >
-              全局扫描
+              {this.state.scanPolling ? '扫描中' : '全局扫描'}
             </Button>
             <Button icon={<HistoryOutlined />} onClick={this.openHistory}>
               历史扫描
@@ -537,6 +693,7 @@ export default class PlatformSecurityCenter extends Component {
             </Button>
           </Space>
         </header>
+        {this.renderScanProgress()}
         <Spin spinning={this.state.loading}>
           {this.renderOverview()}
           {this.renderTeamSummary()}

@@ -682,6 +682,19 @@ func TestTrivySecurityServiceAggregatesRepeatedIssues(t *testing.T) {
 	}
 }
 
+func TestPaginateIssuesAllowsLargeExportPage(t *testing.T) {
+	issues := make([]model.SecurityIssue, 0, 126)
+	for index := 0; index < 126; index++ {
+		issues = append(issues, model.SecurityIssue{ID: "issue"})
+	}
+
+	page := paginateIssues(issues, 1, 5000)
+
+	if page.Total != 126 || len(page.Items) != 126 {
+		t.Fatalf("expected large page to include all issues, got total=%d items=%d", page.Total, len(page.Items))
+	}
+}
+
 func TestTrivySecurityServiceBuildsComponentReport(t *testing.T) {
 	svc := newTestTrivySecurityService(
 		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
