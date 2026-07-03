@@ -705,6 +705,43 @@ func TestTrivySecurityServiceGroupsIssuesByProblemType(t *testing.T) {
 	}
 }
 
+func TestTrivySecurityServiceGroupsCheckIssuesDespiteRemediationDrift(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyClusterRBACAssessmentReport("clusterrole-report", []map[string]string{
+			{
+				"id":          "AVD-KSV-0041",
+				"title":       "Manage secrets are not allowed",
+				"severity":    "CRITICAL",
+				"remediation": "Manage secrets are not allowed. Remove resource 'secrets' from cluster role",
+			},
+		}),
+		trivyClusterRBACAssessmentReport("clusterrole-kubevirt-report", []map[string]string{
+			{
+				"id":          "AVD-KSV-0041",
+				"title":       "Manage secrets are not allowed",
+				"severity":    "CRITICAL",
+				"remediation": "Remove resource 'secrets' from the kubevirt cluster role",
+			},
+		}),
+	)
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list grouped check issues: %v", err)
+	}
+
+	if issues.Total != 1 || len(issues.Items) != 1 {
+		t.Fatalf("expected one grouped check issue row, got %+v", issues)
+	}
+	issue := issues.Items[0]
+	if issue.Count != 2 || issue.ResourceCount != 2 || len(issue.Resources) != 2 {
+		t.Fatalf("expected grouped check counts and resource details, got %+v", issue)
+	}
+	if issue.CVE != "AVD-KSV-0041" || issue.PackageName != "权限评估" {
+		t.Fatalf("expected rbac check identity to be preserved, got %+v", issue)
+	}
+}
+
 func TestTrivySecurityServiceAggregatesRepeatedIssues(t *testing.T) {
 	svc := newTestTrivySecurityService(
 		trivyVulnerabilityReport("team-a", "gateway-report-a", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{

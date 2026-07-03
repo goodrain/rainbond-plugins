@@ -1174,11 +1174,11 @@ func appendIssueResource(group *issueGroup, issue model.SecurityIssue) {
 }
 
 func issueProblemKey(issue model.SecurityIssue) string {
-	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity, issue.Suggestion}, "\x00")
+	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity}, "\x00")
 }
 
 func issueProblemID(issue model.SecurityIssue) string {
-	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity, issue.Suggestion}, ":")
+	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity}, ":")
 }
 
 func sortedMapKeys(values map[string]struct{}) []string {
