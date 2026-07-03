@@ -60,7 +60,7 @@ const issueTypeMeta = {
     className: styles.imageIssueTag
   },
   runtime: {
-    label: '运行时配置',
+    label: '运行问题',
     action: '改配置 / 收敛权限 / 调整资源',
     className: styles.runtimeIssueTag
   }
@@ -336,8 +336,16 @@ export default class PlatformSecurityCenter extends Component {
     this.setState({ configLoading: true })
     updateSecurityConfig(this.props.baseInfo, config)
       .then(saved => {
-        this.setState({ config: saved, configLoading: false, configVisible: false })
-        message.success('基础配置已保存')
+        this.setState({ config: saved, configVisible: false })
+        fetchPlatformReport(this.props.baseInfo)
+          .then(report => {
+            this.setState({ report, configLoading: false })
+            message.success('基础配置已保存')
+          })
+          .catch(() => {
+            this.setState({ configLoading: false })
+            message.warning('基础配置已保存，安全态势刷新失败，请刷新页面查看最新数据')
+          })
       })
       .catch(() => {
         this.setState({ configLoading: false })
@@ -746,8 +754,7 @@ export default class PlatformSecurityCenter extends Component {
         dataIndex: 'summary',
         render: summary => this.renderSeverityInline(summary)
       },
-      { title: '状态', dataIndex: 'status', width: 100 },
-      { title: '耗时', dataIndex: 'duration', width: 120 }
+      { title: '状态', dataIndex: 'status', width: 100 }
     ]
     return (
       <Drawer
