@@ -135,6 +135,7 @@ const (
 	maxIssuePageSize      = 5000
 	issueTypeImage        = "image"
 	issueTypeRuntime      = "runtime"
+	displayTimeLayout     = "2006-01-02 15:04"
 )
 
 func NewTrivySecurityService(client dynamic.Interface, opts TrivyServiceOptions) *TrivySecurityService {
@@ -1022,7 +1023,7 @@ func buildScanTrust(reports []trivyReport) model.ScanTrust {
 	}
 	return model.ScanTrust{
 		Status:         "已完成",
-		LastFinishedAt: latest.Local().Format("2006-01-02 15:04"),
+		LastFinishedAt: formatDisplayTime(latest),
 		Duration:       "-",
 		Source:         "全局扫描",
 		SyncText:       humanSince(latest),
@@ -1043,7 +1044,7 @@ func (s *TrivySecurityService) recordScanHistory(ctx context.Context, report mod
 func scanHistoryItemFromReport(report model.PlatformReport) model.ScanHistoryItem {
 	finishedAt := report.ScanTrust.LastFinishedAt
 	if finishedAt == "" {
-		finishedAt = time.Now().Format("2006-01-02 15:04")
+		finishedAt = formatDisplayTime(time.Now())
 	}
 	return model.ScanHistoryItem{
 		ScanID:     "trivy-" + strings.NewReplacer(" ", "-", ":", "", "/", "-").Replace(finishedAt),
@@ -1053,6 +1054,21 @@ func scanHistoryItemFromReport(report model.PlatformReport) model.ScanHistoryIte
 		Status:     fallback(report.ScanTrust.Status, "已完成"),
 		Duration:   report.ScanTrust.Duration,
 	}
+}
+
+func formatDisplayTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.In(displayLocation()).Format(displayTimeLayout)
+}
+
+func displayLocation() *time.Location {
+	location, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		return time.FixedZone("Asia/Shanghai", 8*60*60)
+	}
+	return location
 }
 
 func addIssueToSummary(summary *model.SeveritySummary, issue model.SecurityIssue) {

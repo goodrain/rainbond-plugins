@@ -383,6 +383,27 @@ func TestTrivySecurityServicePersistsScanHistorySnapshots(t *testing.T) {
 	}
 }
 
+func TestBuildScanTrustFormatsReportTimeInShanghai(t *testing.T) {
+	originalLocal := time.Local
+	time.Local = time.UTC
+	defer func() {
+		time.Local = originalLocal
+	}()
+
+	report := buildScanTrust([]trivyReport{{
+		updatedAt: time.Date(2026, 7, 3, 8, 30, 0, 0, time.UTC),
+	}})
+
+	if report.LastFinishedAt != "2026-07-03 16:30" {
+		t.Fatalf("expected UTC report time to be displayed in Asia/Shanghai, got %q", report.LastFinishedAt)
+	}
+
+	history := scanHistoryItemFromReport(model.PlatformReport{ScanTrust: report})
+	if history.FinishedAt != "2026-07-03 16:30" {
+		t.Fatalf("expected persisted history time to match Shanghai display time, got %q", history.FinishedAt)
+	}
+}
+
 func TestTrivySecurityServiceDoesNotPersistHistoryWithoutReports(t *testing.T) {
 	store := NewMemoryScanHistoryStore(20)
 	svc := newTestTrivySecurityServiceWithStore(store)
