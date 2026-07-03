@@ -99,15 +99,16 @@ type TrivySecurityService struct {
 }
 
 type trivyReport struct {
-	namespace string
-	teamName  string
-	name      string
-	component string
-	serviceID string
-	image     string
-	updatedAt time.Time
-	summary   model.SeveritySummary
-	findings  []trivyFinding
+	namespace    string
+	teamName     string
+	name         string
+	resourceName string
+	component    string
+	serviceID    string
+	image        string
+	updatedAt    time.Time
+	summary      model.SeveritySummary
+	findings     []trivyFinding
 }
 
 type trivyFinding struct {
@@ -626,12 +627,14 @@ func parseVulnerabilityReport(item *unstructured.Unstructured, regionName string
 		labels["service_alias"],
 		labels["service_id"],
 		labels["app.kubernetes.io/name"],
+		labels["trivy-operator.resource.name"],
 		componentFromReportName(item.GetName()),
 		componentFromImage(repository),
 	)
 
 	report := trivyReport{
-		namespace: item.GetNamespace(),
+		namespace:    item.GetNamespace(),
+		resourceName: labels["trivy-operator.resource.name"],
 		teamName: firstNonEmpty(
 			labels["tenant_name"],
 			labels["team_name"],
@@ -773,11 +776,13 @@ func parseBaseReport(item *unstructured.Unstructured, repository, tag string) tr
 		labels["service_alias"],
 		labels["service_id"],
 		labels["app.kubernetes.io/name"],
+		labels["trivy-operator.resource.name"],
 		componentFromReportName(item.GetName()),
 		componentFromImage(repository),
 	)
 	report := trivyReport{
-		namespace: item.GetNamespace(),
+		namespace:    item.GetNamespace(),
+		resourceName: labels["trivy-operator.resource.name"],
 		teamName: firstNonEmpty(
 			labels["tenant_name"],
 			labels["team_name"],
@@ -844,7 +849,7 @@ func addContainerImages(images map[string]struct{}, item *unstructured.Unstructu
 
 func enrichReportFromPods(report *trivyReport, pods []podIdentity) {
 	for _, pod := range pods {
-		if !podMatchesImage(pod, report.image) {
+		if !podMatchesReport(pod, *report) {
 			continue
 		}
 		reportHadServiceID := report.serviceID != ""
@@ -861,6 +866,10 @@ func enrichReportFromPods(report *trivyReport, pods []podIdentity) {
 	}
 }
 
+func podMatchesReport(pod podIdentity, report trivyReport) bool {
+	return podMatchesImage(pod, report.image) || podMatchesReportResource(pod, report)
+}
+
 func podMatchesImage(pod podIdentity, image string) bool {
 	if image == "" {
 		return false
@@ -869,6 +878,24 @@ func podMatchesImage(pod podIdentity, image string) bool {
 		if imagesEquivalent(podImage, image) {
 			return true
 		}
+	}
+	return false
+}
+
+func podMatchesReportResource(pod podIdentity, report trivyReport) bool {
+	return podMatchesResourceName(pod, report.resourceName)
+}
+
+func podMatchesResourceName(pod podIdentity, resourceName string) bool {
+	resourceName = strings.TrimSpace(resourceName)
+	if resourceName == "" {
+		return false
+	}
+	if pod.name == resourceName || strings.HasPrefix(pod.name, resourceName+"-") {
+		return true
+	}
+	if pod.component != "" && (pod.component == resourceName || strings.HasPrefix(resourceName, pod.component+"-")) {
+		return true
 	}
 	return false
 }
@@ -898,6 +925,9 @@ func imageRepository(image string) string {
 func isWeakComponentName(component string, report trivyReport) bool {
 	component = strings.TrimSpace(component)
 	if component == "" {
+		return true
+	}
+	if report.resourceName != "" && (component == report.resourceName || component == componentFromReportName(report.resourceName)) {
 		return true
 	}
 	return component == componentFromReportName(report.name) || component == componentFromImage(imageRepository(report.image))

@@ -908,6 +908,47 @@ func TestTrivySecurityServiceFallsBackToComponentAliasWhenServiceIDIsRouteAlias(
 	}
 }
 
+func TestTrivySecurityServiceEnrichesCheckReportFromTrivyTargetPod(t *testing.T) {
+	configReport := trivyConfigAuditReport("rbd-plugins", "replicaset-aqzx-security-684bb788d9", "", "", []map[string]string{
+		{"id": "AVD-KSV-0014", "severity": "HIGH", "title": "Root file system is not read-only"},
+	})
+	labels := configReport.GetLabels()
+	labels["trivy-operator.resource.kind"] = "ReplicaSet"
+	labels["trivy-operator.resource.name"] = "aqzx-security-684bb788d9"
+	labels["trivy-operator.resource.namespace"] = "rbd-plugins"
+	configReport.SetLabels(labels)
+
+	const actualServiceID = "d3906d4b96dbc71cf18e5461e955fd5f"
+	svc := newTestTrivySecurityService(
+		configReport,
+		rainbondPod("rbd-plugins", "aqzx-security-684bb788d9-drgvc", "goodrain.me/rbd-plugins-aqzx-security:20260703172402", map[string]string{
+			"service_id":    actualServiceID,
+			"service_alias": "gr55fd5f",
+			"tenant_name":   "ie0wlhx4",
+		}),
+	)
+
+	report, err := svc.GetComponentReport(context.Background(), model.ComponentReportQuery{
+		TeamName:     "ie0wlhx4",
+		ServiceAlias: "gr55fd5f",
+		ServiceID:    "gr55fd5f",
+	})
+	if err != nil {
+		t.Fatalf("get component report from trivy target pod: %v", err)
+	}
+
+	if report.Summary.Total != 1 || len(report.Issues) != 1 {
+		t.Fatalf("expected component report to include enriched config audit issue, got %+v", report)
+	}
+	if report.Component != "gr55fd5f" || report.ServiceID != actualServiceID || report.ScanTrust.Status != "已完成" {
+		t.Fatalf("expected Rainbond identity and scan trust from matching pod, got %+v", report)
+	}
+	issue := report.Issues[0]
+	if issue.TeamName != "ie0wlhx4" || issue.Component != "gr55fd5f" || issue.ServiceID != actualServiceID || issue.PackageName != "配置审计" {
+		t.Fatalf("expected enriched config audit issue identity, got %+v", issue)
+	}
+}
+
 func TestTrivySecurityServiceBuildsHealthyComponentReportFromScannedReport(t *testing.T) {
 	svc := newTestTrivySecurityService(
 		trivyVulnerabilityReport("team-a", "healthy-report", "健康服务", "registry.example.com/app/healthy", "2026.07", "svc-healthy", nil),
