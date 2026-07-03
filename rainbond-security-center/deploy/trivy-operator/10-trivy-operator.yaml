@@ -141,8 +141,9 @@ metadata:
     app.kubernetes.io/version: "0.31.2"
     app.kubernetes.io/managed-by: Helm
 data:
-  trivy.repository: "docker.m.daocloud.io/aquasec/trivy"
+  trivy.repository: "goodrain.me/rbd-plugins-trivy-k3s"
   trivy.tag: "0.71.1"
+  trivy.imagePullSecret: "rbd-hub-credentials"
   trivy.imagePullPolicy: "IfNotPresent"
   trivy.additionalVulnerabilityReportFields: ""
   trivy.severity: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"

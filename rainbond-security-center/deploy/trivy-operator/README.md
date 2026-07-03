@@ -4,6 +4,15 @@
 
 ## 推荐部署顺序
 
+如果集群使用 k3s/containerd，先构建并推送 Trivy scanner wrapper。这个镜像只内置
+`CONTAINERD_ADDRESS=/run/containerd/containerd.sock` 和
+`CONTAINERD_NAMESPACE=k8s.io`，用于让 scan job 能读到 k3s 的本地镜像缓存。
+
+```bash
+docker build -f trivy-k3s-wrapper.Dockerfile -t goodrain.me/rbd-plugins-trivy-k3s:0.71.1 .
+docker push goodrain.me/rbd-plugins-trivy-k3s:0.71.1
+```
+
 先部署 CRD：
 
 ```bash
