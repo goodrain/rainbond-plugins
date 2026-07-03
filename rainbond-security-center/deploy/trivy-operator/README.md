@@ -1,0 +1,48 @@
+# Trivy Operator YAML 部署说明
+
+本目录用于在平台 YAML 部署中安装 Trivy Operator 0.33.2。
+
+## 推荐部署顺序
+
+先部署 CRD：
+
+```bash
+kubectl apply -f 00-crds.yaml
+kubectl wait --for condition=established crd --all --timeout=120s
+```
+
+再部署 Trivy Server 和 Operator：
+
+```bash
+kubectl create namespace rbd-plugins --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f 20-trivy-server.yaml
+kubectl -n rbd-plugins wait --for=condition=ready pod -l app.kubernetes.io/name=trivy-server --timeout=300s
+kubectl apply -f 10-trivy-operator.yaml
+```
+
+## 平台导入建议
+
+在平台上部署时，建议拆成两个 YAML 部署步骤：
+
+1. 导入 `00-crds.yaml`
+2. 导入 `20-trivy-server.yaml`
+3. Trivy Server 就绪后，再导入 `10-trivy-operator.yaml`
+
+`trivy-operator-all-in-one.yaml` 是合并文件，只适合平台能保证 CRD 和 Trivy Server 先建立完成后再提交后续资源的场景。否则可能出现：
+
+```text
+no matches for kind "ClusterComplianceReport" in version "aquasecurity.github.io/v1alpha1"
+```
+
+## 验证
+
+```bash
+kubectl get crd | grep aquasecurity
+kubectl get pods -n rbd-plugins
+kubectl -n rbd-plugins exec deploy/trivy-operator -- wget -qO- http://trivy-service.rbd-plugins:4954/healthz
+kubectl get vulnerabilityreports -A
+kubectl get configauditreports -A
+kubectl get exposedsecretreports -A
+```
+
+安全中心当前读取漏洞、配置审计、敏感信息、RBAC、基础设施和集群级报告；不依赖 `ClusterComplianceReport`。本目录默认关闭 Trivy Operator 的合规报告，避免平台分步导入 CRD 时出现合规报告资源未注册导致的部署失败。

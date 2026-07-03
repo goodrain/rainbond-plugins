@@ -1,0 +1,319 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/goodrain/rainbond-security-center/backend/internal/model"
+	"github.com/goodrain/rainbond-security-center/backend/internal/service"
+)
+
+type apiResponse struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type handler struct {
+	security service.SecurityService
+}
+
+const exportIssuePageSize = 5000
+
+func New(securitySvc service.SecurityService) http.Handler {
+	h := handler{security: securitySvc}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/security-reports/platform", h.handlePlatformReport)
+	mux.HandleFunc("/api/v1/security-reports/teams", h.handleTeamSummaries)
+	mux.HandleFunc("/api/v1/security-reports/component", h.handleComponentReport)
+	mux.HandleFunc("/api/v1/security-reports/export", h.handleExportReport)
+	mux.HandleFunc("/api/v1/security-issues", h.handleIssues)
+	mux.HandleFunc("/api/v1/scans", h.handleScans)
+	mux.HandleFunc("/api/v1/config", h.handleConfig)
+	return mux
+}
+
+func (h handler) handlePlatformReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	report, err := h.security.GetPlatformReport(r.Context())
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: report})
+}
+
+func (h handler) handleExportReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	report, err := h.security.GetPlatformReport(r.Context())
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	teams, err := h.security.ListTeamSummaries(r.Context())
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	issues, err := h.listAllIssues(r.Context())
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="rainbond-security-report-%s.md"`, time.Now().Format("20060102150405")))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(renderMarkdownReport(report, teams, issues)))
+}
+
+func (h handler) listAllIssues(ctx context.Context) (model.IssueList, error) {
+	allItems := make([]model.SecurityIssue, 0)
+	total := 0
+	for page := 1; ; page++ {
+		issues, err := h.security.ListIssues(ctx, model.IssueQuery{Page: page, PageSize: exportIssuePageSize})
+		if err != nil {
+			return model.IssueList{}, err
+		}
+		total = issues.Total
+		allItems = append(allItems, issues.Items...)
+		if len(issues.Items) == 0 || len(allItems) >= issues.Total {
+			return model.IssueList{Total: total, Items: allItems}, nil
+		}
+	}
+}
+
+func (h handler) handleTeamSummaries(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	report, err := h.security.ListTeamSummaries(r.Context())
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: report})
+}
+
+func (h handler) handleComponentReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	query := r.URL.Query()
+	report, err := h.security.GetComponentReport(r.Context(), model.ComponentReportQuery{
+		TeamName:     query.Get("team_name"),
+		RegionName:   query.Get("region_name"),
+		ServiceAlias: query.Get("service_alias"),
+		ServiceID:    query.Get("service_id"),
+	})
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: report})
+}
+
+func (h handler) handleIssues(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	query := r.URL.Query()
+	issues, err := h.security.ListIssues(r.Context(), model.IssueQuery{
+		TeamName:  query.Get("team"),
+		Component: query.Get("component"),
+		Severity:  query.Get("severity"),
+		Page:      parsePositiveInt(query.Get("page"), 1),
+		PageSize:  parsePositiveInt(query.Get("page_size"), 20),
+	})
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: issues})
+}
+
+func (h handler) handleScans(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		history, err := h.security.ListScanHistory(r.Context())
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: history})
+	case http.MethodPost:
+		var req model.ScanRequest
+		if r.Body != nil {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				if errors.Is(err, io.EOF) {
+					req = model.ScanRequest{}
+				} else {
+					writeError(w, http.StatusBadRequest, "invalid request body")
+					return
+				}
+			}
+		}
+		task, err := h.security.StartScan(r.Context(), req)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, apiResponse{Code: http.StatusAccepted, Message: "accepted", Data: task})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (h handler) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		config, err := h.security.GetConfig(r.Context())
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: config})
+	case http.MethodPut:
+		var req model.SecurityConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		config, err := h.security.UpdateConfig(r.Context(), req)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: config})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func parsePositiveInt(raw string, fallback int) int {
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+func writeAPIError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, context.Canceled):
+		writeError(w, http.StatusRequestTimeout, "request canceled")
+	default:
+		writeError(w, http.StatusInternalServerError, "internal server error")
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, apiResponse{Code: status, Message: message})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload apiResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryList, issues model.IssueList) string {
+	var builder strings.Builder
+	builder.WriteString("# 安全中心报告\n\n")
+	builder.WriteString(fmt.Sprintf("- 安全评分：%d 分（%s）\n", report.Score, report.ScoreLevel))
+	builder.WriteString(fmt.Sprintf("- 问题总数：%d\n", report.Summary.Total))
+	builder.WriteString(fmt.Sprintf("- 严重：%d，高危：%d，中危：%d，低危：%d\n", report.Summary.Critical, report.Summary.High, report.Summary.Medium, report.Summary.Low))
+	builder.WriteString(fmt.Sprintf("- 覆盖镜像：%d，覆盖组件：%d，网络隔离策略：%d\n", report.CoveredImages, report.CoveredServices, report.NetworkPolicies))
+	builder.WriteString(fmt.Sprintf("- 最近扫描：%s，数据来源：%s\n\n", fallbackText(report.ScanTrust.LastFinishedAt, "-"), fallbackText(report.ScanTrust.Source, "-")))
+
+	builder.WriteString("## 安全域概览\n\n")
+	builder.WriteString("| 安全域 | 状态 | 主要指标 | 次要指标 |\n")
+	builder.WriteString("| --- | --- | --- | --- |\n")
+	for _, domain := range report.Domains {
+		builder.WriteString(fmt.Sprintf("| %s | %s | %s %s | %s %s |\n",
+			escapeMarkdownTable(domain.Title),
+			escapeMarkdownTable(domain.Status),
+			escapeMarkdownTable(domain.Primary.Label),
+			escapeMarkdownTable(domain.Primary.Value),
+			escapeMarkdownTable(domain.Secondary.Label),
+			escapeMarkdownTable(domain.Secondary.Value),
+		))
+	}
+
+	builder.WriteString("\n## 团队安全汇总\n\n")
+	builder.WriteString("| 排名 | 团队 | 问题总数 | 影响组件 | 级别分布 |\n")
+	builder.WriteString("| --- | --- | --- | --- | --- |\n")
+	for _, team := range teams.Items {
+		builder.WriteString(fmt.Sprintf("| %d | %s | %d | %d 镜像 / %d 组件 | 严重 %d / 高危 %d / 中危 %d / 低危 %d |\n",
+			team.Rank,
+			escapeMarkdownTable(team.TeamName),
+			team.Total,
+			team.CoveredImages,
+			team.CoveredServices,
+			team.Summary.Critical,
+			team.Summary.High,
+			team.Summary.Medium,
+			team.Summary.Low,
+		))
+	}
+
+	builder.WriteString("\n## 安全问题清单\n\n")
+	builder.WriteString("| 问题 | 团队 | 等级 | 组件 | 建议 |\n")
+	builder.WriteString("| --- | --- | --- | --- | --- |\n")
+	for _, issue := range issues.Items {
+		builder.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s |\n",
+			escapeMarkdownTable(issue.CVE),
+			escapeMarkdownTable(issue.TeamName),
+			escapeMarkdownTable(severityLabel(issue.Severity)),
+			escapeMarkdownTable(issue.Component),
+			escapeMarkdownTable(issue.Suggestion),
+		))
+	}
+	return builder.String()
+}
+
+func severityLabel(severity string) string {
+	switch severity {
+	case "critical":
+		return "严重"
+	case "high":
+		return "高危"
+	case "medium":
+		return "中危"
+	case "low":
+		return "低危"
+	default:
+		return severity
+	}
+}
+
+func escapeMarkdownTable(value string) string {
+	value = strings.ReplaceAll(value, "\n", " ")
+	return strings.ReplaceAll(value, "|", "\\|")
+}
+
+func fallbackText(value, replacement string) string {
+	if strings.TrimSpace(value) != "" {
+		return value
+	}
+	return replacement
+}

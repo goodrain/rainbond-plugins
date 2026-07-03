@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: trivy-service
+  namespace: rbd-plugins
+  labels:
+    app.kubernetes.io/name: trivy-server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: trivy-server
+  ports:
+  - name: trivy-http
+    port: 4954
+    protocol: TCP
+    targetPort: 4954
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: trivy-server
+  namespace: rbd-plugins
+  labels:
+    app.kubernetes.io/name: trivy-server
+spec:
+  serviceName: trivy-service
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: trivy-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: trivy-server
+    spec:
+      serviceAccountName: default
+      containers:
+      - name: trivy-server
+        image: docker.m.daocloud.io/aquasec/trivy:0.71.1
+        imagePullPolicy: IfNotPresent
+        command:
+        - trivy
+        args:
+        - server
+        - --listen
+        - 0.0.0.0:4954
+        env:
+        - name: HOME
+          value: /home/scanner
+        - name: TRIVY_CACHE_DIR
+          value: /home/scanner/.cache/trivy
+        - name: TRIVY_DB_REPOSITORY
+          value: ghcr.m.daocloud.io/aquasecurity/trivy-db:2
+        - name: TRIVY_JAVA_DB_REPOSITORY
+          value: ghcr.m.daocloud.io/aquasecurity/trivy-java-db:1
+        - name: TRIVY_LISTEN
+          value: 0.0.0.0:4954
+        ports:
+        - name: trivy-http
+          containerPort: 4954
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 4954
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 4954
+          initialDelaySeconds: 15
+          periodSeconds: 20
+          timeoutSeconds: 3
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: false
+        volumeMounts:
+        - name: trivy-cache
+          mountPath: /home/scanner/.cache/trivy
+      volumes:
+      - name: trivy-cache
+        emptyDir: {}

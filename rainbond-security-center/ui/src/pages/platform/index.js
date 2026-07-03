@@ -1,0 +1,550 @@
+import React, { Component } from 'react'
+import {
+  Button,
+  Drawer,
+  Input,
+  Select,
+  Space,
+  Spin,
+  Switch,
+  Table,
+  Tag,
+  message
+} from 'antd'
+import {
+  ApartmentOutlined,
+  CloudServerOutlined,
+  ControlOutlined,
+  DeploymentUnitOutlined,
+  DownloadOutlined,
+  HistoryOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined
+} from '@ant-design/icons'
+import {
+  fetchPlatformReport,
+  fetchTeamSummaries,
+  fetchSecurityIssues,
+  fetchScanHistory,
+  fetchSecurityConfig,
+  exportSecurityReport,
+  startGlobalScan,
+  updateSecurityConfig
+} from '../../api'
+import styles from './index.less'
+
+const severityMeta = {
+  critical: { label: '严重', className: styles.critical },
+  high: { label: '高危', className: styles.high },
+  medium: { label: '中危', className: styles.medium },
+  low: { label: '低危', className: styles.low }
+}
+
+const severityKeys = ['critical', 'high', 'medium', 'low']
+
+const domainIconMap = {
+  image: CloudServerOutlined,
+  runtime: DeploymentUnitOutlined,
+  network: ApartmentOutlined,
+  access: ControlOutlined
+}
+
+const configGroups = [
+  {
+    title: '验证码',
+    description: '用于登录、注册和找回密码流程的身份校验。',
+    items: [
+      ['login_captcha_enabled', '登录验证码'],
+      ['register_captcha_enabled', '注册验证码'],
+      ['reset_captcha_enabled', '找回密码验证码']
+    ]
+  },
+  {
+    title: '访问控制',
+    description: '控制登录失败限制和平台功能开关。',
+    items: [
+      ['login_limit_enabled', '登录限制'],
+      ['feature_switch_enabled', '功能开关']
+    ]
+  }
+]
+
+export default class PlatformSecurityCenter extends Component {
+  state = {
+    loading: true,
+    report: null,
+    teamSummary: { items: [] },
+    issues: { total: 0, items: [] },
+    issuePage: 1,
+    issuePageSize: 8,
+    teamFilter: undefined,
+    severityFilter: undefined,
+    componentSearch: '',
+    historyVisible: false,
+    historyLoading: false,
+    history: { items: [] },
+    configVisible: false,
+    configLoading: false,
+    scanLoading: false,
+    config: null
+  }
+
+  componentDidMount() {
+    this.loadDashboard()
+  }
+
+  loadDashboard = () => {
+    const { baseInfo } = this.props
+    this.setState({ loading: true })
+    Promise.all([
+      fetchPlatformReport(baseInfo),
+      fetchTeamSummaries(baseInfo),
+      fetchSecurityIssues(baseInfo, {
+        page: this.state.issuePage,
+        page_size: this.state.issuePageSize
+      })
+    ])
+      .then(([report, teamSummary, issues]) => {
+        this.setState({
+          report,
+          teamSummary,
+          issues,
+          loading: false
+        })
+      })
+      .catch(() => {
+        message.error('安全报告加载失败')
+        this.setState({ loading: false })
+      })
+  }
+
+  loadIssues = (extra = {}) => {
+    const { baseInfo } = this.props
+    const nextState = {
+      issuePage: extra.page || this.state.issuePage,
+      issuePageSize: extra.pageSize || this.state.issuePageSize,
+      teamFilter: extra.teamFilter !== undefined ? extra.teamFilter : this.state.teamFilter,
+      severityFilter:
+        extra.severityFilter !== undefined ? extra.severityFilter : this.state.severityFilter,
+      componentSearch:
+        extra.componentSearch !== undefined ? extra.componentSearch : this.state.componentSearch
+    }
+    this.setState(nextState)
+    fetchSecurityIssues(baseInfo, {
+      page: nextState.issuePage,
+      page_size: nextState.issuePageSize,
+      team: nextState.teamFilter,
+      severity: nextState.severityFilter,
+      component: nextState.componentSearch
+    })
+      .then(issues => this.setState({ issues }))
+      .catch(() => message.error('安全问题清单加载失败'))
+  }
+
+  runGlobalScan = () => {
+    this.setState({ scanLoading: true })
+    startGlobalScan(this.props.baseInfo)
+      .then(task => {
+        this.setState({ scanLoading: false })
+        if (task.status === 'triggered') {
+          message.success('已触发全局扫描，报告将由集群巡检任务重新生成')
+          return
+        }
+        message.success(`已提交全局扫描：${task.scan_id}`)
+      })
+      .catch(() => {
+        this.setState({ scanLoading: false })
+        message.error('全局扫描提交失败')
+      })
+  }
+
+  openHistory = () => {
+    this.setState({ historyVisible: true, historyLoading: true })
+    fetchScanHistory(this.props.baseInfo)
+      .then(history => this.setState({ history, historyLoading: false }))
+      .catch(() => {
+        message.error('历史扫描加载失败')
+        this.setState({ historyLoading: false })
+      })
+  }
+
+  openConfig = () => {
+    this.setState({ configVisible: true, configLoading: true })
+    fetchSecurityConfig(this.props.baseInfo)
+      .then(config => this.setState({ config, configLoading: false }))
+      .catch(() => {
+        message.error('基础配置加载失败')
+        this.setState({ configLoading: false })
+      })
+  }
+
+  saveConfig = () => {
+    const { config } = this.state
+    this.setState({ configLoading: true })
+    updateSecurityConfig(this.props.baseInfo, config)
+      .then(saved => {
+        this.setState({ config: saved, configLoading: false, configVisible: false })
+        message.success('基础配置已保存')
+      })
+      .catch(() => {
+        this.setState({ configLoading: false })
+        message.error('基础配置保存失败')
+      })
+  }
+
+  exportReport = () => {
+    exportSecurityReport(this.props.baseInfo)
+      .then(response => {
+        const blob = new Blob([response.data], { type: 'text/markdown;charset=utf-8' })
+        const url = window.URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `rainbond-security-report-${Date.now()}.md`
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        window.URL.revokeObjectURL(url)
+      })
+      .catch(() => message.error('导出报告失败'))
+  }
+
+  renderSeverityInline = summary => (
+    <div className={styles.severityInline}>
+      {severityKeys.map(key => (
+        <span className={severityMeta[key].className} key={key}>
+          {severityMeta[key].label} {summary ? summary[key] : 0}
+        </span>
+      ))}
+    </div>
+  )
+
+  renderDomainIcon = key => {
+    const Icon = domainIconMap[key] || SafetyCertificateOutlined
+    return <Icon />
+  }
+
+  renderOverview() {
+    const { report } = this.state
+    if (!report) return null
+    return (
+      <section className={styles.hero}>
+        <div className={styles.heroTop}>
+          <div className={styles.shieldPanel}>
+            <div className={styles.shieldHalo}>
+              <SafetyCertificateOutlined />
+            </div>
+          </div>
+          <div className={styles.posturePanel}>
+            <div className={styles.postureLabel}>
+              <span>安全态势评分</span>
+              <Tag color="orange">{report.score_level}</Tag>
+            </div>
+            <div className={styles.scoreNumber}>
+              <strong>{report.score}</strong>
+              <em>分</em>
+            </div>
+            <p>统一汇总镜像、运行、网络与访问配置风险，形成平台级安全态势。</p>
+            <div className={styles.scoreBar}>
+              <span style={{ width: `${report.score}%` }} />
+            </div>
+          </div>
+          <div className={styles.heroStats}>
+            <div className={styles.heroStat}>
+              <strong>{report.summary.total}</strong>
+              <span>问题总数</span>
+            </div>
+            <div className={styles.heroStat}>
+              <strong>{report.summary.critical + report.summary.high}</strong>
+              <span>严重/高危</span>
+            </div>
+            <div className={styles.heroStat}>
+              <strong>{report.affected_teams}</strong>
+              <span>影响团队</span>
+            </div>
+          </div>
+        </div>
+        <div className={styles.domainGrid}>
+          {report.domains.map(domain => (
+            <div className={`${styles.domainCard} ${styles[domain.color] || ''}`} key={domain.key}>
+              <div className={styles.domainHeader}>
+                <span className={styles.domainIcon}>{this.renderDomainIcon(domain.key)}</span>
+                <div>
+                  <h3>{domain.title}</h3>
+                  <p>{domain.description}</p>
+                </div>
+                <Tag className={styles.domainTag}>{domain.status}</Tag>
+              </div>
+              <div className={styles.domainMetrics}>
+                <div>
+                  <strong>{domain.primary.value}</strong>
+                  <span>{domain.primary.label}</span>
+                </div>
+                <div>
+                  <strong>{domain.secondary.value}</strong>
+                  <span>{domain.secondary.label}</span>
+                </div>
+              </div>
+              <footer>{domain.footer}</footer>
+            </div>
+          ))}
+        </div>
+        <div className={styles.scanTrust}>
+          <Tag color="success">{report.scan_trust.status}</Tag>
+          <span>最近扫描：{report.scan_trust.last_finished_at}</span>
+          <span>扫描耗时：{report.scan_trust.duration}</span>
+          <span>数据来源：{report.scan_trust.source}</span>
+          <em>{report.scan_trust.sync_text}</em>
+        </div>
+      </section>
+    )
+  }
+
+  renderTeamSummary() {
+    const columns = [
+      { title: '排名', dataIndex: 'rank', width: 86 },
+      { title: '团队', dataIndex: 'team_name', width: 180 },
+      {
+        title: '问题总数',
+        dataIndex: 'total',
+        width: 120,
+        render: value => <span className={styles.totalCount}>{value}</span>
+      },
+      {
+        title: '影响组件',
+        key: 'covered',
+        width: 180,
+        render: (_, row) => `${row.covered_images} 镜像 / ${row.covered_services} 组件`
+      },
+      {
+        title: '级别分布',
+        dataIndex: 'summary',
+        width: 520,
+        render: summary => this.renderSeverityInline(summary)
+      }
+    ]
+    return (
+      <section className={`${styles.section} ${styles.teamSummarySection}`}>
+        <h2>团队安全汇总</h2>
+        <Table
+          className={styles.teamSummaryTable}
+          rowKey="team_name"
+          columns={columns}
+          dataSource={this.state.teamSummary.items}
+          pagination={false}
+          scroll={{ x: 1086 }}
+        />
+      </section>
+    )
+  }
+
+  renderIssues() {
+    const {
+      teamSummary,
+      issues,
+      teamFilter,
+      severityFilter,
+      componentSearch,
+      issuePage,
+      issuePageSize
+    } = this.state
+    const columns = [
+      {
+        title: '问题',
+        dataIndex: 'cve',
+        render: (value, row) => (
+          <div>
+            <strong>{value}</strong>
+            <p>{row.package_name} / {row.image}</p>
+          </div>
+        )
+      },
+      { title: '团队', dataIndex: 'team_name', width: 120 },
+      {
+        title: '等级',
+        dataIndex: 'severity',
+        width: 110,
+        render: value => <Tag className={severityMeta[value]?.className}>{severityMeta[value]?.label || value}</Tag>
+      },
+      { title: '影响数量', dataIndex: 'count', width: 110 },
+      { title: '组件', dataIndex: 'component', width: 160 },
+      { title: '建议', dataIndex: 'suggestion', width: 320 }
+    ]
+    return (
+      <section className={styles.section}>
+        <div className={styles.sectionHeader}>
+          <h2>安全问题清单</h2>
+          <span>{issues.total} 条问题</span>
+        </div>
+        <div className={styles.issueFilters}>
+          <Select
+            allowClear
+            placeholder="团队筛选"
+            value={teamFilter}
+            style={{ width: 180 }}
+            onChange={value => this.loadIssues({ teamFilter: value, page: 1 })}
+          >
+            {teamSummary.items.map(item => (
+              <Select.Option value={item.team_name} key={item.team_name}>
+                {item.team_name}
+              </Select.Option>
+            ))}
+          </Select>
+          <Select
+            allowClear
+            placeholder="等级筛选"
+            value={severityFilter}
+            style={{ width: 150 }}
+            onChange={value => this.loadIssues({ severityFilter: value, page: 1 })}
+          >
+            {severityKeys.map(key => (
+              <Select.Option value={key} key={key}>
+                {severityMeta[key].label}
+              </Select.Option>
+            ))}
+          </Select>
+          <Input.Search
+            allowClear
+            placeholder="搜索组件名称"
+            value={componentSearch}
+            onChange={event => this.setState({ componentSearch: event.target.value })}
+            onSearch={value => this.loadIssues({ componentSearch: value, page: 1 })}
+            style={{ width: 260 }}
+          />
+        </div>
+        <Table
+          rowKey="id"
+          columns={columns}
+          dataSource={issues.items}
+          pagination={{
+            current: issuePage,
+            pageSize: issuePageSize,
+            total: issues.total,
+            onChange: (page, pageSize) => this.loadIssues({ page, pageSize })
+          }}
+        />
+      </section>
+    )
+  }
+
+  renderHistoryDrawer() {
+    const columns = [
+      { title: '扫描时间', dataIndex: 'finished_at' },
+      { title: '评分', dataIndex: 'score', width: 90 },
+      {
+        title: '问题分布',
+        dataIndex: 'summary',
+        render: summary => this.renderSeverityInline(summary)
+      },
+      { title: '状态', dataIndex: 'status', width: 100 },
+      { title: '耗时', dataIndex: 'duration', width: 120 }
+    ]
+    return (
+      <Drawer
+        title="历史扫描"
+        width={760}
+        open={this.state.historyVisible}
+        onClose={() => this.setState({ historyVisible: false })}
+      >
+        <Spin spinning={this.state.historyLoading}>
+          <Table
+            rowKey="scan_id"
+            columns={columns}
+            dataSource={this.state.history.items}
+            pagination={false}
+          />
+        </Spin>
+      </Drawer>
+    )
+  }
+
+  renderConfigDrawer() {
+    const { config } = this.state
+    return (
+      <Drawer
+        title="基础配置"
+        width={480}
+        open={this.state.configVisible}
+        onClose={() => this.setState({ configVisible: false })}
+        extra={
+          <Space>
+            <Button onClick={() => this.setState({ configVisible: false })}>取消</Button>
+            <Button type="primary" loading={this.state.configLoading} onClick={this.saveConfig}>
+              保存配置
+            </Button>
+          </Space>
+        }
+      >
+        <Spin spinning={this.state.configLoading && !config}>
+          {config && (
+            <div className={styles.configDrawer}>
+              {configGroups.map(group => (
+                <section className={styles.configGroup} key={group.title}>
+                  <div className={styles.configGroupHeader}>
+                    <h3>{group.title}</h3>
+                    <p>{group.description}</p>
+                  </div>
+                  {group.items.map(([key, label]) => (
+                    <div className={styles.configItem} key={key}>
+                      <span>{label}</span>
+                      <Switch
+                        checked={!!config[key]}
+                        onChange={checked =>
+                          this.setState({
+                            config: { ...config, [key]: checked }
+                          })
+                        }
+                      />
+                    </div>
+                  ))}
+                </section>
+              ))}
+            </div>
+          )}
+        </Spin>
+      </Drawer>
+    )
+  }
+
+  render() {
+    return (
+      <div className={styles.securityCenter}>
+        <header className={styles.pageHeader}>
+          <div>
+            <h1>
+              <SafetyCertificateOutlined />
+              安全中心
+            </h1>
+            <p>展示全局安全态势、团队风险统计和安全问题清单。</p>
+          </div>
+          <Space>
+            <Button
+              type="primary"
+              icon={<ReloadOutlined />}
+              loading={this.state.scanLoading}
+              onClick={this.runGlobalScan}
+            >
+              全局扫描
+            </Button>
+            <Button icon={<HistoryOutlined />} onClick={this.openHistory}>
+              历史扫描
+            </Button>
+            <Button icon={<DownloadOutlined />} onClick={this.exportReport}>
+              导出报告
+            </Button>
+            <Button icon={<SettingOutlined />} onClick={this.openConfig}>
+              基础配置
+            </Button>
+          </Space>
+        </header>
+        <Spin spinning={this.state.loading}>
+          {this.renderOverview()}
+          {this.renderTeamSummary()}
+          {this.renderIssues()}
+        </Spin>
+        {this.renderHistoryDrawer()}
+        {this.renderConfigDrawer()}
+      </div>
+    )
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "page-app",
+  "name": "rainbond-security-center",
+  "id": "rainbond-security-center",
+  "version": "%VERSION%",
+  "updated": "%TODAY%",
+  "to": "/plugins/%PLUGIN_ID%",
+  "plugin_views": ["Platform", "Component"]
+}

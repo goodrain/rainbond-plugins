@@ -1,0 +1,128 @@
+# RBDPlugin CRD resource for the enterprise edition.
+# Apply this after the plugin is deployed.
+#
+# The fronted_path tells rbd-api where to fetch main.js from.
+# Default plugin runtime namespace is rbd-plugins. If the backend service runs in
+# a Rainbond team namespace, replace every rbd-plugins namespace below with the
+# actual service namespace.
+apiVersion: rainbond.io/v1alpha1
+kind: RBDPlugin
+metadata:
+  name: rainbond-security-center
+  labels:
+    plugin.rainbond.io/enable: "true"
+spec:
+  display_name: "安全中心"
+  description: "平台级安全中心插件，提供全局扫描报告、团队安全汇总和组件安全报告"
+  plugin_type: JSInject
+  version: "1.0.0"
+  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/main.js"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rainbond-security-center
+  namespace: rbd-plugins
+---
+# RBAC: allow the plugin pod to read the license ConfigMap in rbd-system
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rainbond-security-center-license-reader
+  namespace: rbd-system
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["rbd-license-info"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rainbond-security-center-license-reader
+  namespace: rbd-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rainbond-security-center-license-reader
+subjects:
+- kind: ServiceAccount
+  name: rainbond-security-center
+  namespace: rbd-plugins
+---
+# RBAC: allow the plugin pod to persist config and scan history in its runtime namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rainbond-security-center-config-writer
+  namespace: rbd-plugins
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rainbond-security-center-config-writer
+  namespace: rbd-plugins
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rainbond-security-center-config-writer
+subjects:
+- kind: ServiceAccount
+  name: rainbond-security-center
+  namespace: rbd-plugins
+---
+# RBAC: allow the plugin pod to read Trivy Operator report CRDs
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rainbond-security-center-trivy-reader
+rules:
+- apiGroups: ["aquasecurity.github.io"]
+  resources:
+  - vulnerabilityreports
+  - configauditreports
+  - exposedsecretreports
+  - rbacassessmentreports
+  - infraassessmentreports
+  - clustervulnerabilityreports
+  - clusterconfigauditreports
+  - clusterrbacassessmentreports
+  - clusterinfraassessmentreports
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["aquasecurity.github.io"]
+  resources:
+  - vulnerabilityreports
+  - configauditreports
+  - exposedsecretreports
+  - rbacassessmentreports
+  - infraassessmentreports
+  - clustervulnerabilityreports
+  - clusterconfigauditreports
+  - clusterrbacassessmentreports
+  - clusterinfraassessmentreports
+  verbs: ["delete"]
+- apiGroups: [""]
+  resources:
+  - pods
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources:
+  - networkpolicies
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rainbond-security-center-trivy-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rainbond-security-center-trivy-reader
+subjects:
+- kind: ServiceAccount
+  name: rainbond-security-center
+  namespace: rbd-plugins
