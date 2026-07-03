@@ -518,14 +518,114 @@
   color: #1764e8;
 }
 
+.imageIssueTag,
+.runtimeIssueTag {
+  width: fit-content;
+  margin-top: 5px;
+  margin-inline-end: 0;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.imageIssueTag {
+  border: 1px solid #b7dcff;
+  background: #f4f9ff;
+  color: #1764e8;
+}
+
+.runtimeIssueTag {
+  border: 1px solid #c4b5fd;
+  background: #f5f3ff;
+  color: #6d28d9;
+}
+
+.issueTabs {
+  margin-top: -4px;
+}
+
+.issueTabs :global(.rbd-security-ant-tabs-nav) {
+  margin-bottom: 12px;
+}
+
+.issueTabs :global(.rbd-security-ant-tabs-tab) {
+  padding: 10px 0;
+}
+
+.issueActionBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  margin-bottom: 12px;
+  padding: 0 14px;
+  border: 1px solid #e2edff;
+  border-radius: 8px;
+  background: #f8fbff;
+}
+
+.issueActionBar strong {
+  color: #344157;
+  font-weight: 700;
+}
+
+.issueActionBar span {
+  color: #6f7f96;
+}
+
 .issueFilters {
   display: flex;
   gap: 12px;
   margin-bottom: 14px;
 }
 
+.issueTable :global(.rbd-security-ant-table-expanded-row > .rbd-security-ant-table-cell) {
+  padding: 0;
+  background: #fbfdff;
+}
+
+.issueTable :global(.rbd-security-ant-table-row-expand-icon-cell) {
+  width: 54px;
+}
+
+.issueProblemCell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.issueProblemCell strong {
+  color: #2f3b52;
+  font-weight: 700;
+}
+
+.issueProblemCell p {
+  margin: 0;
+  color: #3d4960;
+}
+
 .resourceDetails {
-  padding: 6px 0 6px 54px;
+  margin: 0 18px 12px 102px;
+  padding: 14px;
+  border: 1px solid #e2edff;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 18px rgba(37, 82, 145, 0.04);
+}
+
+.resourceDetailsHeader {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.resourceDetailsHeader strong {
+  color: #344157;
+  font-weight: 700;
+}
+
+.resourceDetailsHeader span {
+  color: #7a869a;
 }
 
 .resourceNameCell {

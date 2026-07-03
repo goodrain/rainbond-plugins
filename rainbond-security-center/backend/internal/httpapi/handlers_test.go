@@ -151,6 +151,37 @@ func TestIssueListSupportsTeamComponentAndSeverityFilters(t *testing.T) {
 	}
 }
 
+func TestIssueListSupportsRemediationTypeFilter(t *testing.T) {
+	handler := New(service.NewMockSecurityService())
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/security-issues?type=image&page=1&page_size=20", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	env := decodeEnvelope(t, rec)
+	var data struct {
+		Total int `json:"total"`
+		Items []struct {
+			IssueType string `json:"issue_type"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("decode typed issues: %v", err)
+	}
+	if data.Total == 0 || len(data.Items) == 0 {
+		t.Fatalf("expected image issues, got %+v", data)
+	}
+	for _, item := range data.Items {
+		if item.IssueType != "image" {
+			t.Fatalf("expected image issue type, got %+v", data)
+		}
+	}
+}
+
 func TestStartScanReturnsAcceptedTask(t *testing.T) {
 	handler := New(service.NewMockSecurityService())
 

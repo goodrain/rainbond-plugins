@@ -138,6 +138,7 @@ func (h handler) handleIssues(w http.ResponseWriter, r *http.Request) {
 		TeamName:  query.Get("team"),
 		Component: query.Get("component"),
 		Severity:  query.Get("severity"),
+		IssueType: query.Get("type"),
 		Page:      parsePositiveInt(query.Get("page"), 1),
 		PageSize:  parsePositiveInt(query.Get("page_size"), 20),
 	})

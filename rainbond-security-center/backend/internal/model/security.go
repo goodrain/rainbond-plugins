@@ -62,6 +62,7 @@ type SecurityIssue struct {
 	ID            string                  `json:"id"`
 	CVE           string                  `json:"cve"`
 	PackageName   string                  `json:"package_name"`
+	IssueType     string                  `json:"issue_type"`
 	Image         string                  `json:"image"`
 	TeamName      string                  `json:"team_name"`
 	TeamNames     []string                `json:"team_names,omitempty"`
@@ -96,6 +97,7 @@ type IssueQuery struct {
 	TeamName  string
 	Component string
 	Severity  string
+	IssueType string
 	Page      int
 	PageSize  int
 }

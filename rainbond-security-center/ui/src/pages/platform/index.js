@@ -8,6 +8,7 @@ import {
   Spin,
   Switch,
   Table,
+  Tabs,
   Tag,
   message
 } from 'antd'
@@ -52,6 +53,22 @@ const severityMeta = {
 
 const severityKeys = ['critical', 'high', 'medium', 'low']
 
+const issueTypeMeta = {
+  image: {
+    label: '镜像问题',
+    action: '改镜像 / 升级依赖 / 重建发布',
+    className: styles.imageIssueTag
+  },
+  runtime: {
+    label: '运行时配置',
+    action: '改配置 / 收敛权限 / 调整资源',
+    className: styles.runtimeIssueTag
+  }
+}
+
+const issueTypeKeys = ['image', 'runtime']
+const runtimeCategories = ['配置审计', '权限评估', '基础设施评估']
+
 const domainIconMap = {
   image: CloudServerOutlined,
   runtime: DeploymentUnitOutlined,
@@ -89,6 +106,7 @@ export default class PlatformSecurityCenter extends Component {
     issuePageSize: 8,
     teamFilter: undefined,
     severityFilter: undefined,
+    activeIssueType: 'image',
     componentSearch: '',
     historyVisible: false,
     historyLoading: false,
@@ -121,6 +139,7 @@ export default class PlatformSecurityCenter extends Component {
     page_size: state.issuePageSize,
     team: state.teamFilter,
     severity: state.severityFilter,
+    type: state.activeIssueType,
     component: state.componentSearch
   })
 
@@ -159,6 +178,8 @@ export default class PlatformSecurityCenter extends Component {
       teamFilter: extra.teamFilter !== undefined ? extra.teamFilter : this.state.teamFilter,
       severityFilter:
         extra.severityFilter !== undefined ? extra.severityFilter : this.state.severityFilter,
+      activeIssueType:
+        extra.activeIssueType !== undefined ? extra.activeIssueType : this.state.activeIssueType,
       componentSearch:
         extra.componentSearch !== undefined ? extra.componentSearch : this.state.componentSearch
     }
@@ -168,6 +189,7 @@ export default class PlatformSecurityCenter extends Component {
       page_size: nextState.issuePageSize,
       team: nextState.teamFilter,
       severity: nextState.severityFilter,
+      type: nextState.activeIssueType,
       component: nextState.componentSearch
     })
       .then(issues => this.setState({ issues }))
@@ -507,7 +529,20 @@ export default class PlatformSecurityCenter extends Component {
     return issue.team_name || '-'
   }
 
+  getIssueType = issue => {
+    if (issue.issue_type) return issue.issue_type
+    if (runtimeCategories.indexOf(issue.package_name) >= 0) return 'runtime'
+    return 'image'
+  }
+
+  renderIssueTypeTag = issue => {
+    const type = this.getIssueType(issue)
+    const meta = issueTypeMeta[type] || issueTypeMeta.image
+    return <Tag className={meta.className}>{meta.label}</Tag>
+  }
+
   renderIssueResources = issue => {
+    const issueType = this.getIssueType(issue)
     const resources = issue.resources && issue.resources.length
       ? issue.resources
       : [
@@ -520,6 +555,7 @@ export default class PlatformSecurityCenter extends Component {
             count: issue.count
           }
         ].filter(item => item.resource_name)
+    const objectTitle = issueType === 'runtime' ? '对象 / 配置' : '镜像'
     const columns = [
       { title: '团队', dataIndex: 'team_name', width: 160 },
       {
@@ -534,14 +570,18 @@ export default class PlatformSecurityCenter extends Component {
         )
       },
       {
-        title: '镜像 / 对象',
+        title: objectTitle,
         dataIndex: 'image',
-        render: value => value || '-'
+        render: value => value || (issueType === 'runtime' ? issue.package_name || '-' : '-')
       },
       { title: '影响数量', dataIndex: 'count', width: 110 }
     ]
     return (
       <div className={styles.resourceDetails}>
+        <div className={styles.resourceDetailsHeader}>
+          <strong>受影响资源明细</strong>
+          <span>{issueTypeMeta[issueType]?.action}</span>
+        </div>
         <Table
           size="small"
           rowKey={(row, index) => `${row.team_name || ''}-${row.resource_name || ''}-${row.service_id || ''}-${index}`}
@@ -553,25 +593,32 @@ export default class PlatformSecurityCenter extends Component {
     )
   }
 
+  handleIssueTypeChange = activeIssueType => {
+    this.loadIssues({ activeIssueType, page: 1 })
+  }
+
   renderIssues() {
     const {
       teamSummary,
       issues,
       teamFilter,
       severityFilter,
+      activeIssueType,
       componentSearch,
       issuePage,
       issuePageSize
     } = this.state
+    const activeMeta = issueTypeMeta[activeIssueType] || issueTypeMeta.image
     const columns = [
       {
         title: '问题',
         dataIndex: 'cve',
-        width: 280,
+        width: 300,
         render: (value, row) => (
-          <div>
+          <div className={styles.issueProblemCell}>
             <strong>{value}</strong>
             <p>{row.package_name || '-'}</p>
+            {this.renderIssueTypeTag(row)}
           </div>
         )
       },
@@ -596,11 +643,25 @@ export default class PlatformSecurityCenter extends Component {
       },
       { title: '建议', dataIndex: 'suggestion', width: 320 }
     ]
+    const tabItems = issueTypeKeys.map(key => ({
+      key,
+      label: issueTypeMeta[key].label
+    }))
     return (
       <section className={styles.section}>
         <div className={styles.sectionHeader}>
           <h2>安全问题清单</h2>
-          <span>{issues.total} 条问题</span>
+          <span>{activeMeta.label}：{issues.total} 条问题</span>
+        </div>
+        <Tabs
+          className={styles.issueTabs}
+          activeKey={activeIssueType}
+          items={tabItems}
+          onChange={this.handleIssueTypeChange}
+        />
+        <div className={styles.issueActionBar}>
+          <strong>{activeMeta.label}</strong>
+          <span>{activeMeta.action}</span>
         </div>
         <div className={styles.issueFilters}>
           <Select
@@ -639,6 +700,7 @@ export default class PlatformSecurityCenter extends Component {
           />
         </div>
         <Table
+          className={styles.issueTable}
           rowKey="id"
           columns={columns}
           dataSource={issues.items}

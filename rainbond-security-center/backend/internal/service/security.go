@@ -126,8 +126,15 @@ func (s *MockSecurityService) ListIssues(ctx context.Context, query model.IssueQ
 
 	filtered := make([]model.SecurityIssue, 0)
 	severityQuery := normalizeSeverity(query.Severity)
+	issueTypeQuery := normalizeIssueType(query.IssueType)
 	for _, issue := range securityIssues() {
+		if issue.IssueType == "" {
+			issue.IssueType = issueTypeForCategory(issue.PackageName)
+		}
 		if query.TeamName != "" && issue.TeamName != query.TeamName {
+			continue
+		}
+		if issueTypeQuery != "" && issue.IssueType != issueTypeQuery {
 			continue
 		}
 		if query.Component != "" && !strings.Contains(strings.ToLower(issue.Component), strings.ToLower(query.Component)) {

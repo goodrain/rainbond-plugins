@@ -742,6 +742,33 @@ func TestTrivySecurityServiceGroupsCheckIssuesDespiteRemediationDrift(t *testing
 	}
 }
 
+func TestTrivySecurityServiceFiltersIssuesByRemediationType(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH", "fixed": "1.1.1w"},
+		}),
+		trivyRBACAssessmentReport("team-a", "gateway-rbac", "gateway", "svc-gateway", []map[string]string{
+			{"id": "AVD-KSV-0041", "title": "Manage secrets are not allowed", "severity": "CRITICAL"},
+		}),
+	)
+
+	imageIssues, err := svc.ListIssues(context.Background(), model.IssueQuery{IssueType: "image", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list image issues: %v", err)
+	}
+	if imageIssues.Total != 1 || imageIssues.Items[0].IssueType != "image" || imageIssues.Items[0].CVE != "CVE-2026-0001" {
+		t.Fatalf("expected only image remediation issues, got %+v", imageIssues)
+	}
+
+	runtimeIssues, err := svc.ListIssues(context.Background(), model.IssueQuery{IssueType: "runtime", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list runtime issues: %v", err)
+	}
+	if runtimeIssues.Total != 1 || runtimeIssues.Items[0].IssueType != "runtime" || runtimeIssues.Items[0].CVE != "AVD-KSV-0041" {
+		t.Fatalf("expected only runtime remediation issues, got %+v", runtimeIssues)
+	}
+}
+
 func TestTrivySecurityServiceAggregatesRepeatedIssues(t *testing.T) {
 	svc := newTestTrivySecurityService(
 		trivyVulnerabilityReport("team-a", "gateway-report-a", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{

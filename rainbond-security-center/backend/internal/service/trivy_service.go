@@ -133,6 +133,8 @@ const (
 	platformComponentName = "集群"
 	trivyReportResetTTL   = 2 * time.Minute
 	maxIssuePageSize      = 5000
+	issueTypeImage        = "image"
+	issueTypeRuntime      = "runtime"
 )
 
 func NewTrivySecurityService(client dynamic.Interface, opts TrivyServiceOptions) *TrivySecurityService {
@@ -249,8 +251,12 @@ func (s *TrivySecurityService) ListIssues(ctx context.Context, query model.Issue
 	filtered := make([]model.SecurityIssue, 0, len(issues))
 	componentQuery := strings.ToLower(strings.TrimSpace(query.Component))
 	severityQuery := normalizeSeverity(query.Severity)
+	issueTypeQuery := normalizeIssueType(query.IssueType)
 	for _, issue := range issues {
 		if query.TeamName != "" && issue.TeamName != query.TeamName {
+			continue
+		}
+		if issueTypeQuery != "" && issue.IssueType != issueTypeQuery {
 			continue
 		}
 		if componentQuery != "" && !strings.Contains(strings.ToLower(issue.Component), componentQuery) {
@@ -415,6 +421,7 @@ func (s *TrivySecurityService) listIssueData(ctx context.Context) ([]model.Secur
 				ID:          stableIssueID(report, finding),
 				CVE:         fallback(finding.id, finding.title),
 				PackageName: finding.category,
+				IssueType:   issueTypeForCategory(finding.category),
 				Image:       report.image,
 				TeamName:    report.teamName,
 				RegionName:  s.regionName(),
@@ -1103,6 +1110,7 @@ func groupIssuesByProblemType(issues []model.SecurityIssue) []model.SecurityIssu
 			grouped := issue
 			grouped.ID = issueProblemID(issue)
 			grouped.Count = 0
+			grouped.IssueType = fallback(grouped.IssueType, issueTypeForCategory(grouped.PackageName))
 			grouped.TeamName = ""
 			grouped.TeamNames = nil
 			grouped.TeamCount = 0
@@ -1174,11 +1182,31 @@ func appendIssueResource(group *issueGroup, issue model.SecurityIssue) {
 }
 
 func issueProblemKey(issue model.SecurityIssue) string {
-	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity}, "\x00")
+	return strings.Join([]string{issue.CVE, issue.PackageName, issue.IssueType, issue.Severity}, "\x00")
 }
 
 func issueProblemID(issue model.SecurityIssue) string {
-	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity}, ":")
+	return strings.Join([]string{issue.CVE, issue.PackageName, issue.IssueType, issue.Severity}, ":")
+}
+
+func issueTypeForCategory(category string) string {
+	switch strings.TrimSpace(category) {
+	case "配置审计", "权限评估", "基础设施评估":
+		return issueTypeRuntime
+	default:
+		return issueTypeImage
+	}
+}
+
+func normalizeIssueType(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case issueTypeImage:
+		return issueTypeImage
+	case issueTypeRuntime:
+		return issueTypeRuntime
+	default:
+		return ""
+	}
 }
 
 func sortedMapKeys(values map[string]struct{}) []string {
