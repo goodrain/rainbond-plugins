@@ -68,11 +68,11 @@ func (s *MockSecurityService) GetPlatformReport(ctx context.Context) (model.Plat
 			{
 				Key:         "runtime",
 				Title:       "运行安全",
-				Description: "运行组件、服务依赖与暴露面识别",
+				Description: "运行资源、服务依赖与暴露面识别",
 				Status:      "持续巡检",
-				Primary:     model.Metric{Label: "覆盖组件", Value: "142"},
-				Secondary:   model.Metric{Label: "风险组件", Value: "115"},
-				Footer:      "风险组件 115 / 中危 112 / 影响团队 5",
+				Primary:     model.Metric{Label: "覆盖资源", Value: "142"},
+				Secondary:   model.Metric{Label: "风险资源", Value: "115"},
+				Footer:      "风险资源 115 / 中危 112 / 影响团队 5",
 				Color:       "purple",
 			},
 			{
@@ -138,6 +138,7 @@ func (s *MockSecurityService) ListIssues(ctx context.Context, query model.IssueQ
 		}
 		filtered = append(filtered, issue)
 	}
+	filtered = groupIssuesByProblemType(filtered)
 
 	total := len(filtered)
 	page := query.Page
@@ -317,8 +318,8 @@ func securityIssues() []model.SecurityIssue {
 		{ID: "issue-002", CVE: "CVE-2026-09317", PackageName: "glibc", Image: "registry/app/payment-api:2026.06", TeamName: "ttt", RegionName: "默认集群", Severity: "critical", Count: 3, Component: "支付接口", ServiceID: "svc-payment-api", Suggestion: "优先升级运行中的支付接口镜像"},
 		{ID: "issue-003", CVE: "CVE-2025-77802", PackageName: "curl", Image: "registry/base/python:3.9", TeamName: "e2e-bot", RegionName: "默认集群", Severity: "critical", Count: 1, Component: "数据采集", ServiceID: "svc-collector", Suggestion: "升级公共 Python 基础镜像"},
 		{ID: "issue-004", CVE: "CVE-2026-10432", PackageName: "glibc", Image: "registry/base/nginx:1.21", TeamName: "zq", RegionName: "默认集群", Severity: "high", Count: 18, Component: "网关服务", ServiceID: "svc-gateway", Suggestion: "替换受影响运行时镜像"},
-		{ID: "issue-005", CVE: "CVE-2026-07192", PackageName: "openssl", Image: "registry/app/payment-worker:2026.06", TeamName: "ttt", RegionName: "默认集群", Severity: "high", Count: 15, Component: "支付任务", ServiceID: "svc-payment-worker", Suggestion: "升级 openssl 并重新发布相关组件"},
-		{ID: "issue-006", CVE: "CVE-2025-64107", PackageName: "openssl", Image: "registry/base/python:3.9", TeamName: "e2e-bot", RegionName: "默认集群", Severity: "high", Count: 9, Component: "数据处理", ServiceID: "svc-data-processor", Suggestion: "统一重建依赖该基础镜像的组件"},
+		{ID: "issue-005", CVE: "CVE-2026-07192", PackageName: "openssl", Image: "registry/app/payment-worker:2026.06", TeamName: "ttt", RegionName: "默认集群", Severity: "high", Count: 15, Component: "支付任务", ServiceID: "svc-payment-worker", Suggestion: "升级 openssl 并重新发布相关资源"},
+		{ID: "issue-006", CVE: "CVE-2025-64107", PackageName: "openssl", Image: "registry/base/python:3.9", TeamName: "e2e-bot", RegionName: "默认集群", Severity: "high", Count: 9, Component: "数据处理", ServiceID: "svc-data-processor", Suggestion: "统一重建依赖该基础镜像的资源"},
 		{ID: "issue-007", CVE: "CVE-2025-91324", PackageName: "libxml2", Image: "registry/app/web-console:2026.06", TeamName: "zq", RegionName: "默认集群", Severity: "medium", Count: 34, Component: "控制台服务", ServiceID: "svc-console", Suggestion: "升级系统依赖包后重新构建镜像"},
 		{ID: "issue-008", CVE: "CVE-2025-44819", PackageName: "busybox", Image: "registry/tool/busybox:1.33", TeamName: "平台插件", RegionName: "默认集群", Severity: "high", Count: 5, Component: "运维任务", ServiceID: "svc-ops-job", Suggestion: "升级 busybox 镜像版本"},
 		{ID: "issue-009", CVE: "CVE-2025-68241", PackageName: "openssl", Image: "registry/app/demo:latest", TeamName: "admin 工作空间", RegionName: "默认集群", Severity: "high", Count: 2, Component: "演示服务", ServiceID: "svc-demo", Suggestion: "固定镜像版本并升级 openssl"},

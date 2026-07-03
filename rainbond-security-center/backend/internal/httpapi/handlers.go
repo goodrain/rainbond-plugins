@@ -242,7 +242,7 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 	builder.WriteString(fmt.Sprintf("- 安全评分：%d 分（%s）\n", report.Score, report.ScoreLevel))
 	builder.WriteString(fmt.Sprintf("- 问题总数：%d\n", report.Summary.Total))
 	builder.WriteString(fmt.Sprintf("- 严重：%d，高危：%d，中危：%d，低危：%d\n", report.Summary.Critical, report.Summary.High, report.Summary.Medium, report.Summary.Low))
-	builder.WriteString(fmt.Sprintf("- 覆盖镜像：%d，覆盖组件：%d，网络隔离策略：%d\n", report.CoveredImages, report.CoveredServices, report.NetworkPolicies))
+	builder.WriteString(fmt.Sprintf("- 覆盖镜像：%d，覆盖资源：%d，网络隔离策略：%d\n", report.CoveredImages, report.CoveredServices, report.NetworkPolicies))
 	builder.WriteString(fmt.Sprintf("- 最近扫描：%s，数据来源：%s\n\n", fallbackText(report.ScanTrust.LastFinishedAt, "-"), fallbackText(report.ScanTrust.Source, "-")))
 
 	builder.WriteString("## 安全域概览\n\n")
@@ -260,10 +260,10 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 	}
 
 	builder.WriteString("\n## 团队安全汇总\n\n")
-	builder.WriteString("| 排名 | 团队 | 问题总数 | 影响组件 | 级别分布 |\n")
+	builder.WriteString("| 排名 | 团队 | 问题总数 | 影响资源 | 级别分布 |\n")
 	builder.WriteString("| --- | --- | --- | --- | --- |\n")
 	for _, team := range teams.Items {
-		builder.WriteString(fmt.Sprintf("| %d | %s | %d | %d 镜像 / %d 组件 | 严重 %d / 高危 %d / 中危 %d / 低危 %d |\n",
+		builder.WriteString(fmt.Sprintf("| %d | %s | %d | %d 镜像 / %d 资源 | 严重 %d / 高危 %d / 中危 %d / 低危 %d |\n",
 			team.Rank,
 			escapeMarkdownTable(team.TeamName),
 			team.Total,
@@ -277,18 +277,32 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 	}
 
 	builder.WriteString("\n## 安全问题清单\n\n")
-	builder.WriteString("| 问题 | 团队 | 等级 | 组件 | 建议 |\n")
-	builder.WriteString("| --- | --- | --- | --- | --- |\n")
+	builder.WriteString("| 问题 | 团队 | 等级 | 影响数量 | 受影响资源 | 建议 |\n")
+	builder.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 	for _, issue := range issues.Items {
-		builder.WriteString(fmt.Sprintf("| %s | %s | %s | %s | %s |\n",
+		builder.WriteString(fmt.Sprintf("| %s | %s | %s | %d | %d | %s |\n",
 			escapeMarkdownTable(issue.CVE),
 			escapeMarkdownTable(issue.TeamName),
 			escapeMarkdownTable(severityLabel(issue.Severity)),
-			escapeMarkdownTable(issue.Component),
+			issue.Count,
+			issueResourceCount(issue),
 			escapeMarkdownTable(issue.Suggestion),
 		))
 	}
 	return builder.String()
+}
+
+func issueResourceCount(issue model.SecurityIssue) int {
+	if issue.ResourceCount > 0 {
+		return issue.ResourceCount
+	}
+	if len(issue.Resources) > 0 {
+		return len(issue.Resources)
+	}
+	if strings.TrimSpace(issue.ResourceName) != "" || strings.TrimSpace(issue.Component) != "" {
+		return 1
+	}
+	return 0
 }
 
 func severityLabel(severity string) string {

@@ -184,9 +184,9 @@ func TestTrivySecurityServiceShowsRuntimeDomainRiskComponents(t *testing.T) {
 		t.Fatalf("expected runtime domain in %+v", report.Domains)
 	}
 	if runtimeDomain.Primary.Value != "2" || runtimeDomain.Secondary.Value != "1" {
-		t.Fatalf("expected runtime domain to show 2 covered components and 1 risk component, got %+v", *runtimeDomain)
+		t.Fatalf("expected runtime domain to show 2 covered resources and 1 risk resource, got %+v", *runtimeDomain)
 	}
-	if runtimeDomain.Footer != "风险组件 1 / 中危 0 / 影响团队 1" {
+	if runtimeDomain.Footer != "风险资源 1 / 中危 0 / 影响团队 1" {
 		t.Fatalf("expected runtime footer to show real affected teams, got %q", runtimeDomain.Footer)
 	}
 }
@@ -656,6 +656,52 @@ func TestTrivySecurityServiceListsIssuesWithFilters(t *testing.T) {
 		if issue.CVE == "" || issue.PackageName == "" || issue.Image == "" || issue.Suggestion == "" {
 			t.Fatalf("expected issue fields to be populated, got %+v", issue)
 		}
+	}
+}
+
+func TestTrivySecurityServiceGroupsIssuesByProblemType(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH", "fixed": "1.1.1w"},
+		}),
+		trivyVulnerabilityReport("team-b", "payment-report", "payment-api", "registry.example.com/app/payment-api", "2026.06", "svc-payment", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH", "fixed": "1.1.1w"},
+		}),
+		trivyVulnerabilityReport("team-a", "worker-report", "worker", "registry.example.com/app/worker", "2026.06", "svc-worker", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH", "fixed": "1.1.1w"},
+		}),
+	)
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list grouped issues: %v", err)
+	}
+	if issues.Total != 1 || len(issues.Items) != 1 {
+		t.Fatalf("expected one grouped issue row, got %+v", issues)
+	}
+
+	issue := issues.Items[0]
+	if issue.Count != 3 || issue.TeamCount != 2 || issue.ResourceCount != 3 || len(issue.Resources) != 3 {
+		t.Fatalf("expected grouped counts and resource details, got %+v", issue)
+	}
+	if issue.TeamName != "多团队（2）" {
+		t.Fatalf("expected multi-team display name, got %q", issue.TeamName)
+	}
+
+	teamAIssues, err := svc.ListIssues(context.Background(), model.IssueQuery{TeamName: "team-a", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list team-a grouped issues: %v", err)
+	}
+	if teamAIssues.Total != 1 || teamAIssues.Items[0].Count != 2 || teamAIssues.Items[0].TeamName != "team-a" || teamAIssues.Items[0].ResourceCount != 2 {
+		t.Fatalf("expected team filter to group only team-a resources, got %+v", teamAIssues)
+	}
+
+	resourceIssues, err := svc.ListIssues(context.Background(), model.IssueQuery{Component: "gate", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list resource filtered issues: %v", err)
+	}
+	if resourceIssues.Total != 1 || resourceIssues.Items[0].Count != 1 || resourceIssues.Items[0].Resources[0].ResourceName != "gateway" {
+		t.Fatalf("expected resource search to apply before grouping, got %+v", resourceIssues)
 	}
 }
 

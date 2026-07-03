@@ -59,17 +59,32 @@ type TeamSummaryList struct {
 }
 
 type SecurityIssue struct {
-	ID          string `json:"id"`
-	CVE         string `json:"cve"`
-	PackageName string `json:"package_name"`
-	Image       string `json:"image"`
-	TeamName    string `json:"team_name"`
-	RegionName  string `json:"region_name"`
-	Severity    string `json:"severity"`
-	Count       int    `json:"count"`
-	Component   string `json:"component"`
-	ServiceID   string `json:"service_id,omitempty"`
-	Suggestion  string `json:"suggestion"`
+	ID            string                  `json:"id"`
+	CVE           string                  `json:"cve"`
+	PackageName   string                  `json:"package_name"`
+	Image         string                  `json:"image"`
+	TeamName      string                  `json:"team_name"`
+	TeamNames     []string                `json:"team_names,omitempty"`
+	TeamCount     int                     `json:"team_count,omitempty"`
+	RegionName    string                  `json:"region_name"`
+	Severity      string                  `json:"severity"`
+	Count         int                     `json:"count"`
+	Component     string                  `json:"component"`
+	ResourceName  string                  `json:"resource_name,omitempty"`
+	ResourceCount int                     `json:"resource_count,omitempty"`
+	Resources     []SecurityIssueResource `json:"resources,omitempty"`
+	ServiceID     string                  `json:"service_id,omitempty"`
+	Suggestion    string                  `json:"suggestion"`
+}
+
+type SecurityIssueResource struct {
+	TeamName     string `json:"team_name"`
+	RegionName   string `json:"region_name"`
+	ResourceName string `json:"resource_name"`
+	Component    string `json:"component,omitempty"`
+	Image        string `json:"image,omitempty"`
+	ServiceID    string `json:"service_id,omitempty"`
+	Count        int    `json:"count"`
 }
 
 type IssueList struct {

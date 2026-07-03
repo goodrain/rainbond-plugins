@@ -466,10 +466,10 @@ export default class PlatformSecurityCenter extends Component {
         render: value => <span className={styles.totalCount}>{value}</span>
       },
       {
-        title: '影响组件',
+        title: '影响资源',
         key: 'covered',
         width: 180,
-        render: (_, row) => `${row.covered_images} 镜像 / ${row.covered_services} 组件`
+        render: (_, row) => `${row.covered_images} 镜像 / ${row.covered_services} 资源`
       },
       {
         title: '级别分布',
@@ -493,6 +493,66 @@ export default class PlatformSecurityCenter extends Component {
     )
   }
 
+  getIssueResourceCount = issue => {
+    if (issue.resource_count) return issue.resource_count
+    if (issue.resources && issue.resources.length) return issue.resources.length
+    if (issue.resource_name || issue.component) return 1
+    return 0
+  }
+
+  renderIssueTeam = issue => {
+    if (issue.team_count > 1) {
+      return <Tag className={styles.multiTeamTag}>{issue.team_name || `多团队（${issue.team_count}）`}</Tag>
+    }
+    return issue.team_name || '-'
+  }
+
+  renderIssueResources = issue => {
+    const resources = issue.resources && issue.resources.length
+      ? issue.resources
+      : [
+          {
+            team_name: issue.team_name,
+            region_name: issue.region_name,
+            resource_name: issue.resource_name || issue.component,
+            image: issue.image,
+            service_id: issue.service_id,
+            count: issue.count
+          }
+        ].filter(item => item.resource_name)
+    const columns = [
+      { title: '团队', dataIndex: 'team_name', width: 160 },
+      {
+        title: '资源',
+        dataIndex: 'resource_name',
+        width: 220,
+        render: (value, row) => (
+          <div className={styles.resourceNameCell}>
+            <strong>{value || '-'}</strong>
+            {row.service_id && <span>{row.service_id}</span>}
+          </div>
+        )
+      },
+      {
+        title: '镜像 / 对象',
+        dataIndex: 'image',
+        render: value => value || '-'
+      },
+      { title: '影响数量', dataIndex: 'count', width: 110 }
+    ]
+    return (
+      <div className={styles.resourceDetails}>
+        <Table
+          size="small"
+          rowKey={(row, index) => `${row.team_name || ''}-${row.resource_name || ''}-${row.service_id || ''}-${index}`}
+          columns={columns}
+          dataSource={resources}
+          pagination={false}
+        />
+      </div>
+    )
+  }
+
   renderIssues() {
     const {
       teamSummary,
@@ -507,14 +567,20 @@ export default class PlatformSecurityCenter extends Component {
       {
         title: '问题',
         dataIndex: 'cve',
+        width: 280,
         render: (value, row) => (
           <div>
             <strong>{value}</strong>
-            <p>{row.package_name} / {row.image}</p>
+            <p>{row.package_name || '-'}</p>
           </div>
         )
       },
-      { title: '团队', dataIndex: 'team_name', width: 120 },
+      {
+        title: '团队',
+        dataIndex: 'team_name',
+        width: 140,
+        render: (_, row) => this.renderIssueTeam(row)
+      },
       {
         title: '等级',
         dataIndex: 'severity',
@@ -522,7 +588,12 @@ export default class PlatformSecurityCenter extends Component {
         render: value => <Tag className={severityMeta[value]?.className}>{severityMeta[value]?.label || value}</Tag>
       },
       { title: '影响数量', dataIndex: 'count', width: 110 },
-      { title: '组件', dataIndex: 'component', width: 160 },
+      {
+        title: '受影响资源',
+        key: 'resource_count',
+        width: 130,
+        render: (_, row) => this.getIssueResourceCount(row)
+      },
       { title: '建议', dataIndex: 'suggestion', width: 320 }
     ]
     return (
@@ -560,7 +631,7 @@ export default class PlatformSecurityCenter extends Component {
           </Select>
           <Input.Search
             allowClear
-            placeholder="搜索组件名称"
+            placeholder="搜索资源名称"
             value={componentSearch}
             onChange={event => this.setState({ componentSearch: event.target.value })}
             onSearch={value => this.loadIssues({ componentSearch: value, page: 1 })}
@@ -571,6 +642,10 @@ export default class PlatformSecurityCenter extends Component {
           rowKey="id"
           columns={columns}
           dataSource={issues.items}
+          expandable={{
+            expandedRowRender: row => this.renderIssueResources(row),
+            rowExpandable: row => this.getIssueResourceCount(row) > 0
+          }}
           pagination={{
             current: issuePage,
             pageSize: issuePageSize,

@@ -261,8 +261,9 @@ func (s *TrivySecurityService) ListIssues(ctx context.Context, query model.Issue
 		}
 		filtered = append(filtered, issue)
 	}
-	sortIssues(filtered)
-	return paginateIssues(filtered, query.Page, query.PageSize), nil
+	grouped := groupIssuesByProblemType(filtered)
+	sortIssues(grouped)
+	return paginateIssues(grouped, query.Page, query.PageSize), nil
 }
 
 func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query model.ComponentReportQuery) (model.ComponentReport, error) {
@@ -893,11 +894,11 @@ func buildDomains(summary model.SeveritySummary, images, services, riskComponent
 		{
 			Key:         "runtime",
 			Title:       "运行安全",
-			Description: "运行组件、服务依赖与暴露面识别",
+			Description: "运行资源、服务依赖与暴露面识别",
 			Status:      "持续巡检",
-			Primary:     model.Metric{Label: "覆盖组件", Value: fmt.Sprintf("%d", services)},
-			Secondary:   model.Metric{Label: "风险组件", Value: fmt.Sprintf("%d", riskComponents)},
-			Footer:      fmt.Sprintf("风险组件 %d / 中危 %d / 影响团队 %d", riskComponents, summary.Medium, affectedTeams),
+			Primary:     model.Metric{Label: "覆盖资源", Value: fmt.Sprintf("%d", services)},
+			Secondary:   model.Metric{Label: "风险资源", Value: fmt.Sprintf("%d", riskComponents)},
+			Footer:      fmt.Sprintf("风险资源 %d / 中危 %d / 影响团队 %d", riskComponents, summary.Medium, affectedTeams),
 			Color:       "purple",
 		},
 		{
@@ -1081,6 +1082,132 @@ func mergeSecurityIssues(issues []model.SecurityIssue) []model.SecurityIssue {
 		merged = append(merged, issue)
 	}
 	return merged
+}
+
+type issueGroup struct {
+	issue         model.SecurityIssue
+	teams         map[string]struct{}
+	resourceIndex map[string]int
+}
+
+func groupIssuesByProblemType(issues []model.SecurityIssue) []model.SecurityIssue {
+	groups := make([]issueGroup, 0, len(issues))
+	indexByKey := make(map[string]int, len(issues))
+	for _, issue := range issues {
+		if issue.Count <= 0 {
+			issue.Count = 1
+		}
+		key := issueProblemKey(issue)
+		index, ok := indexByKey[key]
+		if !ok {
+			grouped := issue
+			grouped.ID = issueProblemID(issue)
+			grouped.Count = 0
+			grouped.TeamName = ""
+			grouped.TeamNames = nil
+			grouped.TeamCount = 0
+			grouped.Component = ""
+			grouped.ResourceName = ""
+			grouped.ResourceCount = 0
+			grouped.Resources = nil
+			groups = append(groups, issueGroup{
+				issue:         grouped,
+				teams:         make(map[string]struct{}),
+				resourceIndex: make(map[string]int),
+			})
+			index = len(groups) - 1
+			indexByKey[key] = index
+		}
+
+		group := &groups[index]
+		group.issue.Count += issue.Count
+		if issue.TeamName != "" {
+			group.teams[issue.TeamName] = struct{}{}
+		}
+		appendIssueResource(group, issue)
+	}
+
+	grouped := make([]model.SecurityIssue, 0, len(groups))
+	for _, group := range groups {
+		resources := group.issue.Resources
+		sort.SliceStable(resources, func(i, j int) bool {
+			if resources[i].TeamName != resources[j].TeamName {
+				return resources[i].TeamName < resources[j].TeamName
+			}
+			return resources[i].ResourceName < resources[j].ResourceName
+		})
+		teamNames := sortedMapKeys(group.teams)
+		group.issue.TeamNames = teamNames
+		group.issue.TeamCount = len(teamNames)
+		group.issue.TeamName = issueTeamDisplayName(teamNames)
+		group.issue.ResourceCount = len(resources)
+		group.issue.Resources = resources
+		group.issue.Component = issueResourceDisplayName(resources)
+		group.issue.ResourceName = group.issue.Component
+		if len(resources) == 1 {
+			group.issue.ServiceID = resources[0].ServiceID
+			group.issue.Image = resources[0].Image
+			group.issue.RegionName = resources[0].RegionName
+		}
+		grouped = append(grouped, group.issue)
+	}
+	return grouped
+}
+
+func appendIssueResource(group *issueGroup, issue model.SecurityIssue) {
+	resourceName := fallback(issue.ResourceName, issue.Component)
+	resourceKey := strings.Join([]string{issue.TeamName, resourceName, issue.ServiceID, issue.Image}, "\x00")
+	if index, ok := group.resourceIndex[resourceKey]; ok {
+		group.issue.Resources[index].Count += issue.Count
+		return
+	}
+	group.resourceIndex[resourceKey] = len(group.issue.Resources)
+	group.issue.Resources = append(group.issue.Resources, model.SecurityIssueResource{
+		TeamName:     issue.TeamName,
+		RegionName:   issue.RegionName,
+		ResourceName: resourceName,
+		Component:    issue.Component,
+		Image:        issue.Image,
+		ServiceID:    issue.ServiceID,
+		Count:        issue.Count,
+	})
+}
+
+func issueProblemKey(issue model.SecurityIssue) string {
+	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity, issue.Suggestion}, "\x00")
+}
+
+func issueProblemID(issue model.SecurityIssue) string {
+	return strings.Join([]string{issue.CVE, issue.PackageName, issue.Severity, issue.Suggestion}, ":")
+}
+
+func sortedMapKeys(values map[string]struct{}) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func issueTeamDisplayName(teamNames []string) string {
+	if len(teamNames) == 0 {
+		return ""
+	}
+	if len(teamNames) == 1 {
+		return teamNames[0]
+	}
+	return fmt.Sprintf("多团队（%d）", len(teamNames))
+}
+
+func issueResourceDisplayName(resources []model.SecurityIssueResource) string {
+	if len(resources) == 0 {
+		return ""
+	}
+	if len(resources) == 1 {
+		return resources[0].ResourceName
+	}
+	return fmt.Sprintf("多个资源（%d）", len(resources))
 }
 
 func sortIssues(issues []model.SecurityIssue) {

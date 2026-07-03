@@ -223,8 +223,11 @@ func TestExportReportDownloadsMarkdown(t *testing.T) {
 	if strings.Contains(body, "%!(EXTRA") {
 		t.Fatalf("exported report contains fmt extra marker: %s", body)
 	}
-	if !strings.Contains(body, "| CVE-2026-12841 | zq | 严重 | 网关服务 | 升级基础镜像并修复 openssl 依赖 |") {
-		t.Fatalf("expected issue row to keep problem, team, severity, component and suggestion columns, got: %s", body)
+	if !strings.Contains(body, "| 问题 | 团队 | 等级 | 影响数量 | 受影响资源 | 建议 |") {
+		t.Fatalf("expected exported report to use resource-oriented issue columns, got: %s", body)
+	}
+	if !strings.Contains(body, "| CVE-2026-12841 | zq | 严重 | 6 | 1 | 升级基础镜像并修复 openssl 依赖 |") {
+		t.Fatalf("expected issue row to keep problem, team, severity, count, resource count and suggestion columns, got: %s", body)
 	}
 }
 
@@ -240,7 +243,7 @@ func TestExportReportIncludesAllIssuePages(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "| CVE-126 | team-1 | 高危 | component-126 | 修复 CVE-126 |") {
+	if !strings.Contains(body, "| CVE-126 | team-1 | 高危 | 1 | 1 | 修复 CVE-126 |") {
 		t.Fatalf("expected exported report to include the last issue page, got: %s", body)
 	}
 	if len(securitySvc.issueQueries) != 1 {
