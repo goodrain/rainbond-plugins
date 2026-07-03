@@ -543,6 +543,7 @@ export default class PlatformSecurityCenter extends Component {
 
   renderIssueResources = issue => {
     const issueType = this.getIssueType(issue)
+    const issueMeta = issueTypeMeta[issueType] || issueTypeMeta.image
     const resources = issue.resources && issue.resources.length
       ? issue.resources
       : [
@@ -556,6 +557,7 @@ export default class PlatformSecurityCenter extends Component {
           }
         ].filter(item => item.resource_name)
     const objectTitle = issueType === 'runtime' ? '对象 / 配置' : '镜像'
+    const resourceCount = this.getIssueResourceCount(issue)
     const columns = [
       { title: '团队', dataIndex: 'team_name', width: 160 },
       {
@@ -578,12 +580,29 @@ export default class PlatformSecurityCenter extends Component {
     ]
     return (
       <div className={styles.resourceDetails}>
-        <div className={styles.resourceDetailsHeader}>
-          <strong>受影响资源明细</strong>
-          <span>{issueTypeMeta[issueType]?.action}</span>
+        <div className={styles.resourceDetailsTop}>
+          <div className={styles.resourceDetailsTitle}>
+            <strong>受影响资源明细</strong>
+            <span>{issue.cve} / {issue.package_name || '-'}</span>
+          </div>
+          <div className={styles.resourceMetrics}>
+            <div>
+              <span>受影响资源</span>
+              <strong>{resourceCount}</strong>
+            </div>
+            <div>
+              <span>影响数量</span>
+              <strong>{issue.count || 0}</strong>
+            </div>
+            <div>
+              <span>整改动作</span>
+              <strong>{issueMeta.action}</strong>
+            </div>
+          </div>
         </div>
         <Table
-          size="small"
+          className={styles.resourceDetailsTable}
+          size="middle"
           rowKey={(row, index) => `${row.team_name || ''}-${row.resource_name || ''}-${row.service_id || ''}-${index}`}
           columns={columns}
           dataSource={resources}
