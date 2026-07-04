@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -21,6 +22,8 @@ var vulnerabilityReportGVR = schema.GroupVersionResource{
 	Version:  "v1alpha1",
 	Resource: "vulnerabilityreports",
 }
+
+var ErrInvalidNetworkPolicy = errors.New("invalid network policy")
 
 var configAuditReportGVR = schema.GroupVersionResource{
 	Group:    "aquasecurity.github.io",
@@ -137,6 +140,8 @@ const (
 	issueTypeImage        = "image"
 	issueTypeRuntime      = "runtime"
 	displayTimeLayout     = "2006-01-02 15:04"
+	networkPolicyManaged  = "rainbond-security-center.rainbond.io/managed"
+	networkPolicyNameBase = "rbd-security"
 )
 
 func NewTrivySecurityService(client dynamic.Interface, opts TrivyServiceOptions) *TrivySecurityService {
@@ -334,6 +339,56 @@ func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query mod
 	}, nil
 }
 
+func (s *TrivySecurityService) GetComponentNetworkPolicy(ctx context.Context, query model.ComponentNetworkPolicyQuery) (model.ComponentNetworkPolicy, error) {
+	component, ok, err := s.resolveComponentIdentity(ctx, query)
+	if err != nil {
+		return model.ComponentNetworkPolicy{}, err
+	}
+	if !ok {
+		return emptyComponentNetworkPolicy(query), nil
+	}
+	return s.readComponentNetworkPolicy(ctx, query, component)
+}
+
+func (s *TrivySecurityService) UpdateComponentNetworkPolicy(ctx context.Context, update model.ComponentNetworkPolicyUpdate) (model.ComponentNetworkPolicy, error) {
+	component, ok, err := s.resolveComponentIdentity(ctx, update.Query)
+	if err != nil {
+		return model.ComponentNetworkPolicy{}, err
+	}
+	if !ok {
+		return model.ComponentNetworkPolicy{}, fmt.Errorf("component pod not found for network policy")
+	}
+
+	policyName := managedNetworkPolicyName(component)
+	resource := s.client.Resource(networkPolicyGVR).Namespace(component.namespace)
+	if !update.Enabled {
+		if err := resource.Delete(ctx, policyName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return model.ComponentNetworkPolicy{}, fmt.Errorf("delete component network policy: %w", err)
+		}
+		return componentNetworkPolicyResponse(update.Query, component, policyName, false, nil, nil), nil
+	}
+	if err := validateNetworkPolicyRules(update.InboundRules, update.OutboundRules); err != nil {
+		return model.ComponentNetworkPolicy{}, fmt.Errorf("%w: %v", ErrInvalidNetworkPolicy, err)
+	}
+
+	policy := buildComponentNetworkPolicy(update.Query, component, policyName, update.InboundRules, update.OutboundRules)
+	existing, err := resource.Get(ctx, policyName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if _, err := resource.Create(ctx, policy, metav1.CreateOptions{}); err != nil {
+			return model.ComponentNetworkPolicy{}, fmt.Errorf("create component network policy: %w", err)
+		}
+		return s.readComponentNetworkPolicy(ctx, update.Query, component)
+	}
+	if err != nil {
+		return model.ComponentNetworkPolicy{}, fmt.Errorf("get component network policy: %w", err)
+	}
+	policy.SetResourceVersion(existing.GetResourceVersion())
+	if _, err := resource.Update(ctx, policy, metav1.UpdateOptions{}); err != nil {
+		return model.ComponentNetworkPolicy{}, fmt.Errorf("update component network policy: %w", err)
+	}
+	return s.readComponentNetworkPolicy(ctx, update.Query, component)
+}
+
 func filterComponentIssues(issues []model.SecurityIssue, query model.ComponentReportQuery) []model.SecurityIssue {
 	filtered := make([]model.SecurityIssue, 0)
 	componentQuery := strings.ToLower(strings.TrimSpace(query.ServiceAlias))
@@ -361,6 +416,334 @@ func componentAliasFallbackQuery(query model.ComponentReportQuery) model.Compone
 	query.ServiceAlias = serviceAlias
 	query.ServiceID = ""
 	return query
+}
+
+func (s *TrivySecurityService) resolveComponentIdentity(ctx context.Context, query model.ComponentNetworkPolicyQuery) (podIdentity, bool, error) {
+	podsByNamespace, err := s.listPodIdentities(ctx)
+	if err != nil {
+		return podIdentity{}, false, err
+	}
+	serviceIDQuery := strings.TrimSpace(query.ServiceID)
+	aliasQuery := strings.TrimSpace(query.ServiceAlias)
+	teamQuery := strings.TrimSpace(query.TeamName)
+	var aliasMatch *podIdentity
+	var serviceIDFallback *podIdentity
+	var aliasFallback *podIdentity
+	for namespace := range podsByNamespace {
+		for i := range podsByNamespace[namespace] {
+			pod := podsByNamespace[namespace][i]
+			teamMatch := teamMatchesPod(pod, teamQuery)
+			if serviceIDQuery != "" && pod.serviceID == serviceIDQuery {
+				if teamMatch {
+					return pod, true, nil
+				}
+				copy := pod
+				serviceIDFallback = &copy
+			}
+			if aliasQuery != "" && pod.component == aliasQuery {
+				copy := pod
+				if teamMatch {
+					aliasMatch = &copy
+				} else {
+					aliasFallback = &copy
+				}
+			}
+		}
+	}
+	if aliasMatch != nil {
+		return *aliasMatch, true, nil
+	}
+	if serviceIDFallback != nil {
+		return *serviceIDFallback, true, nil
+	}
+	if aliasFallback != nil {
+		return *aliasFallback, true, nil
+	}
+	return podIdentity{}, false, nil
+}
+
+func teamMatchesPod(pod podIdentity, teamQuery string) bool {
+	teamQuery = strings.TrimSpace(teamQuery)
+	if teamQuery == "" {
+		return true
+	}
+	return pod.teamName == teamQuery || pod.namespace == teamQuery
+}
+
+func (s *TrivySecurityService) readComponentNetworkPolicy(ctx context.Context, query model.ComponentNetworkPolicyQuery, component podIdentity) (model.ComponentNetworkPolicy, error) {
+	policyName := managedNetworkPolicyName(component)
+	policy, err := s.client.Resource(networkPolicyGVR).Namespace(component.namespace).Get(ctx, policyName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return componentNetworkPolicyResponse(query, component, policyName, false, nil, nil), nil
+	}
+	if err != nil {
+		return model.ComponentNetworkPolicy{}, fmt.Errorf("get component network policy: %w", err)
+	}
+	inbound, outbound := parseManagedNetworkPolicyRules(policy)
+	return componentNetworkPolicyResponse(query, component, policyName, true, inbound, outbound), nil
+}
+
+func emptyComponentNetworkPolicy(query model.ComponentNetworkPolicyQuery) model.ComponentNetworkPolicy {
+	component := strings.TrimSpace(query.ServiceAlias)
+	if component == "" {
+		component = strings.TrimSpace(query.ServiceID)
+	}
+	return model.ComponentNetworkPolicy{
+		TeamName:      query.TeamName,
+		RegionName:    query.RegionName,
+		ServiceAlias:  query.ServiceAlias,
+		ServiceID:     query.ServiceID,
+		Component:     component,
+		Enabled:       false,
+		InboundRules:  []model.NetworkPolicyRule{},
+		OutboundRules: []model.NetworkPolicyRule{},
+	}
+}
+
+func componentNetworkPolicyResponse(query model.ComponentNetworkPolicyQuery, component podIdentity, policyName string, enabled bool, inbound, outbound []model.NetworkPolicyRule) model.ComponentNetworkPolicy {
+	return model.ComponentNetworkPolicy{
+		TeamName:      fallback(query.TeamName, component.teamName),
+		RegionName:    query.RegionName,
+		ServiceAlias:  fallback(query.ServiceAlias, component.component),
+		ServiceID:     fallback(component.serviceID, query.ServiceID),
+		Component:     firstNonEmpty(component.component, query.ServiceAlias, query.ServiceID),
+		Namespace:     component.namespace,
+		PolicyName:    policyName,
+		Enabled:       enabled,
+		InboundRules:  normalizePolicyRules(inbound, "in"),
+		OutboundRules: normalizePolicyRules(outbound, "out"),
+	}
+}
+
+func managedNetworkPolicyName(component podIdentity) string {
+	name := sanitizeKubernetesName(firstNonEmpty(component.serviceID, component.component, component.name))
+	if name == "" {
+		name = "component"
+	}
+	return networkPolicyNameBase + "-" + name
+}
+
+func buildComponentNetworkPolicy(query model.ComponentNetworkPolicyQuery, component podIdentity, policyName string, inbound, outbound []model.NetworkPolicyRule) *unstructured.Unstructured {
+	labels := map[string]any{
+		networkPolicyManaged: "true",
+	}
+	setStringIfNotEmpty(labels, "service_alias", component.component)
+	setStringIfNotEmpty(labels, "service_id", component.serviceID)
+	setStringIfNotEmpty(labels, "tenant_name", component.teamName)
+	spec := map[string]any{
+		"podSelector": podSelectorForComponent(component),
+		"policyTypes": []any{"Ingress", "Egress"},
+		"ingress":     buildNetworkPolicyPeers(inbound, "in"),
+		"egress":      buildNetworkPolicyPeers(outbound, "out"),
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "networking.k8s.io/v1",
+		"kind":       "NetworkPolicy",
+		"metadata": map[string]any{
+			"name":      policyName,
+			"namespace": component.namespace,
+			"labels":    labels,
+			"annotations": map[string]any{
+				"rainbond-security-center.rainbond.io/team":          fallback(query.TeamName, component.teamName),
+				"rainbond-security-center.rainbond.io/region":        query.RegionName,
+				"rainbond-security-center.rainbond.io/service-alias": fallback(query.ServiceAlias, component.component),
+				"rainbond-security-center.rainbond.io/service-id":    fallback(component.serviceID, query.ServiceID),
+			},
+		},
+		"spec": spec,
+	}}
+}
+
+func podSelectorForComponent(component podIdentity) map[string]any {
+	switch {
+	case component.serviceID != "":
+		return map[string]any{"matchLabels": map[string]any{"service_id": component.serviceID}}
+	case component.component != "":
+		return map[string]any{"matchLabels": map[string]any{"service_alias": component.component}}
+	default:
+		return map[string]any{"matchLabels": map[string]any{"name": component.name}}
+	}
+}
+
+func buildNetworkPolicyPeers(rules []model.NetworkPolicyRule, direction string) []any {
+	items := make([]any, 0, len(rules))
+	for _, rule := range normalizePolicyRules(rules, direction) {
+		item := map[string]any{
+			"ports": []any{map[string]any{"protocol": "TCP", "port": int64(rule.Port)}},
+		}
+		peers := []any{
+			map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"service_id": rule.Peer}}},
+			map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"service_alias": rule.Peer}}},
+			map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"component_alias": rule.Peer}}},
+			map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"name": rule.Peer}}},
+			map[string]any{"podSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": rule.Peer}}},
+		}
+		if direction == "in" {
+			item["from"] = peers
+		} else {
+			item["to"] = peers
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func parseManagedNetworkPolicyRules(policy *unstructured.Unstructured) ([]model.NetworkPolicyRule, []model.NetworkPolicyRule) {
+	ingress, _, _ := unstructured.NestedSlice(policy.Object, "spec", "ingress")
+	egress, _, _ := unstructured.NestedSlice(policy.Object, "spec", "egress")
+	return parseNetworkPolicyRuleItems(ingress, "in"), parseNetworkPolicyRuleItems(egress, "out")
+}
+
+func parseNetworkPolicyRuleItems(items []any, direction string) []model.NetworkPolicyRule {
+	rules := make([]model.NetworkPolicyRule, 0, len(items))
+	for _, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		peer := extractNetworkPolicyPeer(item, direction)
+		if peer == "" {
+			continue
+		}
+		port := extractNetworkPolicyPort(item)
+		rules = append(rules, model.NetworkPolicyRule{
+			ID:        direction + "-" + sanitizeKubernetesName(peer) + "-" + fmt.Sprint(port),
+			Peer:      peer,
+			Port:      port,
+			Origin:    "手动新增",
+			Removable: true,
+		})
+	}
+	return rules
+}
+
+func extractNetworkPolicyPeer(item map[string]any, direction string) string {
+	field := "to"
+	if direction == "in" {
+		field = "from"
+	}
+	rawPeers, _ := item[field].([]any)
+	for _, rawPeer := range rawPeers {
+		peer, ok := rawPeer.(map[string]any)
+		if !ok {
+			continue
+		}
+		labels, _, _ := unstructured.NestedStringMap(peer, "podSelector", "matchLabels")
+		for _, key := range []string{"service_id", "service_alias", "component_alias", "name", "app.kubernetes.io/name"} {
+			if labels[key] != "" {
+				return labels[key]
+			}
+		}
+		expressions, _, _ := unstructured.NestedSlice(peer, "podSelector", "matchExpressions")
+		for _, rawExpression := range expressions {
+			expression, ok := rawExpression.(map[string]any)
+			if !ok {
+				continue
+			}
+			values, _ := expression["values"].([]any)
+			if len(values) > 0 {
+				if value, ok := values[0].(string); ok && value != "" {
+					return value
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func extractNetworkPolicyPort(item map[string]any) int {
+	rawPorts, _ := item["ports"].([]any)
+	if len(rawPorts) == 0 {
+		return 0
+	}
+	portItem, ok := rawPorts[0].(map[string]any)
+	if !ok {
+		return 0
+	}
+	switch value := portItem["port"].(type) {
+	case int64:
+		return int(value)
+	case int:
+		return value
+	case float64:
+		return int(value)
+	default:
+		return 0
+	}
+}
+
+func validateNetworkPolicyRules(ruleSets ...[]model.NetworkPolicyRule) error {
+	for _, rules := range ruleSets {
+		for _, rule := range rules {
+			if !validNetworkPolicyPeer(rule.Peer) {
+				return fmt.Errorf("invalid network policy peer %q", rule.Peer)
+			}
+			if rule.Port <= 0 || rule.Port > 65535 {
+				return fmt.Errorf("invalid network policy port %d", rule.Port)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizePolicyRules(rules []model.NetworkPolicyRule, direction string) []model.NetworkPolicyRule {
+	normalized := make([]model.NetworkPolicyRule, 0, len(rules))
+	for _, rule := range rules {
+		rule.Peer = strings.TrimSpace(rule.Peer)
+		if rule.Peer == "" || rule.Port <= 0 {
+			continue
+		}
+		if rule.ID == "" {
+			rule.ID = direction + "-" + sanitizeKubernetesName(rule.Peer) + "-" + fmt.Sprint(rule.Port)
+		}
+		if rule.Origin == "" {
+			rule.Origin = "手动新增"
+		}
+		rule.Removable = true
+		normalized = append(normalized, rule)
+	}
+	return normalized
+}
+
+func validNetworkPolicyPeer(peer string) bool {
+	peer = strings.TrimSpace(peer)
+	if peer == "" || len(peer) > 63 {
+		return false
+	}
+	for _, char := range peer {
+		if (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '-' || char == '.' || char == '_' {
+			continue
+		}
+		return false
+	}
+	return isLowerAlphaNumeric(peer[0]) && isLowerAlphaNumeric(peer[len(peer)-1])
+}
+
+func isLowerAlphaNumeric(value byte) bool {
+	return (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9')
+}
+
+func sanitizeKubernetesName(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	var builder strings.Builder
+	lastDash := false
+	for _, char := range value {
+		valid := (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9')
+		if valid {
+			builder.WriteRune(char)
+			lastDash = false
+			continue
+		}
+		if !lastDash {
+			builder.WriteRune('-')
+			lastDash = true
+		}
+	}
+	name := strings.Trim(builder.String(), "-")
+	if len(name) > 50 {
+		name = strings.Trim(name[:50], "-")
+	}
+	return name
 }
 
 func (s *TrivySecurityService) StartScan(ctx context.Context, req model.ScanRequest) (model.ScanTask, error) {
@@ -1509,6 +1892,13 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func setStringIfNotEmpty(target map[string]any, key, value string) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		target[key] = value
+	}
 }
 
 func humanSince(t time.Time) string {

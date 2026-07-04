@@ -120,6 +120,41 @@ type ComponentReport struct {
 	ScanTrust    ScanTrust       `json:"scan_trust"`
 }
 
+type ComponentNetworkPolicyQuery struct {
+	TeamName     string
+	RegionName   string
+	ServiceAlias string
+	ServiceID    string
+}
+
+type NetworkPolicyRule struct {
+	ID        string `json:"id,omitempty"`
+	Peer      string `json:"peer"`
+	Port      int    `json:"port"`
+	Origin    string `json:"origin,omitempty"`
+	Removable bool   `json:"removable"`
+}
+
+type ComponentNetworkPolicy struct {
+	TeamName      string              `json:"team_name"`
+	RegionName    string              `json:"region_name"`
+	ServiceAlias  string              `json:"service_alias"`
+	ServiceID     string              `json:"service_id,omitempty"`
+	Component     string              `json:"component"`
+	Namespace     string              `json:"namespace,omitempty"`
+	PolicyName    string              `json:"policy_name,omitempty"`
+	Enabled       bool                `json:"enabled"`
+	InboundRules  []NetworkPolicyRule `json:"inbound_rules"`
+	OutboundRules []NetworkPolicyRule `json:"outbound_rules"`
+}
+
+type ComponentNetworkPolicyUpdate struct {
+	Query         ComponentNetworkPolicyQuery
+	Enabled       bool                `json:"enabled"`
+	InboundRules  []NetworkPolicyRule `json:"inbound_rules"`
+	OutboundRules []NetworkPolicyRule `json:"outbound_rules"`
+}
+
 type ScanRequest struct {
 	Scope string `json:"scope"`
 }

@@ -33,6 +33,7 @@ func New(securitySvc service.SecurityService) http.Handler {
 	mux.HandleFunc("/api/v1/security-reports/platform", h.handlePlatformReport)
 	mux.HandleFunc("/api/v1/security-reports/teams", h.handleTeamSummaries)
 	mux.HandleFunc("/api/v1/security-reports/component", h.handleComponentReport)
+	mux.HandleFunc("/api/v1/security-reports/component/network-policy", h.handleComponentNetworkPolicy)
 	mux.HandleFunc("/api/v1/security-reports/export", h.handleExportReport)
 	mux.HandleFunc("/api/v1/security-issues", h.handleIssues)
 	mux.HandleFunc("/api/v1/scans", h.handleScans)
@@ -126,6 +127,44 @@ func (h handler) handleComponentReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: report})
+}
+
+func (h handler) handleComponentNetworkPolicy(w http.ResponseWriter, r *http.Request) {
+	query := componentNetworkPolicyQueryFromRequest(r)
+	switch r.Method {
+	case http.MethodGet:
+		policy, err := h.security.GetComponentNetworkPolicy(r.Context(), query)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: policy})
+	case http.MethodPut:
+		var req model.ComponentNetworkPolicyUpdate
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		req.Query = query
+		policy, err := h.security.UpdateComponentNetworkPolicy(r.Context(), req)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: policy})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func componentNetworkPolicyQueryFromRequest(r *http.Request) model.ComponentNetworkPolicyQuery {
+	query := r.URL.Query()
+	return model.ComponentNetworkPolicyQuery{
+		TeamName:     query.Get("team_name"),
+		RegionName:   query.Get("region_name"),
+		ServiceAlias: query.Get("service_alias"),
+		ServiceID:    query.Get("service_id"),
+	}
 }
 
 func (h handler) handleIssues(w http.ResponseWriter, r *http.Request) {
@@ -222,6 +261,8 @@ func writeAPIError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, context.Canceled):
 		writeError(w, http.StatusRequestTimeout, "request canceled")
+	case errors.Is(err, service.ErrInvalidNetworkPolicy):
+		writeError(w, http.StatusBadRequest, "invalid network policy")
 	default:
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}

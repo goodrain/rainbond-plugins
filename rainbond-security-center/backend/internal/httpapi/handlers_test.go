@@ -231,6 +231,43 @@ func TestStartScanAcceptsEmptyBody(t *testing.T) {
 	}
 }
 
+func TestComponentNetworkPolicyGetAndUpdate(t *testing.T) {
+	handler := New(service.NewMockSecurityService())
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/security-reports/component/network-policy?team_name=oyql35ju&region_name=rainbond&service_alias=gr614a46&service_id=gr614a46", nil)
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, getReq)
+
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", getRec.Code, getRec.Body.String())
+	}
+	getEnv := decodeEnvelope(t, getRec)
+	var getData model.ComponentNetworkPolicy
+	if err := json.Unmarshal(getEnv.Data, &getData); err != nil {
+		t.Fatalf("decode network policy: %v", err)
+	}
+	if getData.ServiceAlias != "gr614a46" || getData.Enabled {
+		t.Fatalf("expected disabled component network policy response, got %+v", getData)
+	}
+
+	updateBody := `{"enabled":true,"inbound_rules":[{"peer":"gr-gateway","port":8080}],"outbound_rules":[{"peer":"gr-redis","port":6379}]}`
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/security-reports/component/network-policy?team_name=oyql35ju&region_name=rainbond&service_alias=gr614a46&service_id=gr614a46", bytes.NewBufferString(updateBody))
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, putReq)
+
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", putRec.Code, putRec.Body.String())
+	}
+	putEnv := decodeEnvelope(t, putRec)
+	var putData model.ComponentNetworkPolicy
+	if err := json.Unmarshal(putEnv.Data, &putData); err != nil {
+		t.Fatalf("decode updated network policy: %v", err)
+	}
+	if !putData.Enabled || len(putData.InboundRules) != 1 || len(putData.OutboundRules) != 1 {
+		t.Fatalf("expected enabled network policy with rules, got %+v", putData)
+	}
+}
+
 func TestExportReportDownloadsMarkdown(t *testing.T) {
 	handler := New(service.NewMockSecurityService())
 
@@ -354,6 +391,14 @@ func (s *pagedExportSecurityService) ListIssues(_ context.Context, query model.I
 
 func (s *pagedExportSecurityService) GetComponentReport(context.Context, model.ComponentReportQuery) (model.ComponentReport, error) {
 	return model.ComponentReport{}, nil
+}
+
+func (s *pagedExportSecurityService) GetComponentNetworkPolicy(context.Context, model.ComponentNetworkPolicyQuery) (model.ComponentNetworkPolicy, error) {
+	return model.ComponentNetworkPolicy{}, nil
+}
+
+func (s *pagedExportSecurityService) UpdateComponentNetworkPolicy(_ context.Context, update model.ComponentNetworkPolicyUpdate) (model.ComponentNetworkPolicy, error) {
+	return model.ComponentNetworkPolicy{Enabled: update.Enabled}, nil
 }
 
 func (s *pagedExportSecurityService) StartScan(context.Context, model.ScanRequest) (model.ScanTask, error) {

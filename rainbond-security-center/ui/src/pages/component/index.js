@@ -21,7 +21,11 @@ import {
   ReloadOutlined,
   SaveOutlined
 } from '@ant-design/icons'
-import { fetchComponentReport } from '../../api'
+import {
+  fetchComponentNetworkPolicy,
+  fetchComponentReport,
+  updateComponentNetworkPolicy
+} from '../../api'
 import styles from './index.less'
 
 const severityMeta = {
@@ -31,18 +35,6 @@ const severityMeta = {
   low: { label: '低危', color: 'blue', weight: 1 },
   safe: { label: '安全', color: 'green', weight: 0 }
 }
-
-const defaultInboundRules = [
-  { key: 'gateway', source: 'ruoyi-gateway', port: '8080', origin: '组件依赖生成', removable: false },
-  { key: 'admin-api', source: 'admin-api', port: '8080', origin: '组件依赖生成', removable: false },
-  { key: 'ops-debug', source: 'ops-debug', port: '8080', origin: '手动新增', removable: true }
-]
-
-const defaultOutboundRules = [
-  { key: 'mysql', target: 'mysql-8.0.18', port: '3306', origin: '组件依赖生成', removable: false },
-  { key: 'redis', target: 'redis-6.2', port: '6379', origin: '组件依赖生成', removable: false },
-  { key: 'nacos', target: 'nacos-2.2.2', port: '8848', origin: '手动新增', removable: true }
-]
 
 const fallbackRuntimeChecks = [
   { id: 'run-as-non-root', name: '非 root 用户运行', status: '待检测', severity: 'medium', action: '设置 runAsNonRoot' },
@@ -81,13 +73,17 @@ export default class ComponentSecurityReport extends Component {
 
   state = {
     loading: true,
+    networkPolicyLoading: false,
+    networkPolicySaving: false,
     report: null,
     activeKeys: ['network'],
     reportTab: 'image',
-    networkMode: 'strict',
-    inboundRules: defaultInboundRules,
-    outboundRules: defaultOutboundRules,
-    addRuleDirection: ''
+    networkMode: 'open',
+    inboundRules: [],
+    outboundRules: [],
+    addRuleDirection: '',
+    addRulePeer: '',
+    addRulePort: '8080'
   }
 
   componentDidMount() {
@@ -106,11 +102,84 @@ export default class ComponentSecurityReport extends Component {
 
   loadReport = () => {
     this.setState({ loading: true })
-    fetchComponentReport(this.props.baseInfo, this.getQuery())
-      .then(report => this.setState({ report, loading: false }))
+    Promise.all([
+      fetchComponentReport(this.props.baseInfo, this.getQuery()),
+      this.loadNetworkPolicy(false).catch(() => null)
+    ])
+      .then(([report]) => this.setState({ report, loading: false }))
       .catch(() => {
         message.error('组件安全报告加载失败')
         this.setState({ loading: false })
+      })
+  }
+
+  loadNetworkPolicy = (showLoading = true) => {
+    if (showLoading) {
+      this.setState({ networkPolicyLoading: true })
+    }
+    return fetchComponentNetworkPolicy(this.props.baseInfo, this.getQuery())
+      .then(policy => {
+        this.applyNetworkPolicy(policy)
+        if (showLoading) {
+          this.setState({ networkPolicyLoading: false })
+        }
+        return policy
+      })
+      .catch(error => {
+        if (showLoading) {
+          message.error('网络策略加载失败')
+          this.setState({ networkPolicyLoading: false })
+        }
+        throw error
+      })
+  }
+
+  applyNetworkPolicy = policy => {
+    this.setState({
+      networkMode: policy && policy.enabled ? 'strict' : 'open',
+      inboundRules: this.normalizeNetworkRules(policy && policy.inbound_rules, 'in'),
+      outboundRules: this.normalizeNetworkRules(policy && policy.outbound_rules, 'out')
+    })
+  }
+
+  normalizeNetworkRules = (rules = [], direction) => {
+    return (Array.isArray(rules) ? rules : []).map((rule, index) => ({
+      key: rule.id || `${direction}-${rule.peer}-${rule.port}-${index}`,
+      peer: rule.peer,
+      port: String(rule.port || ''),
+      origin: rule.origin || '手动新增',
+      removable: rule.removable !== false
+    }))
+  }
+
+  buildNetworkPolicyPayload = overrides => ({
+    enabled: this.state.networkMode === 'strict',
+    inbound_rules: this.state.inboundRules.map(item => ({
+      id: item.key,
+      peer: item.peer,
+      port: Number(item.port)
+    })),
+    outbound_rules: this.state.outboundRules.map(item => ({
+      id: item.key,
+      peer: item.peer,
+      port: Number(item.port)
+    })),
+    ...overrides
+  })
+
+  saveNetworkPolicy = (payload, successText) => {
+    this.setState({ networkPolicySaving: true })
+    return updateComponentNetworkPolicy(this.props.baseInfo, this.getQuery(), payload)
+      .then(policy => {
+        this.applyNetworkPolicy(policy)
+        message.success(successText)
+        this.setState({ networkPolicySaving: false })
+        return policy
+      })
+      .catch(() => {
+        message.error('网络策略保存失败')
+        this.setState({ networkPolicySaving: false })
+        throw new Error('network policy save failed')
       })
   }
 
@@ -163,63 +232,89 @@ export default class ComponentSecurityReport extends Component {
 
   toggleNetworkPolicy = checked => {
     const nextMode = checked ? 'strict' : 'open'
-    this.setState({ networkMode: nextMode }, () => this.openSection('network'))
-    if (nextMode === 'strict') {
-      message.success('已恢复白名单网络策略')
-      return
-    }
-    message.warning('已临时放开当前组件网络访问')
+    const payload = this.buildNetworkPolicyPayload({ enabled: nextMode === 'strict' })
+    this.openSection('network')
+    this.saveNetworkPolicy(payload, nextMode === 'strict' ? '白名单网络策略已生效' : '当前组件网络策略已放开')
   }
 
   openAddRule = direction => {
-    this.setState({ addRuleDirection: direction }, () => this.openSection('network'))
+    this.setState({ addRuleDirection: direction, addRulePeer: '', addRulePort: '8080' }, () => this.openSection('network'))
   }
 
   closeAddRule = () => {
-    this.setState({ addRuleDirection: '' })
+    this.setState({ addRuleDirection: '', addRulePeer: '', addRulePort: '8080' })
   }
 
   addPolicyRule = () => {
-    const { addRuleDirection, inboundRules, outboundRules } = this.state
-    const nextKey = `manual-${Date.now()}`
-    if (addRuleDirection === 'in') {
-      this.setState({
-        inboundRules: inboundRules.concat({
-          key: nextKey,
-          source: 'new-service',
-          port: '8080',
-          origin: '手动新增',
-          removable: true
-        }),
-        addRuleDirection: ''
-      })
-    } else {
-      this.setState({
-        outboundRules: outboundRules.concat({
-          key: nextKey,
-          target: 'new-target',
-          port: '8080',
-          origin: '手动新增',
-          removable: true
-        }),
-        addRuleDirection: ''
-      })
+    const { addRuleDirection, inboundRules, outboundRules, addRulePeer, addRulePort } = this.state
+    if (this.state.networkMode !== 'strict') {
+      message.warning('请先开启收紧策略')
+      return
     }
-    message.success('访问策略已新增')
+    const peer = addRulePeer.trim()
+    const port = Number(addRulePort)
+    if (addRuleDirection !== 'in' && addRuleDirection !== 'out') {
+      return
+    }
+    if (!peer) {
+      message.warning('请填写组件标识')
+      return
+    }
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      message.warning('请输入 1-65535 的端口')
+      return
+    }
+    const nextKey = `manual-${Date.now()}`
+    const nextRule = {
+      key: nextKey,
+      peer,
+      port: String(port),
+      origin: '手动新增',
+      removable: true
+    }
+    let nextInboundRules = inboundRules
+    let nextOutboundRules = outboundRules
+    if (addRuleDirection === 'in') {
+      nextInboundRules = inboundRules.concat(nextRule)
+    } else {
+      nextOutboundRules = outboundRules.concat(nextRule)
+    }
+    this.saveNetworkPolicy({
+      enabled: this.state.networkMode === 'strict',
+      inbound_rules: nextInboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) })),
+      outbound_rules: nextOutboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) }))
+    }, '访问策略已新增').then(() => this.closeAddRule())
   }
 
   deletePolicyRule = (direction, key) => {
-    if (direction === 'in') {
-      this.setState(prev => ({
-        inboundRules: prev.inboundRules.filter(item => item.key !== key)
-      }))
-    } else {
-      this.setState(prev => ({
-        outboundRules: prev.outboundRules.filter(item => item.key !== key)
-      }))
+    if (this.state.networkMode !== 'strict') {
+      message.warning('请先开启收紧策略')
+      return
     }
-    message.success('手动新增的访问策略已删除')
+    const nextInboundRules = direction === 'in'
+      ? this.state.inboundRules.filter(item => item.key !== key)
+      : this.state.inboundRules
+    const nextOutboundRules = direction === 'out'
+      ? this.state.outboundRules.filter(item => item.key !== key)
+      : this.state.outboundRules
+    this.saveNetworkPolicy({
+      enabled: this.state.networkMode === 'strict',
+      inbound_rules: nextInboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) })),
+      outbound_rules: nextOutboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) }))
+    }, '手动新增的访问策略已删除')
   }
+
+  handleAddRulePeerChange = event => {
+    this.setState({ addRulePeer: event.target.value })
+  }
+
+  handleAddRulePortChange = event => {
+    this.setState({ addRulePort: event.target.value })
+  }
+
+  renderEmptyRules = () => (
+    <div className={styles.emptyPolicyRule}>暂无访问白名单</div>
+  )
 
   getIssues = issueType => {
     const { report } = this.state
@@ -310,13 +405,14 @@ export default class ComponentSecurityReport extends Component {
   renderPolicyRule = (item, direction) => (
     <div className={styles.policyRule} key={item.key}>
       <div>
-        <strong>{direction === 'in' ? item.source : item.target}</strong>
+        <strong>{item.peer}</strong>
         <span>{direction === 'in' ? '访问当前组件' : '当前组件访问'} · 端口 {item.port}</span>
       </div>
       <Tag color={item.removable ? 'blue' : 'green'}>{item.origin}</Tag>
       <Button
         size="small"
-        disabled={!item.removable}
+        disabled={!item.removable || this.state.networkPolicySaving}
+        loading={item.removable && this.state.networkPolicySaving}
         onClick={item.removable ? () => this.deletePolicyRule(direction, item.key) : undefined}
       >
         {item.removable ? '删除' : '不可删除'}
@@ -373,24 +469,32 @@ export default class ComponentSecurityReport extends Component {
     </div>
   )
 
-  renderAddRuleForm = direction => (
-    <div className={styles.inlineAddRule}>
-      <Form layout="inline">
-        <Form.Item label={direction === 'in' ? '来源组件' : '目标组件'}>
-          <Input defaultValue={direction === 'in' ? 'new-service' : 'new-target'} style={{ width: 160 }} />
-        </Form.Item>
-        <Form.Item label="端口">
-          <Input defaultValue="8080" style={{ width: 90 }} />
-        </Form.Item>
-        <Form.Item>
-          <Button size="small" onClick={this.closeAddRule}>取消</Button>
-        </Form.Item>
-        <Form.Item>
-          <Button size="small" type="primary" onClick={this.addPolicyRule}>新增</Button>
-        </Form.Item>
-      </Form>
-    </div>
-  )
+  renderAddRuleForm = direction => {
+    const { addRulePeer, addRulePort, networkPolicySaving } = this.state
+    return (
+      <div className={styles.inlineAddRule}>
+        <Form layout="inline">
+          <Form.Item label={direction === 'in' ? '来源组件' : '目标组件'}>
+            <Input
+              value={addRulePeer}
+              placeholder="组件标识"
+              onChange={this.handleAddRulePeerChange}
+              style={{ width: 160 }}
+            />
+          </Form.Item>
+          <Form.Item label="端口">
+            <Input value={addRulePort} onChange={this.handleAddRulePortChange} style={{ width: 90 }} />
+          </Form.Item>
+          <Form.Item>
+            <Button size="small" disabled={networkPolicySaving} onClick={this.closeAddRule}>取消</Button>
+          </Form.Item>
+          <Form.Item>
+            <Button size="small" type="primary" loading={networkPolicySaving} onClick={this.addPolicyRule}>新增</Button>
+          </Form.Item>
+        </Form>
+      </div>
+    )
+  }
 
   renderSecurityReport = (cveColumns, runtimeColumns) => {
     const { report } = this.state
@@ -468,7 +572,9 @@ export default class ComponentSecurityReport extends Component {
       networkMode,
       inboundRules,
       outboundRules,
-      addRuleDirection
+      addRuleDirection,
+      networkPolicyLoading,
+      networkPolicySaving
     } = this.state
 
     const cveColumns = [
@@ -540,25 +646,49 @@ export default class ComponentSecurityReport extends Component {
                               checked={networkMode === 'strict'}
                               checkedChildren="开启"
                               unCheckedChildren="放开"
+                              loading={networkPolicySaving}
+                              disabled={networkPolicyLoading || networkPolicySaving}
                               onChange={this.toggleNetworkPolicy}
                             />
                           </div>
                         </div>
                         <div className={styles.networkConfigHint}>
-                          依赖关系自动生成的访问策略不可删除；手动新增的访问策略可以删除。
+                          开启后会写入 Kubernetes NetworkPolicy，仅允许下方白名单中的组件按端口互访；未配置白名单的方向会拒绝未声明访问，放开状态不保留白名单配置。
                         </div>
                         <div className={styles.policyColumns}>
                           <div>
                             <div className={styles.blockTitle}>谁可以访问我</div>
-                            <div className={styles.policyList}>{inboundRules.map(item => this.renderPolicyRule(item, 'in'))}</div>
+                            <div className={styles.policyList}>
+                              {inboundRules.length > 0
+                                ? inboundRules.map(item => this.renderPolicyRule(item, 'in'))
+                                : this.renderEmptyRules()}
+                            </div>
                             {addRuleDirection === 'in' && this.renderAddRuleForm('in')}
-                            <Button size="small" icon={<PlusOutlined />} onClick={() => this.openAddRule('in')}>新增访问来源</Button>
+                            <Button
+                              size="small"
+                              icon={<PlusOutlined />}
+                              disabled={networkMode !== 'strict' || networkPolicyLoading || networkPolicySaving}
+                              onClick={() => this.openAddRule('in')}
+                            >
+                              新增访问来源
+                            </Button>
                           </div>
                           <div>
                             <div className={styles.blockTitle}>我可以访问谁</div>
-                            <div className={styles.policyList}>{outboundRules.map(item => this.renderPolicyRule(item, 'out'))}</div>
+                            <div className={styles.policyList}>
+                              {outboundRules.length > 0
+                                ? outboundRules.map(item => this.renderPolicyRule(item, 'out'))
+                                : this.renderEmptyRules()}
+                            </div>
                             {addRuleDirection === 'out' && this.renderAddRuleForm('out')}
-                            <Button size="small" icon={<PlusOutlined />} onClick={() => this.openAddRule('out')}>新增访问目标</Button>
+                            <Button
+                              size="small"
+                              icon={<PlusOutlined />}
+                              disabled={networkMode !== 'strict' || networkPolicyLoading || networkPolicySaving}
+                              onClick={() => this.openAddRule('out')}
+                            >
+                              新增访问目标
+                            </Button>
                           </div>
                         </div>
                       </React.Fragment>

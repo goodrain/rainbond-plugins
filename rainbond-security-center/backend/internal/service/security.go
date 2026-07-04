@@ -14,6 +14,8 @@ type SecurityService interface {
 	ListTeamSummaries(context.Context) (model.TeamSummaryList, error)
 	ListIssues(context.Context, model.IssueQuery) (model.IssueList, error)
 	GetComponentReport(context.Context, model.ComponentReportQuery) (model.ComponentReport, error)
+	GetComponentNetworkPolicy(context.Context, model.ComponentNetworkPolicyQuery) (model.ComponentNetworkPolicy, error)
+	UpdateComponentNetworkPolicy(context.Context, model.ComponentNetworkPolicyUpdate) (model.ComponentNetworkPolicy, error)
 	StartScan(context.Context, model.ScanRequest) (model.ScanTask, error)
 	ListScanHistory(context.Context) (model.ScanHistory, error)
 	GetConfig(context.Context) (model.SecurityConfig, error)
@@ -202,6 +204,44 @@ func (s *MockSecurityService) GetComponentReport(ctx context.Context, query mode
 		Summary:      summary,
 		Issues:       issues,
 		ScanTrust:    scanTrust(),
+	}, nil
+}
+
+func (s *MockSecurityService) GetComponentNetworkPolicy(ctx context.Context, query model.ComponentNetworkPolicyQuery) (model.ComponentNetworkPolicy, error) {
+	select {
+	case <-ctx.Done():
+		return model.ComponentNetworkPolicy{}, ctx.Err()
+	default:
+	}
+
+	return model.ComponentNetworkPolicy{
+		TeamName:      query.TeamName,
+		RegionName:    query.RegionName,
+		ServiceAlias:  query.ServiceAlias,
+		ServiceID:     query.ServiceID,
+		Component:     query.ServiceAlias,
+		Enabled:       false,
+		InboundRules:  []model.NetworkPolicyRule{},
+		OutboundRules: []model.NetworkPolicyRule{},
+	}, nil
+}
+
+func (s *MockSecurityService) UpdateComponentNetworkPolicy(ctx context.Context, update model.ComponentNetworkPolicyUpdate) (model.ComponentNetworkPolicy, error) {
+	select {
+	case <-ctx.Done():
+		return model.ComponentNetworkPolicy{}, ctx.Err()
+	default:
+	}
+
+	return model.ComponentNetworkPolicy{
+		TeamName:      update.Query.TeamName,
+		RegionName:    update.Query.RegionName,
+		ServiceAlias:  update.Query.ServiceAlias,
+		ServiceID:     update.Query.ServiceID,
+		Component:     update.Query.ServiceAlias,
+		Enabled:       update.Enabled,
+		InboundRules:  update.InboundRules,
+		OutboundRules: update.OutboundRules,
 	}, nil
 }
 

@@ -48,6 +48,21 @@ export async function fetchComponentReport(baseInfo, params = {}) {
   }).then(unwrap)
 }
 
+export async function fetchComponentNetworkPolicy(baseInfo, params = {}) {
+  return request(`${getBasePath(baseInfo)}/api/v1/security-reports/component/network-policy`, {
+    method: 'get',
+    params
+  }).then(unwrap)
+}
+
+export async function updateComponentNetworkPolicy(baseInfo, params = {}, data = {}) {
+  return request(`${getBasePath(baseInfo)}/api/v1/security-reports/component/network-policy`, {
+    method: 'put',
+    params,
+    data
+  }).then(unwrap)
+}
+
 export async function exportSecurityReport(baseInfo) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/export`, {
     method: 'get',
