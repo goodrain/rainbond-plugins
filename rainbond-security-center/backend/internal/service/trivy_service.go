@@ -115,12 +115,16 @@ type trivyReport struct {
 }
 
 type trivyFinding struct {
-	id         string
-	category   string
-	target     string
-	severity   string
-	title      string
-	suggestion string
+	id               string
+	category         string
+	target           string
+	severity         string
+	title            string
+	description      string
+	installedVersion string
+	fixedVersion     string
+	primaryURL       string
+	suggestion       string
 }
 
 type podIdentity struct {
@@ -831,18 +835,23 @@ func (s *TrivySecurityService) listIssueData(ctx context.Context) ([]model.Secur
 				continue
 			}
 			issues = append(issues, model.SecurityIssue{
-				ID:          stableIssueID(report, finding),
-				CVE:         fallback(finding.id, finding.title),
-				PackageName: finding.category,
-				IssueType:   issueTypeForCategory(finding.category),
-				Image:       report.image,
-				TeamName:    report.teamName,
-				RegionName:  s.regionName(),
-				Severity:    severity,
-				Count:       1,
-				Component:   report.component,
-				ServiceID:   report.serviceID,
-				Suggestion:  finding.suggestion,
+				ID:               stableIssueID(report, finding),
+				CVE:              fallback(finding.id, finding.title),
+				PackageName:      finding.category,
+				IssueType:        issueTypeForCategory(finding.category),
+				Image:            report.image,
+				TeamName:         report.teamName,
+				RegionName:       s.regionName(),
+				Severity:         severity,
+				Count:            1,
+				Component:        report.component,
+				ServiceID:        report.serviceID,
+				Title:            finding.title,
+				Description:      finding.description,
+				InstalledVersion: finding.installedVersion,
+				FixedVersion:     finding.fixedVersion,
+				PrimaryURL:       finding.primaryURL,
+				Suggestion:       finding.suggestion,
 			})
 		}
 	}
@@ -1047,12 +1056,16 @@ func parseVulnerabilityReport(item *unstructured.Unstructured, regionName string
 		}
 		pkgName := firstNonEmpty(stringFromMap(vulnMap, "pkgName"), stringFromMap(vulnMap, "resource"))
 		report.findings = append(report.findings, trivyFinding{
-			id:         stringFromMap(vulnMap, "vulnerabilityID"),
-			category:   pkgName,
-			target:     pkgName,
-			severity:   stringFromMap(vulnMap, "severity"),
-			title:      stringFromMap(vulnMap, "title"),
-			suggestion: buildVulnerabilitySuggestion(pkgName, stringFromMap(vulnMap, "fixedVersion")),
+			id:               stringFromMap(vulnMap, "vulnerabilityID"),
+			category:         pkgName,
+			target:           pkgName,
+			severity:         stringFromMap(vulnMap, "severity"),
+			title:            stringFromMap(vulnMap, "title"),
+			description:      stringFromMap(vulnMap, "description"),
+			installedVersion: stringFromMap(vulnMap, "installedVersion"),
+			fixedVersion:     stringFromMap(vulnMap, "fixedVersion"),
+			primaryURL:       stringFromMap(vulnMap, "primaryLink"),
+			suggestion:       buildVulnerabilitySuggestion(pkgName, stringFromMap(vulnMap, "fixedVersion")),
 		})
 	}
 	return report
@@ -1537,6 +1550,11 @@ func mergeSecurityIssues(issues []model.SecurityIssue) []model.SecurityIssue {
 			current.Count += issue.Count
 			current.Image = fallback(current.Image, issue.Image)
 			current.PackageName = fallback(current.PackageName, issue.PackageName)
+			current.Title = fallback(current.Title, issue.Title)
+			current.Description = fallback(current.Description, issue.Description)
+			current.InstalledVersion = fallback(current.InstalledVersion, issue.InstalledVersion)
+			current.FixedVersion = fallback(current.FixedVersion, issue.FixedVersion)
+			current.PrimaryURL = fallback(current.PrimaryURL, issue.PrimaryURL)
 			current.Suggestion = fallback(current.Suggestion, issue.Suggestion)
 			current.ServiceID = fallback(current.ServiceID, issue.ServiceID)
 			continue

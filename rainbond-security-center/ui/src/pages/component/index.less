@@ -242,6 +242,99 @@
   align-items: center;
 }
 
+.issueDetailBody {
+  display: grid;
+  gap: 14px;
+}
+
+.issueDetailHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.issueDetailHeader strong {
+  display: block;
+  color: var(--rbd-heading-color, #495464);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.issueDetailHeader span {
+  display: block;
+  margin-top: 6px;
+  color: var(--rbd-text-color-secondary, #676f83);
+  line-height: 22px;
+  word-break: break-word;
+}
+
+.detailGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.detailItem {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(21, 90, 239, 0.05);
+}
+
+.detailItem span,
+.impactItem span,
+.impactItem em {
+  display: block;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  font-style: normal;
+}
+
+.detailItem strong,
+.detailSection > strong,
+.impactItem strong {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--rbd-heading-color, #495464);
+}
+
+.detailItem strong {
+  margin-top: 4px;
+}
+
+.detailSection {
+  display: grid;
+  gap: 8px;
+}
+
+.suggestionText {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(47, 180, 120, 0.08);
+  color: var(--rbd-heading-color, #495464);
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+
+.impactList {
+  display: grid;
+  gap: 8px;
+}
+
+.impactItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(73, 84, 100, 0.08);
+  border-radius: 8px;
+}
+
+.detailSection a {
+  overflow-wrap: anywhere;
+}
+
 .runtimeWarningIcon {
   color: var(--rbd-error-color, #fc481b);
   font-size: 14px;
@@ -310,7 +403,9 @@
   .reportSummary,
   .policyColumns,
   .networkModeBar,
-  .inlineEditorGrid {
+  .inlineEditorGrid,
+  .detailGrid,
+  .impactItem {
     grid-template-columns: 1fr;
   }
 

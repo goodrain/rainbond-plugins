@@ -6,6 +6,7 @@ import {
   Collapse,
   Form,
   Input,
+  Modal,
   Select,
   Spin,
   Switch,
@@ -83,7 +84,8 @@ export default class ComponentSecurityReport extends Component {
     outboundRules: [],
     addRuleDirection: '',
     addRulePeer: '',
-    addRulePort: '8080'
+    addRulePort: '8080',
+    selectedIssue: null
   }
 
   componentDidMount() {
@@ -226,8 +228,12 @@ export default class ComponentSecurityReport extends Component {
     this.setState({ reportTab })
   }
 
-  showIssueDetail = () => {
-    message.info('这里会展示漏洞影响范围、修复版本和修复建议')
+  showIssueDetail = issue => {
+    this.setState({ selectedIssue: issue })
+  }
+
+  closeIssueDetail = () => {
+    this.setState({ selectedIssue: null })
   }
 
   toggleNetworkPolicy = checked => {
@@ -375,6 +381,98 @@ export default class ComponentSecurityReport extends Component {
   renderRiskTag = severity => {
     const meta = severityMeta[severity] || { label: severity || '-', color: 'blue' }
     return <Tag color={meta.color}>{meta.label}</Tag>
+  }
+
+  renderDetailItem = (label, value) => (
+    <div className={styles.detailItem}>
+      <span>{label}</span>
+      <strong>{value || '-'}</strong>
+    </div>
+  )
+
+  getIssueImpactRows = issue => {
+    if (!issue) {
+      return []
+    }
+    if (Array.isArray(issue.resources) && issue.resources.length > 0) {
+      return issue.resources
+    }
+    return [{
+      team_name: issue.team_name,
+      region_name: issue.region_name,
+      resource_name: issue.component,
+      component: issue.component,
+      image: issue.image,
+      service_id: issue.service_id,
+      count: issue.count
+    }]
+  }
+
+  renderIssueDetailModal = () => {
+    const { selectedIssue } = this.state
+    if (!selectedIssue) {
+      return null
+    }
+    const fixedVersion = selectedIssue.fixed_version || '暂无明确修复版本'
+    const impactRows = this.getIssueImpactRows(selectedIssue)
+    return (
+      <Modal
+        title={selectedIssue.cve || selectedIssue.title || '问题详情'}
+        open
+        footer={null}
+        width={760}
+        onCancel={this.closeIssueDetail}
+      >
+        <div className={styles.issueDetailBody}>
+          <div className={styles.issueDetailHeader}>
+            <div>
+              <strong>{selectedIssue.title || selectedIssue.cve || '-'}</strong>
+              <span>{selectedIssue.description || '暂无漏洞描述'}</span>
+            </div>
+            {this.renderRiskTag(selectedIssue.severity)}
+          </div>
+          <div className={styles.detailGrid}>
+            {this.renderDetailItem('影响包', selectedIssue.package_name)}
+            {this.renderDetailItem('安装版本', selectedIssue.installed_version)}
+            {this.renderDetailItem('修复版本', fixedVersion)}
+            {this.renderDetailItem('影响数量', selectedIssue.count)}
+            {this.renderDetailItem('影响镜像', selectedIssue.image)}
+            {this.renderDetailItem('组件', selectedIssue.component)}
+          </div>
+          <div className={styles.detailSection}>
+            <strong>修复建议</strong>
+            <div className={styles.suggestionText}>
+              {selectedIssue.suggestion || `升级 ${selectedIssue.package_name || '相关依赖'} 到可用修复版本`}
+            </div>
+          </div>
+          <div className={styles.detailSection}>
+            <strong>影响范围</strong>
+            <div className={styles.impactList}>
+              {impactRows.map((item, index) => (
+                <div className={styles.impactItem} key={`${item.resource_name || item.component || ''}-${index}`}>
+                  <div>
+                    <span>{item.team_name || selectedIssue.team_name || '-'}</span>
+                    <strong>{item.resource_name || item.component || selectedIssue.component || '-'}</strong>
+                  </div>
+                  <div>
+                    <span>{item.image || selectedIssue.image || '-'}</span>
+                    <em>影响 {item.count || 1}</em>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          {selectedIssue.primary_url && (
+            <div className={styles.detailSection}>
+              <strong>参考链接</strong>
+              <a href={selectedIssue.primary_url} target="_blank" rel="noreferrer">
+                {selectedIssue.primary_url}
+              </a>
+            </div>
+          )}
+        </div>
+      </Modal>
+    )
   }
 
   renderSummaryCard = item => (
@@ -583,7 +681,7 @@ export default class ComponentSecurityReport extends Component {
       { title: '影响包', dataIndex: 'package_name', width: 120 },
       { title: '影响镜像', dataIndex: 'image', width: 220 },
       { title: '影响数量', dataIndex: 'count', width: 100 },
-      { title: '操作', width: 90, render: () => <Button size="small" onClick={this.showIssueDetail}>详情</Button> }
+      { title: '操作', width: 90, render: (_, record) => <Button size="small" onClick={() => this.showIssueDetail(record)}>详情</Button> }
     ]
 
     const runtimeColumns = [
@@ -615,6 +713,7 @@ export default class ComponentSecurityReport extends Component {
       <div className={styles.componentSecurityPage}>
         <Spin spinning={this.state.loading}>
           {this.renderSecurityReport(cveColumns, runtimeColumns)}
+          {this.renderIssueDetailModal()}
 
           <div ref={this.configSectionRef}>
             <Card

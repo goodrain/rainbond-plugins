@@ -908,6 +908,32 @@ func TestTrivySecurityServiceFallsBackToComponentAliasWhenServiceIDIsRouteAlias(
 	}
 }
 
+func TestTrivySecurityServiceIncludesVulnerabilityDetailFields(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "backend-report", "backend", "registry.example.com/app/backend", "2026.07", "svc-backend", []map[string]string{
+			{"id": "CVE-2026-50219", "pkg": "libexpat", "severity": "MEDIUM", "fixed": "2.7.1"},
+		}),
+	)
+
+	report, err := svc.GetComponentReport(context.Background(), model.ComponentReportQuery{
+		TeamName:  "team-a",
+		ServiceID: "svc-backend",
+	})
+	if err != nil {
+		t.Fatalf("get component report: %v", err)
+	}
+	if len(report.Issues) != 1 {
+		t.Fatalf("expected one issue, got %+v", report.Issues)
+	}
+	issue := report.Issues[0]
+	if issue.Title == "" || issue.InstalledVersion != "1.0.0" || issue.FixedVersion != "2.7.1" {
+		t.Fatalf("expected vulnerability detail fields for issue modal, got %+v", issue)
+	}
+	if issue.Suggestion == "" {
+		t.Fatalf("expected remediation suggestion for issue modal, got %+v", issue)
+	}
+}
+
 func TestTrivySecurityServiceEnrichesCheckReportFromTrivyTargetPod(t *testing.T) {
 	configReport := trivyConfigAuditReport("rbd-plugins", "replicaset-aqzx-security-684bb788d9", "", "", []map[string]string{
 		{"id": "AVD-KSV-0014", "severity": "HIGH", "title": "Root file system is not read-only"},
