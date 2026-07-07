@@ -161,7 +161,11 @@ type ComponentNetworkPolicyUpdate struct {
 }
 
 type ScanRequest struct {
-	Scope string `json:"scope"`
+	Scope        string `json:"scope"`
+	TeamName     string `json:"team_name,omitempty"`
+	RegionName   string `json:"region_name,omitempty"`
+	ServiceAlias string `json:"service_alias,omitempty"`
+	ServiceID    string `json:"service_id,omitempty"`
 }
 
 type ScanTask struct {

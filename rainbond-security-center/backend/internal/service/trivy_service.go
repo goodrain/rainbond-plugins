@@ -299,6 +299,9 @@ func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query mod
 			filtered = filterComponentIssues(issues, fallbackQuery)
 			usedAliasFallback = len(matchingReports) > 0 || len(filtered) > 0
 		}
+	} else {
+		matchingReports = appendMissingServiceIDAliasReports(matchingReports, reports, query)
+		filtered = appendMissingServiceIDAliasIssues(filtered, issues, query)
 	}
 	sortIssues(filtered)
 	summary := summarizeIssues(filtered)
@@ -410,6 +413,63 @@ func filterComponentIssues(issues []model.SecurityIssue, query model.ComponentRe
 		filtered = append(filtered, issue)
 	}
 	return filtered
+}
+
+func appendMissingServiceIDAliasIssues(current, all []model.SecurityIssue, query model.ComponentReportQuery) []model.SecurityIssue {
+	fallbackQuery, ok := missingServiceIDAliasFallbackQuery(query)
+	if !ok {
+		return current
+	}
+	seen := make(map[string]struct{}, len(current))
+	for _, issue := range current {
+		seen[issue.ID] = struct{}{}
+	}
+	for _, issue := range filterComponentIssues(all, fallbackQuery) {
+		if strings.TrimSpace(issue.ServiceID) != "" {
+			continue
+		}
+		if _, exists := seen[issue.ID]; exists {
+			continue
+		}
+		current = append(current, issue)
+		seen[issue.ID] = struct{}{}
+	}
+	return current
+}
+
+func appendMissingServiceIDAliasReports(current, all []trivyReport, query model.ComponentReportQuery) []trivyReport {
+	fallbackQuery, ok := missingServiceIDAliasFallbackQuery(query)
+	if !ok {
+		return current
+	}
+	seen := make(map[string]struct{}, len(current))
+	for _, report := range current {
+		seen[trivyReportKey(report)] = struct{}{}
+	}
+	for _, report := range filterComponentReports(all, fallbackQuery) {
+		if strings.TrimSpace(report.serviceID) != "" {
+			continue
+		}
+		key := trivyReportKey(report)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		current = append(current, report)
+		seen[key] = struct{}{}
+	}
+	return current
+}
+
+func missingServiceIDAliasFallbackQuery(query model.ComponentReportQuery) (model.ComponentReportQuery, bool) {
+	if strings.TrimSpace(query.ServiceID) == "" {
+		return model.ComponentReportQuery{}, false
+	}
+	fallbackQuery := componentAliasFallbackQuery(query)
+	return fallbackQuery, fallbackQuery.ServiceAlias != ""
+}
+
+func trivyReportKey(report trivyReport) string {
+	return strings.Join([]string{report.namespace, report.name, report.image, report.component}, "\x00")
 }
 
 func componentAliasFallbackQuery(query model.ComponentReportQuery) model.ComponentReportQuery {
@@ -761,6 +821,28 @@ func (s *TrivySecurityService) StartScan(ctx context.Context, req model.ScanRequ
 		scope = "global"
 	}
 	startedAt := time.Now().Format("2006-01-02 15:04:05")
+	if scope == "component" {
+		query := model.ComponentReportQuery{
+			TeamName:     strings.TrimSpace(req.TeamName),
+			RegionName:   strings.TrimSpace(req.RegionName),
+			ServiceAlias: strings.TrimSpace(req.ServiceAlias),
+			ServiceID:    strings.TrimSpace(req.ServiceID),
+		}
+		if query.ServiceAlias == "" && query.ServiceID == "" {
+			return model.ScanTask{}, fmt.Errorf("component scan requires service_alias or service_id")
+		}
+		s.startComponentTrivyReportReset(query)
+		componentID := sanitizeKubernetesName(firstNonEmpty(query.ServiceID, query.ServiceAlias, query.TeamName))
+		if componentID == "" {
+			componentID = "component"
+		}
+		return model.ScanTask{
+			ScanID:    "trivy-component-" + componentID + "-" + time.Now().Format("20060102150405"),
+			Scope:     scope,
+			Status:    "triggered",
+			StartedAt: startedAt,
+		}, nil
+	}
 	report, err := s.GetPlatformReport(ctx)
 	if err != nil {
 		return model.ScanTask{}, err
@@ -784,6 +866,16 @@ func (s *TrivySecurityService) startTrivyReportReset() {
 		defer cancel()
 		if err := s.resetTrivyReports(ctx); err != nil {
 			log.Printf("reset trivy reports for rescan failed: %v", err)
+		}
+	}()
+}
+
+func (s *TrivySecurityService) startComponentTrivyReportReset(query model.ComponentReportQuery) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), trivyReportResetTTL)
+		defer cancel()
+		if err := s.resetComponentTrivyReports(ctx, query); err != nil {
+			log.Printf("reset component trivy reports for rescan failed: %v", err)
 		}
 	}()
 }
@@ -877,6 +969,22 @@ func filterComponentReports(reports []trivyReport, query model.ComponentReportQu
 	return matched
 }
 
+func filterComponentScanReports(reports []trivyReport, query model.ComponentReportQuery) []trivyReport {
+	if strings.TrimSpace(query.ServiceID) != "" {
+		matched := filterComponentReports(reports, query)
+		if len(matched) > 0 {
+			return matched
+		}
+	}
+	fallbackQuery := componentAliasFallbackQuery(query)
+	return filterComponentReports(reports, fallbackQuery)
+}
+
+type namespacedTrivyReportParser struct {
+	gvr   schema.GroupVersionResource
+	parse func(*unstructured.Unstructured, string) trivyReport
+}
+
 func (s *TrivySecurityService) resetTrivyReports(ctx context.Context) error {
 	for _, gvr := range []schema.GroupVersionResource{
 		vulnerabilityReportGVR,
@@ -909,6 +1017,46 @@ func (s *TrivySecurityService) resetTrivyReports(ctx context.Context) error {
 			}
 			if err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("delete trivy report %s/%s %s: %w", item.GetNamespace(), item.GetName(), gvr.Resource, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *TrivySecurityService) resetComponentTrivyReports(ctx context.Context, query model.ComponentReportQuery) error {
+	podsByNamespace, _ := s.listPodIdentities(ctx)
+	for _, parser := range []namespacedTrivyReportParser{
+		{gvr: vulnerabilityReportGVR, parse: parseVulnerabilityReport},
+		{gvr: configAuditReportGVR, parse: parseConfigAuditReport},
+		{gvr: exposedSecretReportGVR, parse: parseExposedSecretReport},
+		{gvr: rbacAssessmentReportGVR, parse: parseRBACAssessmentReport},
+		{gvr: infraAssessmentReportGVR, parse: parseInfraAssessmentReport},
+	} {
+		list, err := s.client.Resource(parser.gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("list trivy reports for component rescan %s: %w", parser.gvr.Resource, err)
+		}
+		reports := make([]trivyReport, 0, len(list.Items))
+		for i := range list.Items {
+			report := parser.parse(&list.Items[i], s.regionName())
+			if report.name == "" {
+				continue
+			}
+			enrichReportFromPods(&report, podsByNamespace[report.namespace])
+			reports = append(reports, report)
+		}
+		for _, report := range filterComponentScanReports(reports, query) {
+			var err error
+			if report.namespace != "" {
+				err = s.client.Resource(parser.gvr).Namespace(report.namespace).Delete(ctx, report.name, metav1.DeleteOptions{})
+			} else {
+				err = s.client.Resource(parser.gvr).Delete(ctx, report.name, metav1.DeleteOptions{})
+			}
+			if err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("delete component trivy report %s/%s %s: %w", report.namespace, report.name, parser.gvr.Resource, err)
 			}
 		}
 	}

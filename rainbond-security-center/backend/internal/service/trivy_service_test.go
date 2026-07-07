@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -511,6 +512,98 @@ func TestTrivySecurityServiceStartScanDeletesExistingTrivyReports(t *testing.T) 
 	waitForTrivyReportsDeleted(t, svc)
 }
 
+func TestTrivySecurityServiceStartComponentScanDeletesOnlyMatchingReports(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		trivyVulnerabilityReport("team-a", "payment-report", "payment-api", "registry.example.com/app/payment-api", "2026.06", "svc-payment", []map[string]string{
+			{"id": "CVE-2026-0002", "pkg": "curl", "severity": "HIGH"},
+		}),
+		trivyConfigAuditReport("team-a", "gateway-config", "gateway", "svc-gateway", []map[string]string{
+			{"id": "KSV001", "severity": "HIGH", "title": "未配置只读根文件系统"},
+		}),
+		trivyConfigAuditReport("team-a", "payment-config", "payment-api", "svc-payment", []map[string]string{
+			{"id": "KSV002", "severity": "MEDIUM", "title": "未配置资源限制"},
+		}),
+		trivyExposedSecretReport("team-a", "gateway-secret", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "private-key", "severity": "HIGH", "title": "发现私钥", "target": "/app/key.pem"},
+		}),
+		trivyClusterVulnerabilityReport("cluster-kube-apiserver-report", "registry.k8s.io/kube-apiserver", "v1.30.0", []map[string]string{
+			{"id": "CVE-2026-CLUSTER-1", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+
+	task, err := svc.StartScan(context.Background(), model.ScanRequest{
+		Scope:        "component",
+		TeamName:     "team-a",
+		ServiceAlias: "gateway",
+		ServiceID:    "svc-gateway",
+	})
+	if err != nil {
+		t.Fatalf("start component scan: %v", err)
+	}
+	if task.Scope != "component" || task.Status != "triggered" {
+		t.Fatalf("expected component scan to be triggered, got %+v", task)
+	}
+
+	waitForReportNameAbsent(t, svc, vulnerabilityReportGVR, "team-a", "gateway-report")
+	waitForReportNameAbsent(t, svc, configAuditReportGVR, "team-a", "gateway-config")
+	waitForReportNameAbsent(t, svc, exposedSecretReportGVR, "team-a", "gateway-secret")
+
+	assertReportNames(t, svc, vulnerabilityReportGVR, "team-a", []string{"payment-report"})
+	assertReportNames(t, svc, configAuditReportGVR, "team-a", []string{"payment-config"})
+	assertReportNames(t, svc, clusterVulnerabilityReportGVR, "", []string{"cluster-kube-apiserver-report"})
+}
+
+func TestTrivySecurityServiceStartComponentScanFallsBackToAliasWhenServiceIDDoesNotMatch(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("ie0wlhx4", "deployment-gr55fd5f-nginx", "gr55fd5f", "registry.example.com/app/security", "2026.07", "", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH"},
+		}),
+		trivyVulnerabilityReport("ie0wlhx4", "deployment-payment-nginx", "payment", "registry.example.com/app/payment", "2026.07", "", []map[string]string{
+			{"id": "CVE-2026-0002", "pkg": "curl", "severity": "LOW"},
+		}),
+	)
+
+	_, err := svc.StartScan(context.Background(), model.ScanRequest{
+		Scope:        "component",
+		TeamName:     "ie0wlhx4",
+		ServiceAlias: "gr55fd5f",
+		ServiceID:    "gr55fd5f",
+	})
+	if err != nil {
+		t.Fatalf("start component scan with alias fallback: %v", err)
+	}
+
+	waitForReportNameAbsent(t, svc, vulnerabilityReportGVR, "ie0wlhx4", "deployment-gr55fd5f-nginx")
+	assertReportNames(t, svc, vulnerabilityReportGVR, "ie0wlhx4", []string{"deployment-payment-nginx"})
+}
+
+func TestTrivySecurityServiceStartComponentScanDoesNotAliasMatchWhenServiceIDMatches(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/app/gateway", "2026.07", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH"},
+		}),
+		trivyVulnerabilityReport("team-a", "gateway-v2-report", "gateway-v2", "registry.example.com/app/gateway-v2", "2026.07", "svc-gateway-v2", []map[string]string{
+			{"id": "CVE-2026-0002", "pkg": "curl", "severity": "LOW"},
+		}),
+	)
+
+	_, err := svc.StartScan(context.Background(), model.ScanRequest{
+		Scope:        "component",
+		TeamName:     "team-a",
+		ServiceAlias: "gateway",
+		ServiceID:    "svc-gateway",
+	})
+	if err != nil {
+		t.Fatalf("start component scan with precise service id: %v", err)
+	}
+
+	waitForReportNameAbsent(t, svc, vulnerabilityReportGVR, "team-a", "gateway-report")
+	assertReportNames(t, svc, vulnerabilityReportGVR, "team-a", []string{"gateway-v2-report"})
+}
+
 func waitForTrivyReportsDeleted(t *testing.T, svc *TrivySecurityService) {
 	t.Helper()
 
@@ -526,6 +619,61 @@ func waitForTrivyReportsDeleted(t *testing.T, svc *TrivySecurityService) {
 			return len(list.Items), err
 		}, gvr.Resource)
 	}
+}
+
+func waitForReportNameAbsent(t *testing.T, svc *TrivySecurityService, gvr schema.GroupVersionResource, namespace, name string) {
+	t.Helper()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		names := resourceNames(t, svc, gvr, namespace)
+		if !containsString(names, name) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected %s %s/%s to be deleted for component scan, remaining=%v", gvr.Resource, namespace, name, names)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func assertReportNames(t *testing.T, svc *TrivySecurityService, gvr schema.GroupVersionResource, namespace string, expected []string) {
+	t.Helper()
+
+	names := resourceNames(t, svc, gvr, namespace)
+	if strings.Join(names, ",") != strings.Join(expected, ",") {
+		t.Fatalf("expected %s names %v in namespace %q, got %v", gvr.Resource, expected, namespace, names)
+	}
+}
+
+func resourceNames(t *testing.T, svc *TrivySecurityService, gvr schema.GroupVersionResource, namespace string) []string {
+	t.Helper()
+
+	var list *unstructured.UnstructuredList
+	var err error
+	if namespace != "" {
+		list, err = svc.client.Resource(gvr).Namespace(namespace).List(context.Background(), metav1.ListOptions{})
+	} else {
+		list, err = svc.client.Resource(gvr).List(context.Background(), metav1.ListOptions{})
+	}
+	if err != nil {
+		t.Fatalf("list %s: %v", gvr.Resource, err)
+	}
+	names := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		names = append(names, item.GetName())
+	}
+	sort.Strings(names)
+	return names
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func waitForResourceDeleted(t *testing.T, count func() (int, error), resource string) {
@@ -905,6 +1053,40 @@ func TestTrivySecurityServiceFallsBackToComponentAliasWhenServiceIDIsRouteAlias(
 	}
 	if report.Component != "gr55fd5f" || report.ScanTrust.Status != "已完成" {
 		t.Fatalf("expected component identity and scan trust from alias-matched report, got %+v", report)
+	}
+}
+
+func TestTrivySecurityServiceComponentReportFallsBackImageReportWhenRuntimeMatchesServiceID(t *testing.T) {
+	const actualServiceID = "d3906d4b96dbc71cf18e5461e955fd5f"
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("ie0wlhx4", "replicaset-gr55fd5f-security", "gr55fd5f", "registry.example.com/app/security", "2026.07", "", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH"},
+		}),
+		trivyConfigAuditReport("ie0wlhx4", "replicaset-gr55fd5f-security-config", "gr55fd5f", actualServiceID, []map[string]string{
+			{"id": "AVD-KSV-0014", "severity": "MEDIUM", "title": "Root file system is not read-only"},
+		}),
+	)
+
+	report, err := svc.GetComponentReport(context.Background(), model.ComponentReportQuery{
+		TeamName:     "ie0wlhx4",
+		ServiceAlias: "gr55fd5f",
+		ServiceID:    actualServiceID,
+	})
+	if err != nil {
+		t.Fatalf("get closed component report: %v", err)
+	}
+
+	var imageIssues, runtimeIssues int
+	for _, issue := range report.Issues {
+		switch issue.IssueType {
+		case "image":
+			imageIssues++
+		case "runtime":
+			runtimeIssues++
+		}
+	}
+	if imageIssues != 1 || runtimeIssues != 1 || report.Summary.Total != 2 {
+		t.Fatalf("expected image report to be kept alongside runtime report, got image=%d runtime=%d report=%+v", imageIssues, runtimeIssues, report)
 	}
 }
 

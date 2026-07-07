@@ -22,7 +22,7 @@
 | GET | `/api/v1/security-reports/teams` | 获取团队安全汇总，默认按问题总数倒序 |
 | GET | `/api/v1/security-reports/component` | 获取组件安全报告 |
 | GET | `/api/v1/security-issues` | 获取安全问题清单，支持团队筛选和组件名称搜索 |
-| POST | `/api/v1/scans` | 提交全局扫描任务 |
+| POST | `/api/v1/scans` | 提交扫描任务，支持 `scope=global` 和 `scope=component` |
 | GET | `/api/v1/scans` | 获取历史扫描概要 |
 | GET/PUT | `/api/v1/config` | 读取和更新基础配置 |
 
@@ -50,9 +50,9 @@
 - 在插件运行命名空间读写上述两个 ConfigMap
 - 在 `rbd-system` 读取企业版授权 ConfigMap `rbd-license-info`
 - 集群级读取 Trivy Operator 报告 CR、Pod 和 NetworkPolicy
-- 触发全局扫描时删除 Trivy Operator 报告 CR，等待 Operator 重新生成
+- 触发全局扫描时删除 Trivy Operator 报告 CR，等待 Operator 重新生成；组件扫描只删除匹配当前组件的命名空间级报告
 
-`POST /api/v1/scans` 会先读取当前报告并记录一次扫描快照，然后删除已有的命名空间级和集群级 Trivy 报告：`VulnerabilityReport`、`ConfigAuditReport`、`ExposedSecretReport`、`RbacAssessmentReport`、`InfraAssessmentReport`、`ClusterVulnerabilityReport`、`ClusterConfigAuditReport`、`ClusterRbacAssessmentReport`、`ClusterInfraAssessmentReport`。Trivy Operator 会在 CR 删除后重新生成报告，因此接口返回 `triggered` 表示已触发重扫，最新结果由后续轮询平台报告接口获取。
+`POST /api/v1/scans` 在 `scope=global` 时会先读取当前报告并记录一次扫描快照，然后删除已有的命名空间级和集群级 Trivy 报告：`VulnerabilityReport`、`ConfigAuditReport`、`ExposedSecretReport`、`RbacAssessmentReport`、`InfraAssessmentReport`、`ClusterVulnerabilityReport`、`ClusterConfigAuditReport`、`ClusterRbacAssessmentReport`、`ClusterInfraAssessmentReport`。Trivy Operator 会在 CR 删除后重新生成报告，因此接口返回 `triggered` 表示已触发重扫，最新结果由后续轮询平台报告接口获取。`scope=component` 时接口使用 `team_name`、`service_alias`、`service_id` 定位组件，只删除该组件匹配的 `VulnerabilityReport`、`ConfigAuditReport`、`ExposedSecretReport`、`RbacAssessmentReport`、`InfraAssessmentReport`，不会删除其他组件或集群级报告。
 
 ### 汇总规则
 

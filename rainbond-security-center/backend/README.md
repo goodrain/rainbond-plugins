@@ -129,7 +129,7 @@ kubectl apply -f deploy/rbdplugin-enterprise.yaml
 | `GET /api/v1/security-issues` | 安全问题清单，支持团队和组件过滤 |
 | `GET /api/v1/security-reports/export` | 导出 Markdown 报告 |
 | `GET /api/v1/scans` | 历史扫描概要 |
-| `POST /api/v1/scans` | 触发全局扫描，删除现有 Trivy 报告等待 Operator 重建 |
+| `POST /api/v1/scans` | 触发扫描；`scope=global` 删除全量 Trivy 报告，`scope=component` 仅删除指定组件的命名空间级报告 |
 | `GET /api/v1/config` | 获取基础配置 |
 | `PUT /api/v1/config` | 保存基础配置 |
 

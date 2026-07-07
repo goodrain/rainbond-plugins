@@ -25,9 +25,18 @@ import {
 import {
   fetchComponentNetworkPolicy,
   fetchComponentReport,
+  startComponentScan,
   updateComponentNetworkPolicy
 } from '../../api'
+import scanPolling from '../platform/scanPolling'
 import styles from './index.less'
+
+const {
+  SCAN_POLL_INTERVAL_MS,
+  SCAN_POLL_TIMEOUT_MS,
+  createScanBaseline,
+  hasFreshScanReport
+} = scanPolling
 
 const severityMeta = {
   critical: { label: '严重', color: 'red', weight: 4 },
@@ -85,11 +94,18 @@ export default class ComponentSecurityReport extends Component {
     addRuleDirection: '',
     addRulePeer: '',
     addRulePort: '8080',
+    scanLoading: false,
+    scanPolling: false,
+    scanBaseline: null,
     selectedIssue: null
   }
 
   componentDidMount() {
     this.loadReport()
+  }
+
+  componentWillUnmount() {
+    this.clearScanPollTimer()
   }
 
   getQuery = () => {
@@ -104,7 +120,7 @@ export default class ComponentSecurityReport extends Component {
 
   loadReport = () => {
     this.setState({ loading: true })
-    Promise.all([
+    return Promise.all([
       fetchComponentReport(this.props.baseInfo, this.getQuery()),
       this.loadNetworkPolicy(false).catch(() => null)
     ])
@@ -220,8 +236,87 @@ export default class ComponentSecurityReport extends Component {
   }
 
   rescanSecurityReport = () => {
-    this.loadReport()
-    message.success('安全检测任务已重新发起')
+    if (this.state.scanLoading || this.state.scanPolling) {
+      return
+    }
+    const scanBaseline = createScanBaseline(this.state.report)
+    this.clearScanPollTimer()
+    this.setState({ scanLoading: true, scanPolling: false, scanBaseline })
+    startComponentScan(this.props.baseInfo, this.getQuery())
+      .then(() => {
+        this.scanPollDeadline = Date.now() + SCAN_POLL_TIMEOUT_MS
+        this.setState(
+          {
+            scanLoading: false,
+            scanPolling: true,
+            scanBaseline
+          },
+          () => {
+            this.scheduleScanPoll()
+          }
+        )
+        message.success('已触发组件重新检测，正在生成最新报告')
+      })
+      .catch(() => {
+        message.error('组件重新检测提交失败')
+        this.setState({ scanLoading: false, scanPolling: false, scanBaseline: null })
+      })
+  }
+
+  scheduleScanPoll = (delay = SCAN_POLL_INTERVAL_MS) => {
+    this.clearScanPollTimer()
+    this.scanPollTimer = window.setTimeout(this.pollScanReport, delay)
+  }
+
+  clearScanPollTimer = () => {
+    if (this.scanPollTimer) {
+      window.clearTimeout(this.scanPollTimer)
+      this.scanPollTimer = null
+    }
+  }
+
+  pollScanReport = () => {
+    if (!this.state.scanPolling) {
+      return
+    }
+    fetchComponentReport(this.props.baseInfo, this.getQuery())
+      .then(report => {
+        if (!this.state.scanPolling) {
+          return
+        }
+        if (hasFreshScanReport(this.state.scanBaseline, report)) {
+          this.setState({ report }, () => {
+            this.finishScanPolling()
+            message.success('组件扫描完成，已加载最新报告')
+          })
+          return
+        }
+        if (Date.now() >= this.scanPollDeadline) {
+          this.finishScanPolling()
+          message.warning('组件扫描仍在进行，可稍后刷新查看最新报告')
+          return
+        }
+        this.scheduleScanPoll()
+      })
+      .catch(() => {
+        if (!this.state.scanPolling) {
+          return
+        }
+        if (Date.now() >= this.scanPollDeadline) {
+          this.finishScanPolling()
+          message.warning('组件扫描仍在进行，可稍后刷新查看最新报告')
+          return
+        }
+        this.scheduleScanPoll()
+      })
+  }
+
+  finishScanPolling = () => {
+    this.clearScanPollTimer()
+    this.setState({
+      scanPolling: false,
+      scanBaseline: null
+    })
   }
 
   switchReportTab = reportTab => {
@@ -606,8 +701,15 @@ export default class ComponentSecurityReport extends Component {
         bordered={false}
         title="安全检测报告"
         extra={
-          <Button size="small" type="primary" icon={<ReloadOutlined />} onClick={this.rescanSecurityReport}>
-            重新检测
+          <Button
+            size="small"
+            type="primary"
+            icon={<ReloadOutlined />}
+            loading={this.state.scanLoading || this.state.scanPolling}
+            disabled={this.state.scanLoading || this.state.scanPolling}
+            onClick={this.rescanSecurityReport}
+          >
+            {this.state.scanPolling ? '检测中' : '重新检测'}
           </Button>
         }
       >

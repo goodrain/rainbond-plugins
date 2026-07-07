@@ -77,6 +77,19 @@ export async function startGlobalScan(baseInfo) {
   }).then(unwrap)
 }
 
+export async function startComponentScan(baseInfo, params = {}) {
+  return request(`${getBasePath(baseInfo)}/api/v1/scans`, {
+    method: 'post',
+    data: {
+      scope: 'component',
+      team_name: params.team_name,
+      region_name: params.region_name,
+      service_alias: params.service_alias,
+      service_id: params.service_id
+    }
+  }).then(unwrap)
+}
+
 export async function fetchScanHistory(baseInfo) {
   return request(`${getBasePath(baseInfo)}/api/v1/scans`, {
     method: 'get'
