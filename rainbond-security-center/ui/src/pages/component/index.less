@@ -399,6 +399,25 @@
   background: rgba(21, 90, 239, 0.04);
 }
 
+.componentOption {
+  display: grid;
+  min-width: 0;
+}
+
+.componentOption strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.componentOption span {
+  overflow: hidden;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (max-width: 1200px) {
   .reportSummary,
   .policyColumns,

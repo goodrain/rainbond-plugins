@@ -23,8 +23,12 @@ import {
   SaveOutlined
 } from '@ant-design/icons'
 import {
+  fetchAvailableDependencySources,
+  fetchAvailableDependencyTargets,
+  fetchComponentDependencies,
   fetchComponentNetworkPolicy,
   fetchComponentReport,
+  fetchComponentReverseDependencies,
   startComponentScan,
   updateComponentNetworkPolicy
 } from '../../api'
@@ -55,6 +59,10 @@ const fallbackRuntimeChecks = [
   { id: 'health-check', name: '健康检查', status: '待完善', severity: 'medium', action: '添加探针' },
   { id: 'readonly-rootfs', name: '只读根文件系统', status: '未开启', severity: 'low', action: '开启只读' }
 ]
+
+const automaticRuleOrigin = '依赖自动生成'
+const manualRuleOrigin = '手动新增'
+const defaultNetworkPolicyPort = '8080'
 
 const topSeverity = (summary = {}) => {
   if (summary.critical > 0) return 'critical'
@@ -91,9 +99,17 @@ export default class ComponentSecurityReport extends Component {
     networkMode: 'open',
     inboundRules: [],
     outboundRules: [],
+    dependencyInboundRules: [],
+    dependencyOutboundRules: [],
+    currentPortOptions: [],
+    componentLabels: {},
     addRuleDirection: '',
     addRulePeer: '',
-    addRulePort: '8080',
+    addRulePeerInfo: null,
+    addRulePort: defaultNetworkPolicyPort,
+    addRulePortOptions: [],
+    addRuleOptions: [],
+    addRuleOptionsLoading: false,
     scanLoading: false,
     scanPolling: false,
     scanBaseline: null,
@@ -135,13 +151,32 @@ export default class ComponentSecurityReport extends Component {
     if (showLoading) {
       this.setState({ networkPolicyLoading: true })
     }
-    return fetchComponentNetworkPolicy(this.props.baseInfo, this.getQuery())
-      .then(policy => {
-        this.applyNetworkPolicy(policy)
-        if (showLoading) {
-          this.setState({ networkPolicyLoading: false })
+    return Promise.all([
+      fetchComponentNetworkPolicy(this.props.baseInfo, this.getQuery()),
+      this.loadNetworkDependencies(false)
+    ])
+      .then(([policy, dependencySnapshot]) => {
+        this.applyNetworkPolicy(policy, dependencySnapshot)
+        const finishLoad = nextPolicy => {
+          if (showLoading) {
+            this.setState({ networkPolicyLoading: false })
+          }
+          return nextPolicy
         }
-        return policy
+        if (
+          dependencySnapshot.loaded &&
+          policy &&
+          policy.enabled &&
+          this.hasDependencyPolicyDrift(policy, dependencySnapshot)
+        ) {
+          return this.syncDependencyNetworkPolicy(policy, dependencySnapshot)
+            .then(finishLoad)
+            .catch(() => {
+              message.warning('依赖网络策略自动同步失败，可稍后重试')
+              return finishLoad(policy)
+            })
+        }
+        return finishLoad(policy)
       })
       .catch(error => {
         if (showLoading) {
@@ -152,45 +187,285 @@ export default class ComponentSecurityReport extends Component {
       })
   }
 
-  applyNetworkPolicy = policy => {
+  emptyDependencySnapshot = () => ({
+    loaded: false,
+    inboundRules: [],
+    outboundRules: [],
+    currentPortOptions: [],
+    componentLabels: {}
+  })
+
+  loadNetworkDependencies = (required = false) => {
+    const query = this.getQuery()
+    return Promise.all([
+      fetchComponentDependencies(this.props.baseInfo, query),
+      fetchComponentReverseDependencies(this.props.baseInfo, query)
+    ])
+      .then(([dependencies, reverseDependencies]) => {
+        const snapshot = this.buildDependencySnapshot(dependencies, reverseDependencies)
+        this.setState(prev => ({
+          dependencyInboundRules: snapshot.inboundRules,
+          dependencyOutboundRules: snapshot.outboundRules,
+          currentPortOptions: snapshot.currentPortOptions,
+          componentLabels: {
+            ...prev.componentLabels,
+            ...snapshot.componentLabels
+          }
+        }))
+        return snapshot
+      })
+      .catch(error => {
+        if (required) {
+          throw error
+        }
+        return this.emptyDependencySnapshot()
+      })
+  }
+
+  buildDependencySnapshot = (dependencies = {}, reverseDependencies = {}) => {
+    const currentPorts = this.normalizePortList([
+      ...this.getBeanPorts(dependencies),
+      ...this.getBeanPorts(reverseDependencies)
+    ])
+    const componentLabels = {
+      ...this.buildComponentLabelMap(dependencies.list),
+      ...this.buildComponentLabelMap(reverseDependencies.list)
+    }
+    return {
+      loaded: true,
+      inboundRules: this.buildAutomaticRules(reverseDependencies.list, 'in', currentPorts),
+      outboundRules: this.buildAutomaticRules(dependencies.list, 'out'),
+      currentPortOptions: currentPorts,
+      componentLabels
+    }
+  }
+
+  getBeanPorts = response => {
+    const bean = response && response.bean ? response.bean : {}
+    return this.normalizePortList(bean.port_list || bean.ports_list)
+  }
+
+  normalizePortList = ports => {
+    const normalized = (Array.isArray(ports) ? ports : [])
+      .map(port => Number(port))
+      .filter(port => Number.isInteger(port) && port > 0 && port <= 65535)
+    return Array.from(new Set(normalized)).sort((a, b) => a - b)
+  }
+
+  getComponentPeer = item => {
+    if (!item) {
+      return ''
+    }
+    return item.service_id || item.service_alias || item.service_cname || ''
+  }
+
+  getComponentDisplayName = item => {
+    if (!item) {
+      return ''
+    }
+    return item.service_cname || item.service_alias || item.service_id || ''
+  }
+
+  buildComponentLabelMap = items => {
+    return (Array.isArray(items) ? items : []).reduce((labels, item) => {
+      const peer = this.getComponentPeer(item)
+      const label = this.getComponentDisplayName(item)
+      if (peer && label) {
+        labels[peer] = label
+      }
+      return labels
+    }, {})
+  }
+
+  buildAutomaticRules = (items, direction, fixedPorts) => {
+    const rules = []
+    const sourceItems = Array.isArray(items) ? items : []
+    sourceItems.forEach(item => {
+      const peer = this.getComponentPeer(item)
+      const displayName = this.getComponentDisplayName(item)
+      const ports = direction === 'in'
+        ? fixedPorts
+        : this.normalizePortList(item && item.ports_list)
+      if (!peer || ports.length === 0) {
+        return
+      }
+      ports.forEach(port => {
+        rules.push({
+          key: `auto-${this.getRuleIdentity(direction, peer, port)}`,
+          peer,
+          port: String(port),
+          origin: automaticRuleOrigin,
+          removable: false,
+          displayName
+        })
+      })
+    })
+    return rules
+  }
+
+  applyNetworkPolicy = (policy, dependencySnapshot) => {
+    const enabled = policy && policy.enabled
+    const componentLabels = dependencySnapshot
+      ? {
+        ...this.state.componentLabels,
+        ...dependencySnapshot.componentLabels
+      }
+      : this.state.componentLabels
+    const dependencyInboundRules = dependencySnapshot
+      ? dependencySnapshot.inboundRules
+      : this.state.dependencyInboundRules
+    const dependencyOutboundRules = dependencySnapshot
+      ? dependencySnapshot.outboundRules
+      : this.state.dependencyOutboundRules
+    const inboundRules = this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels)
+    const outboundRules = this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels)
     this.setState({
-      networkMode: policy && policy.enabled ? 'strict' : 'open',
-      inboundRules: this.normalizeNetworkRules(policy && policy.inbound_rules, 'in'),
-      outboundRules: this.normalizeNetworkRules(policy && policy.outbound_rules, 'out')
+      componentLabels,
+      networkMode: enabled ? 'strict' : 'open',
+      inboundRules: enabled ? this.mergeDependencyRules(inboundRules, dependencyInboundRules, 'in') : [],
+      outboundRules: enabled ? this.mergeDependencyRules(outboundRules, dependencyOutboundRules, 'out') : []
     })
   }
 
-  normalizeNetworkRules = (rules = [], direction) => {
+  normalizeNetworkRules = (rules = [], direction, componentLabels = this.state.componentLabels) => {
     return (Array.isArray(rules) ? rules : []).map((rule, index) => ({
-      key: rule.id || `${direction}-${rule.peer}-${rule.port}-${index}`,
+      key: rule.id || this.getRuleIdentity(direction, rule.peer, rule.port) || `${direction}-${index}`,
       peer: rule.peer,
       port: String(rule.port || ''),
-      origin: rule.origin || '手动新增',
-      removable: rule.removable !== false
+      origin: rule.origin || manualRuleOrigin,
+      removable: rule.removable !== false,
+      displayName: rule.display_name || rule.displayName || componentLabels[rule.peer] || ''
     }))
   }
 
-  buildNetworkPolicyPayload = overrides => ({
+  getRuleIdentity = (direction, peer, port) => {
+    if (!peer || !port) {
+      return ''
+    }
+    return `${direction}-${peer}-${Number(port)}`
+  }
+
+  mergeDependencyRules = (rules, dependencyRules, direction) => {
+    const nextRules = []
+    const seen = new Set()
+    const automaticRules = Array.isArray(dependencyRules) ? dependencyRules : []
+    const sourceRules = Array.isArray(rules) ? rules : []
+    automaticRules.forEach(rule => {
+      const identity = this.getRuleIdentity(direction, rule.peer, rule.port)
+      if (!identity || seen.has(identity)) {
+        return
+      }
+      nextRules.push({
+        ...rule,
+        origin: automaticRuleOrigin,
+        removable: false
+      })
+      seen.add(identity)
+    })
+    sourceRules.forEach(rule => {
+      const identity = this.getRuleIdentity(direction, rule.peer, rule.port)
+      if (!identity || seen.has(identity)) {
+        return
+      }
+      if (rule.origin === automaticRuleOrigin && rule.removable === false) {
+        return
+      }
+      nextRules.push({
+        ...rule,
+        origin: rule.origin || manualRuleOrigin,
+        removable: true
+      })
+      seen.add(identity)
+    })
+    return nextRules
+  }
+
+  getEffectiveRules = (direction, dependencySnapshot, rulesOverride) => {
+    const rules = rulesOverride || (direction === 'in' ? this.state.inboundRules : this.state.outboundRules)
+    const dependencyRules = dependencySnapshot
+      ? (direction === 'in' ? dependencySnapshot.inboundRules : dependencySnapshot.outboundRules)
+      : (direction === 'in' ? this.state.dependencyInboundRules : this.state.dependencyOutboundRules)
+    return this.mergeDependencyRules(rules, dependencyRules, direction)
+  }
+
+  toNetworkPolicyPayloadRules = rules => (Array.isArray(rules) ? rules : []).map(item => ({
+    id: item.key,
+    peer: item.peer,
+    port: Number(item.port),
+    origin: item.origin || manualRuleOrigin,
+    removable: item.removable !== false
+  }))
+
+  buildNetworkPolicyPayload = (overrides = {}, options = {}) => ({
     enabled: this.state.networkMode === 'strict',
-    inbound_rules: this.state.inboundRules.map(item => ({
-      id: item.key,
-      peer: item.peer,
-      port: Number(item.port)
-    })),
-    outbound_rules: this.state.outboundRules.map(item => ({
-      id: item.key,
-      peer: item.peer,
-      port: Number(item.port)
-    })),
+    inbound_rules: this.toNetworkPolicyPayloadRules(
+      this.getEffectiveRules('in', options.dependencySnapshot, options.inboundRules)
+    ),
+    outbound_rules: this.toNetworkPolicyPayloadRules(
+      this.getEffectiveRules('out', options.dependencySnapshot, options.outboundRules)
+    ),
     ...overrides
   })
 
-  saveNetworkPolicy = (payload, successText) => {
+  hasDependencyPolicyDrift = (policy, dependencySnapshot) => {
+    const componentLabels = {
+      ...this.state.componentLabels,
+      ...dependencySnapshot.componentLabels
+    }
+    const inboundRules = this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels)
+    const outboundRules = this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels)
+    const desiredInboundRules = this.mergeDependencyRules(inboundRules, dependencySnapshot.inboundRules, 'in')
+    const desiredOutboundRules = this.mergeDependencyRules(outboundRules, dependencySnapshot.outboundRules, 'out')
+    return this.serializeRuleSet(inboundRules) !== this.serializeRuleSet(desiredInboundRules) ||
+      this.serializeRuleSet(outboundRules) !== this.serializeRuleSet(desiredOutboundRules)
+  }
+
+  serializeRuleSet = rules => this.toNetworkPolicyPayloadRules(rules)
+    .map(item => `${item.peer}:${item.port}:${item.origin}:${item.removable}`)
+    .sort()
+    .join('|')
+
+  syncDependencyNetworkPolicy = (policy, dependencySnapshot) => {
+    const componentLabels = {
+      ...this.state.componentLabels,
+      ...dependencySnapshot.componentLabels
+    }
+    const inboundRules = this.mergeDependencyRules(
+      this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels),
+      dependencySnapshot.inboundRules,
+      'in'
+    )
+    const outboundRules = this.mergeDependencyRules(
+      this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels),
+      dependencySnapshot.outboundRules,
+      'out'
+    )
+    const payload = {
+      enabled: true,
+      inbound_rules: this.toNetworkPolicyPayloadRules(inboundRules),
+      outbound_rules: this.toNetworkPolicyPayloadRules(outboundRules)
+    }
+    this.setState({ networkPolicySaving: true })
+    return updateComponentNetworkPolicy(this.props.baseInfo, this.getQuery(), payload)
+      .then(nextPolicy => {
+        this.applyNetworkPolicy(nextPolicy, dependencySnapshot)
+        this.setState({ networkPolicySaving: false })
+        return nextPolicy
+      })
+      .catch(error => {
+        this.setState({ networkPolicySaving: false })
+        throw error
+      })
+  }
+
+  saveNetworkPolicy = (payload, successText, options = {}) => {
     this.setState({ networkPolicySaving: true })
     return updateComponentNetworkPolicy(this.props.baseInfo, this.getQuery(), payload)
       .then(policy => {
-        this.applyNetworkPolicy(policy)
-        message.success(successText)
+        this.applyNetworkPolicy(policy, options.dependencySnapshot)
+        if (successText) {
+          message.success(successText)
+        }
         this.setState({ networkPolicySaving: false })
         return policy
       })
@@ -333,45 +608,153 @@ export default class ComponentSecurityReport extends Component {
 
   toggleNetworkPolicy = checked => {
     const nextMode = checked ? 'strict' : 'open'
-    const payload = this.buildNetworkPolicyPayload({ enabled: nextMode === 'strict' })
     this.openSection('network')
-    this.saveNetworkPolicy(payload, nextMode === 'strict' ? '白名单网络策略已生效' : '当前组件网络策略已放开')
+    if (nextMode === 'open') {
+      this.saveNetworkPolicy({
+        enabled: false,
+        inbound_rules: [],
+        outbound_rules: []
+      }, '当前组件网络策略已放开')
+      return
+    }
+    this.setState({ networkPolicySaving: true })
+    this.loadNetworkDependencies(true)
+      .then(dependencySnapshot => {
+        const payload = this.buildNetworkPolicyPayload(
+          { enabled: true },
+          { dependencySnapshot }
+        )
+        return this.saveNetworkPolicy(payload, '白名单网络策略已生效', { dependencySnapshot })
+      })
+      .catch(error => {
+        if (error && error.message === 'network policy save failed') {
+          return
+        }
+        message.error('依赖关系加载失败，未开启网络策略')
+        this.setState({ networkPolicySaving: false })
+      })
   }
 
   openAddRule = direction => {
-    this.setState({ addRuleDirection: direction, addRulePeer: '', addRulePort: '8080' }, () => this.openSection('network'))
+    this.setState({
+      addRuleDirection: direction,
+      addRulePeer: '',
+      addRulePeerInfo: null,
+      addRulePort: defaultNetworkPolicyPort,
+      addRulePortOptions: [],
+      addRuleOptions: []
+    }, () => {
+      this.openSection('network')
+      this.loadAddRuleOptions(direction)
+    })
   }
 
   closeAddRule = () => {
-    this.setState({ addRuleDirection: '', addRulePeer: '', addRulePort: '8080' })
+    this.setState({
+      addRuleDirection: '',
+      addRulePeer: '',
+      addRulePeerInfo: null,
+      addRulePort: defaultNetworkPolicyPort,
+      addRulePortOptions: [],
+      addRuleOptions: [],
+      addRuleOptionsLoading: false
+    })
+  }
+
+  loadAddRuleOptions = direction => {
+    const query = this.getQuery()
+    const fetcher = direction === 'in' ? fetchAvailableDependencySources : fetchAvailableDependencyTargets
+    this.setState({ addRuleOptionsLoading: true })
+    return Promise.all([
+      fetcher(this.props.baseInfo, query),
+      this.loadNetworkDependencies(false)
+    ])
+      .then(([response, dependencySnapshot]) => {
+        const componentLabels = this.buildComponentLabelMap(response.list)
+        const currentPortOptions = dependencySnapshot.currentPortOptions.length > 0
+          ? dependencySnapshot.currentPortOptions
+          : this.state.currentPortOptions
+        const addRuleOptions = this.buildAddRuleOptions(response.list, direction, currentPortOptions)
+        this.setState(prev => ({
+          addRuleOptions,
+          addRuleOptionsLoading: false,
+          currentPortOptions,
+          componentLabels: {
+            ...prev.componentLabels,
+            ...componentLabels
+          }
+        }))
+      })
+      .catch(() => {
+        message.error('组件候选列表加载失败')
+        this.setState({ addRuleOptionsLoading: false })
+      })
+  }
+
+  buildAddRuleOptions = (items, direction, currentPortOptions) => {
+    const seen = new Set()
+    return (Array.isArray(items) ? items : []).reduce((options, item) => {
+      const value = this.getComponentPeer(item)
+      if (!value || seen.has(value)) {
+        return options
+      }
+      const label = this.getComponentDisplayName(item)
+      const groupName = item.group_name || ''
+      const serviceAlias = item.service_alias || ''
+      seen.add(value)
+      options.push({
+        value,
+        label,
+        groupName,
+        serviceAlias,
+        ports: direction === 'in' ? currentPortOptions : this.normalizePortList(item.ports_list),
+        searchText: [label, serviceAlias, groupName, value].filter(Boolean).join(' ')
+      })
+      return options
+    }, [])
+  }
+
+  getAddRulePortOptions = (direction, option) => {
+    if (direction === 'in') {
+      return this.state.currentPortOptions
+    }
+    return option && Array.isArray(option.ports) ? option.ports : []
   }
 
   addPolicyRule = () => {
-    const { addRuleDirection, inboundRules, outboundRules, addRulePeer, addRulePort } = this.state
+    const { addRuleDirection, inboundRules, outboundRules, addRulePeer, addRulePeerInfo, addRulePort } = this.state
     if (this.state.networkMode !== 'strict') {
       message.warning('请先开启收紧策略')
       return
     }
-    const peer = addRulePeer.trim()
+    const peer = String(addRulePeer || '').trim()
     const port = Number(addRulePort)
     if (addRuleDirection !== 'in' && addRuleDirection !== 'out') {
       return
     }
     if (!peer) {
-      message.warning('请填写组件标识')
+      message.warning('请选择组件')
       return
     }
     if (!Number.isInteger(port) || port <= 0 || port > 65535) {
       message.warning('请输入 1-65535 的端口')
       return
     }
-    const nextKey = `manual-${Date.now()}`
+    const exists = this.getEffectiveRules(addRuleDirection).some(
+      item => this.getRuleIdentity(addRuleDirection, item.peer, item.port) === this.getRuleIdentity(addRuleDirection, peer, port)
+    )
+    if (exists) {
+      message.warning('该访问策略已存在')
+      return
+    }
+    const nextKey = `manual-${this.getRuleIdentity(addRuleDirection, peer, port)}-${Date.now()}`
     const nextRule = {
       key: nextKey,
       peer,
       port: String(port),
-      origin: '手动新增',
-      removable: true
+      origin: manualRuleOrigin,
+      removable: true,
+      displayName: addRulePeerInfo ? addRulePeerInfo.label : this.state.componentLabels[peer]
     }
     let nextInboundRules = inboundRules
     let nextOutboundRules = outboundRules
@@ -380,16 +763,22 @@ export default class ComponentSecurityReport extends Component {
     } else {
       nextOutboundRules = outboundRules.concat(nextRule)
     }
-    this.saveNetworkPolicy({
-      enabled: this.state.networkMode === 'strict',
-      inbound_rules: nextInboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) })),
-      outbound_rules: nextOutboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) }))
-    }, '访问策略已新增').then(() => this.closeAddRule())
+    const payload = this.buildNetworkPolicyPayload(
+      { enabled: this.state.networkMode === 'strict' },
+      { inboundRules: nextInboundRules, outboundRules: nextOutboundRules }
+    )
+    this.saveNetworkPolicy(payload, '访问策略已新增').then(() => this.closeAddRule())
   }
 
   deletePolicyRule = (direction, key) => {
     if (this.state.networkMode !== 'strict') {
       message.warning('请先开启收紧策略')
+      return
+    }
+    const sourceRules = direction === 'in' ? this.state.inboundRules : this.state.outboundRules
+    const targetRule = sourceRules.find(item => item.key === key)
+    if (!targetRule || !targetRule.removable) {
+      message.info('依赖自动生成的访问策略不可删除')
       return
     }
     const nextInboundRules = direction === 'in'
@@ -398,19 +787,27 @@ export default class ComponentSecurityReport extends Component {
     const nextOutboundRules = direction === 'out'
       ? this.state.outboundRules.filter(item => item.key !== key)
       : this.state.outboundRules
-    this.saveNetworkPolicy({
-      enabled: this.state.networkMode === 'strict',
-      inbound_rules: nextInboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) })),
-      outbound_rules: nextOutboundRules.map(item => ({ id: item.key, peer: item.peer, port: Number(item.port) }))
-    }, '手动新增的访问策略已删除')
+    const payload = this.buildNetworkPolicyPayload(
+      { enabled: this.state.networkMode === 'strict' },
+      { inboundRules: nextInboundRules, outboundRules: nextOutboundRules }
+    )
+    this.saveNetworkPolicy(payload, '手动新增的访问策略已删除')
   }
 
-  handleAddRulePeerChange = event => {
-    this.setState({ addRulePeer: event.target.value })
+  handleAddRulePeerChange = value => {
+    const option = this.state.addRuleOptions.find(item => item.value === value) || null
+    const portOptions = this.getAddRulePortOptions(this.state.addRuleDirection, option)
+    this.setState({
+      addRulePeer: value,
+      addRulePeerInfo: option,
+      addRulePortOptions: portOptions,
+      addRulePort: portOptions.length > 0 ? String(portOptions[0]) : defaultNetworkPolicyPort
+    })
   }
 
   handleAddRulePortChange = event => {
-    this.setState({ addRulePort: event.target.value })
+    const value = event && event.target ? event.target.value : event
+    this.setState({ addRulePort: String(value || '') })
   }
 
   renderEmptyRules = () => (
@@ -598,8 +995,12 @@ export default class ComponentSecurityReport extends Component {
   renderPolicyRule = (item, direction) => (
     <div className={styles.policyRule} key={item.key}>
       <div>
-        <strong>{item.peer}</strong>
-        <span>{direction === 'in' ? '访问当前组件' : '当前组件访问'} · 端口 {item.port}</span>
+        <strong>{item.displayName || item.peer}</strong>
+        <span>
+          {direction === 'in' ? '访问当前组件' : '当前组件访问'}
+          {item.displayName && item.displayName !== item.peer ? ` · ${item.peer}` : ''}
+          {' · '}端口 {item.port}
+        </span>
       </div>
       <Tag color={item.removable ? 'blue' : 'green'}>{item.origin}</Tag>
       <Button
@@ -663,26 +1064,81 @@ export default class ComponentSecurityReport extends Component {
   )
 
   renderAddRuleForm = direction => {
-    const { addRulePeer, addRulePort, networkPolicySaving } = this.state
+    const {
+      addRulePeer,
+      addRulePort,
+      addRulePortOptions,
+      addRuleOptions,
+      addRuleOptionsLoading,
+      networkPolicySaving
+    } = this.state
     return (
       <div className={styles.inlineAddRule}>
         <Form layout="inline">
           <Form.Item label={direction === 'in' ? '来源组件' : '目标组件'}>
-            <Input
-              value={addRulePeer}
-              placeholder="组件标识"
+            <Select
+              showSearch
+              value={addRulePeer || undefined}
+              placeholder="选择组件"
+              loading={addRuleOptionsLoading}
+              disabled={networkPolicySaving}
               onChange={this.handleAddRulePeerChange}
-              style={{ width: 160 }}
-            />
+              filterOption={(input, option) =>
+                String(option && option.searchText ? option.searchText : '')
+                  .toLowerCase()
+                  .includes(input.toLowerCase())
+              }
+              notFoundContent={addRuleOptionsLoading ? '加载中' : '暂无可选组件'}
+              style={{ width: 220 }}
+            >
+              {addRuleOptions.map(option => (
+                <Select.Option
+                  key={option.value}
+                  value={option.value}
+                  searchText={option.searchText}
+                >
+                  <div className={styles.componentOption}>
+                    <strong>{option.label || option.value}</strong>
+                    <span>{[option.groupName, option.serviceAlias || option.value].filter(Boolean).join(' / ')}</span>
+                  </div>
+                </Select.Option>
+              ))}
+            </Select>
           </Form.Item>
           <Form.Item label="端口">
-            <Input value={addRulePort} onChange={this.handleAddRulePortChange} style={{ width: 90 }} />
+            {addRulePortOptions.length > 0 ? (
+              <Select
+                value={addRulePort || undefined}
+                disabled={networkPolicySaving}
+                onChange={this.handleAddRulePortChange}
+                style={{ width: 100 }}
+              >
+                {addRulePortOptions.map(port => (
+                  <Select.Option key={port} value={String(port)}>{port}</Select.Option>
+                ))}
+              </Select>
+            ) : (
+              <Input
+                value={addRulePort}
+                disabled={networkPolicySaving}
+                onChange={this.handleAddRulePortChange}
+                style={{ width: 100 }}
+              />
+            )}
           </Form.Item>
           <Form.Item>
             <Button size="small" disabled={networkPolicySaving} onClick={this.closeAddRule}>取消</Button>
           </Form.Item>
           <Form.Item>
-            <Button size="small" type="primary" loading={networkPolicySaving} onClick={this.addPolicyRule}>新增</Button>
+            <Button
+              size="small"
+              type="primary"
+              loading={networkPolicySaving}
+              disabled={addRuleOptionsLoading}
+              onClick={this.addPolicyRule}
+            >
+              新增
+            </Button>
           </Form.Item>
         </Form>
       </div>

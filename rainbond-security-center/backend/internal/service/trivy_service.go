@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -145,8 +146,15 @@ const (
 	issueTypeRuntime      = "runtime"
 	displayTimeLayout     = "2006-01-02 15:04"
 	networkPolicyManaged  = "rainbond-security-center.rainbond.io/managed"
+	networkPolicyRuleMeta = "rainbond-security-center.rainbond.io/rule-meta"
+	networkPolicyManual   = "手动新增"
 	networkPolicyNameBase = "rbd-security"
 )
+
+type networkPolicyRuleMetadata struct {
+	Origin    string `json:"origin,omitempty"`
+	Removable *bool  `json:"removable,omitempty"`
+}
 
 func NewTrivySecurityService(client dynamic.Interface, opts TrivyServiceOptions) *TrivySecurityService {
 	store := opts.HistoryStore
@@ -594,6 +602,15 @@ func buildComponentNetworkPolicy(query model.ComponentNetworkPolicyQuery, compon
 	setStringIfNotEmpty(labels, "service_alias", component.component)
 	setStringIfNotEmpty(labels, "service_id", component.serviceID)
 	setStringIfNotEmpty(labels, "tenant_name", component.teamName)
+	annotations := map[string]any{
+		"rainbond-security-center.rainbond.io/team":          fallback(query.TeamName, component.teamName),
+		"rainbond-security-center.rainbond.io/region":        query.RegionName,
+		"rainbond-security-center.rainbond.io/service-alias": fallback(query.ServiceAlias, component.component),
+		"rainbond-security-center.rainbond.io/service-id":    fallback(component.serviceID, query.ServiceID),
+	}
+	if rawRuleMeta := encodeNetworkPolicyRuleMetadata(inbound, outbound); rawRuleMeta != "" {
+		annotations[networkPolicyRuleMeta] = rawRuleMeta
+	}
 	spec := map[string]any{
 		"podSelector": podSelectorForComponent(component),
 		"policyTypes": []any{"Ingress", "Egress"},
@@ -604,15 +621,10 @@ func buildComponentNetworkPolicy(query model.ComponentNetworkPolicyQuery, compon
 		"apiVersion": "networking.k8s.io/v1",
 		"kind":       "NetworkPolicy",
 		"metadata": map[string]any{
-			"name":      policyName,
-			"namespace": component.namespace,
-			"labels":    labels,
-			"annotations": map[string]any{
-				"rainbond-security-center.rainbond.io/team":          fallback(query.TeamName, component.teamName),
-				"rainbond-security-center.rainbond.io/region":        query.RegionName,
-				"rainbond-security-center.rainbond.io/service-alias": fallback(query.ServiceAlias, component.component),
-				"rainbond-security-center.rainbond.io/service-id":    fallback(component.serviceID, query.ServiceID),
-			},
+			"name":        policyName,
+			"namespace":   component.namespace,
+			"labels":      labels,
+			"annotations": annotations,
 		},
 		"spec": spec,
 	}}
@@ -655,10 +667,11 @@ func buildNetworkPolicyPeers(rules []model.NetworkPolicyRule, direction string) 
 func parseManagedNetworkPolicyRules(policy *unstructured.Unstructured) ([]model.NetworkPolicyRule, []model.NetworkPolicyRule) {
 	ingress, _, _ := unstructured.NestedSlice(policy.Object, "spec", "ingress")
 	egress, _, _ := unstructured.NestedSlice(policy.Object, "spec", "egress")
-	return parseNetworkPolicyRuleItems(ingress, "in"), parseNetworkPolicyRuleItems(egress, "out")
+	meta := decodeNetworkPolicyRuleMetadata(policy)
+	return parseNetworkPolicyRuleItems(ingress, "in", meta), parseNetworkPolicyRuleItems(egress, "out", meta)
 }
 
-func parseNetworkPolicyRuleItems(items []any, direction string) []model.NetworkPolicyRule {
+func parseNetworkPolicyRuleItems(items []any, direction string, meta map[string]networkPolicyRuleMetadata) []model.NetworkPolicyRule {
 	rules := make([]model.NetworkPolicyRule, 0, len(items))
 	for _, raw := range items {
 		item, ok := raw.(map[string]any)
@@ -670,15 +683,65 @@ func parseNetworkPolicyRuleItems(items []any, direction string) []model.NetworkP
 			continue
 		}
 		port := extractNetworkPolicyPort(item)
-		rules = append(rules, model.NetworkPolicyRule{
-			ID:        direction + "-" + sanitizeKubernetesName(peer) + "-" + fmt.Sprint(port),
+		key := networkPolicyRuleKey(direction, peer, port)
+		rule := model.NetworkPolicyRule{
+			ID:        key,
 			Peer:      peer,
 			Port:      port,
-			Origin:    "手动新增",
+			Origin:    networkPolicyManual,
 			Removable: true,
-		})
+		}
+		if itemMeta, ok := meta[key]; ok {
+			if itemMeta.Origin != "" {
+				rule.Origin = itemMeta.Origin
+			}
+			if itemMeta.Removable != nil {
+				rule.Removable = *itemMeta.Removable
+			}
+		}
+		rules = append(rules, rule)
 	}
 	return rules
+}
+
+func encodeNetworkPolicyRuleMetadata(inbound, outbound []model.NetworkPolicyRule) string {
+	meta := map[string]networkPolicyRuleMetadata{}
+	appendRuleMetadata(meta, "in", inbound)
+	appendRuleMetadata(meta, "out", outbound)
+	if len(meta) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func appendRuleMetadata(meta map[string]networkPolicyRuleMetadata, direction string, rules []model.NetworkPolicyRule) {
+	for _, rule := range normalizePolicyRules(rules, direction) {
+		removable := rule.Removable
+		meta[networkPolicyRuleKey(direction, rule.Peer, rule.Port)] = networkPolicyRuleMetadata{
+			Origin:    rule.Origin,
+			Removable: &removable,
+		}
+	}
+}
+
+func decodeNetworkPolicyRuleMetadata(policy *unstructured.Unstructured) map[string]networkPolicyRuleMetadata {
+	meta := map[string]networkPolicyRuleMetadata{}
+	raw := policy.GetAnnotations()[networkPolicyRuleMeta]
+	if raw == "" {
+		return meta
+	}
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return map[string]networkPolicyRuleMetadata{}
+	}
+	return meta
+}
+
+func networkPolicyRuleKey(direction, peer string, port int) string {
+	return direction + "-" + sanitizeKubernetesName(peer) + "-" + fmt.Sprint(port)
 }
 
 func extractNetworkPolicyPeer(item map[string]any, direction string) string {
@@ -758,12 +821,14 @@ func normalizePolicyRules(rules []model.NetworkPolicyRule, direction string) []m
 			continue
 		}
 		if rule.ID == "" {
-			rule.ID = direction + "-" + sanitizeKubernetesName(rule.Peer) + "-" + fmt.Sprint(rule.Port)
+			rule.ID = networkPolicyRuleKey(direction, rule.Peer, rule.Port)
 		}
 		if rule.Origin == "" {
-			rule.Origin = "手动新增"
+			rule.Origin = networkPolicyManual
+			rule.Removable = true
+		} else if rule.Origin == networkPolicyManual {
+			rule.Removable = true
 		}
-		rule.Removable = true
 		normalized = append(normalized, rule)
 	}
 	return normalized

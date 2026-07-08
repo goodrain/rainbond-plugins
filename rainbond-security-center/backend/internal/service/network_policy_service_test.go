@@ -117,6 +117,56 @@ func TestTrivySecurityServiceDeletesManagedComponentNetworkPolicyWhenOpened(t *t
 	}
 }
 
+func TestTrivySecurityServicePreservesComponentNetworkPolicyRuleMetadata(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		rainbondPod("team-runtime", "backend-7d9c4", "registry.example.com/app/backend:latest", map[string]string{
+			"name":          "gr614a46",
+			"service_alias": "gr614a46",
+			"service_id":    "d3906d4b96dbc71cf18e5461e95614a46",
+			"tenant_name":   "oyql35ju",
+		}),
+	)
+	query := model.ComponentNetworkPolicyQuery{
+		TeamName:     "oyql35ju",
+		RegionName:   "rainbond",
+		ServiceAlias: "gr614a46",
+		ServiceID:    "gr614a46",
+	}
+
+	_, err := svc.UpdateComponentNetworkPolicy(context.Background(), model.ComponentNetworkPolicyUpdate{
+		Query:   query,
+		Enabled: true,
+		InboundRules: []model.NetworkPolicyRule{{
+			ID:        "auto-in-gr-frontend-8080",
+			Peer:      "gr-frontend",
+			Port:      8080,
+			Origin:    "依赖自动生成",
+			Removable: false,
+		}},
+		OutboundRules: []model.NetworkPolicyRule{{
+			ID:        "manual-out-gr-redis-6379",
+			Peer:      "gr-redis",
+			Port:      6379,
+			Origin:    "手动新增",
+			Removable: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("update component network policy: %v", err)
+	}
+
+	read, err := svc.GetComponentNetworkPolicy(context.Background(), query)
+	if err != nil {
+		t.Fatalf("get component network policy: %v", err)
+	}
+	if len(read.InboundRules) != 1 || read.InboundRules[0].Origin != "依赖自动生成" || read.InboundRules[0].Removable {
+		t.Fatalf("expected dependency inbound rule metadata to be preserved, got %+v", read.InboundRules)
+	}
+	if len(read.OutboundRules) != 1 || read.OutboundRules[0].Origin != "手动新增" || !read.OutboundRules[0].Removable {
+		t.Fatalf("expected manual outbound rule metadata to be preserved, got %+v", read.OutboundRules)
+	}
+}
+
 func assertNetworkPolicySelectsComponent(t *testing.T, policy *unstructured.Unstructured, serviceID string) {
 	t.Helper()
 

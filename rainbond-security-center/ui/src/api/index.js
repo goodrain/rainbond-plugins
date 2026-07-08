@@ -17,10 +17,29 @@ const getBasePath = baseInfo => {
   return `/console/regions/${getRegionName(baseInfo)}/backend/plugins/${pluginData.id}`
 }
 
+const getConsoleComponentQuery = (baseInfo = {}, params = {}) => ({
+  team_name: params.team_name || baseInfo.team_name || baseInfo.tenant_name,
+  service_alias:
+    params.service_alias ||
+    baseInfo.service_alias ||
+    baseInfo.component_alias ||
+    baseInfo.component_name ||
+    baseInfo.service_name
+})
+
+const encodePathPart = value => encodeURIComponent(value || '')
+
+const getConsoleComponentPath = (baseInfo, params) => {
+  const query = getConsoleComponentQuery(baseInfo, params)
+  return `/console/teams/${encodePathPart(query.team_name)}/apps/${encodePathPart(query.service_alias)}`
+}
+
 const unwrap = response => {
   const payload = response && response.data ? response.data : {}
   return payload.data || payload
 }
+
+const unwrapConsole = response => (response && response.data ? response.data : {})
 
 export async function fetchPlatformReport(baseInfo) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/platform`, {
@@ -61,6 +80,50 @@ export async function updateComponentNetworkPolicy(baseInfo, params = {}, data =
     params,
     data
   }).then(unwrap)
+}
+
+export async function fetchComponentDependencies(baseInfo, params = {}, query = {}) {
+  return request(`${getConsoleComponentPath(baseInfo, params)}/dependency`, {
+    method: 'get',
+    params: {
+      page: 1,
+      page_size: 200,
+      ...query
+    }
+  }).then(unwrapConsole)
+}
+
+export async function fetchComponentReverseDependencies(baseInfo, params = {}, query = {}) {
+  return request(`${getConsoleComponentPath(baseInfo, params)}/dependency-list`, {
+    method: 'get',
+    params: {
+      page: 1,
+      page_size: 200,
+      ...query
+    }
+  }).then(unwrapConsole)
+}
+
+export async function fetchAvailableDependencyTargets(baseInfo, params = {}, query = {}) {
+  return request(`${getConsoleComponentPath(baseInfo, params)}/un_dependency`, {
+    method: 'get',
+    params: {
+      page: 1,
+      page_size: 200,
+      ...query
+    }
+  }).then(unwrapConsole)
+}
+
+export async function fetchAvailableDependencySources(baseInfo, params = {}, query = {}) {
+  return request(`${getConsoleComponentPath(baseInfo, params)}/dependency-reverse`, {
+    method: 'get',
+    params: {
+      page: 1,
+      page_size: 200,
+      ...query
+    }
+  }).then(unwrapConsole)
 }
 
 export async function exportSecurityReport(baseInfo) {
