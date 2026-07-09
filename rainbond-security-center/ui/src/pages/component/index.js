@@ -30,6 +30,7 @@ import {
   fetchComponentDependencies,
   fetchComponentK8sAttributes,
   fetchComponentNetworkPolicy,
+  fetchComponentPorts,
   fetchComponentReport,
   fetchComponentReverseDependencies,
   startComponentScan,
@@ -43,6 +44,16 @@ import {
   parseRuntimeSecurityAttributes,
   buildRuntimeSecurityAttribute
 } from './runtimeSecurityConfig'
+import {
+  buildAutomaticRules as buildAutomaticDependencyRules,
+  buildComponentLabelMap as buildDependencyComponentLabelMap,
+  buildNetworkDependencySnapshot,
+  getBeanPorts as getDependencyBeanPorts,
+  getComponentDisplayName as getDependencyComponentDisplayName,
+  getComponentPeer as getDependencyComponentPeer,
+  getComponentPorts as getDependencyComponentPorts,
+  normalizePortList as normalizeNetworkPolicyPortList
+} from './networkPolicyDependencies'
 
 const {
   SCAN_POLL_INTERVAL_MS,
@@ -83,6 +94,36 @@ const capabilityOptions = [
   'SYS_ADMIN',
   'SYS_TIME'
 ]
+
+const getRouteSearchParams = () => {
+  if (typeof window === 'undefined' || !window.location) {
+    return new URLSearchParams('')
+  }
+  const hash = window.location.hash || ''
+  const hashQuery = hash.indexOf('?') >= 0 ? hash.split('?').slice(1).join('?') : ''
+  const locationQuery = window.location.search ? window.location.search.replace(/^\?/, '') : ''
+  return new URLSearchParams([locationQuery, hashQuery].filter(Boolean).join('&'))
+}
+
+const getPathValue = key => {
+  if (typeof window === 'undefined' || !window.location) {
+    return ''
+  }
+  const parts = (window.location.pathname || '').split('/').filter(Boolean)
+  const index = parts.indexOf(key)
+  return index >= 0 ? parts[index + 1] || '' : ''
+}
+
+const firstQueryValue = values => {
+  const source = Array.isArray(values) ? values : []
+  for (let index = 0; index < source.length; index += 1) {
+    const value = source[index]
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return String(value).trim()
+    }
+  }
+  return ''
+}
 
 const topSeverity = (summary = {}) => {
   if (summary.critical > 0) return 'critical'
@@ -151,11 +192,56 @@ export default class ComponentSecurityReport extends Component {
 
   getQuery = () => {
     const { baseInfo = {} } = this.props
+    const searchParams = getRouteSearchParams()
+    const service = baseInfo.service || {}
+    const component = baseInfo.component || {}
     return {
-      team_name: baseInfo.team_name || baseInfo.tenant_name,
-      region_name: baseInfo.region_name || baseInfo.regionName,
-      service_alias: baseInfo.service_alias || baseInfo.component_alias || baseInfo.component_name || baseInfo.service_name,
-      service_id: baseInfo.service_id || baseInfo.component_id || baseInfo.serviceId || baseInfo.componentId
+      team_name: firstQueryValue([
+        baseInfo.team_name,
+        baseInfo.tenant_name,
+        searchParams.get('team_name'),
+        searchParams.get('tenant_name'),
+        getPathValue('team')
+      ]),
+      region_name: firstQueryValue([
+        baseInfo.region_name,
+        baseInfo.regionName,
+        searchParams.get('region_name'),
+        searchParams.get('regionName'),
+        getPathValue('region')
+      ]),
+      service_alias: firstQueryValue([
+        baseInfo.service_alias,
+        baseInfo.app_alias,
+        baseInfo.component_alias,
+        baseInfo.componentID,
+        baseInfo.serviceAlias,
+        service.service_alias,
+        service.app_alias,
+        component.service_alias,
+        component.app_alias,
+        component.component_alias,
+        searchParams.get('service_alias'),
+        searchParams.get('app_alias'),
+        searchParams.get('componentID'),
+        searchParams.get('component_id'),
+        searchParams.get('serviceAlias'),
+        baseInfo.component_name,
+        baseInfo.service_name,
+        baseInfo.service_id,
+        baseInfo.serviceId,
+        baseInfo.component_id,
+        baseInfo.componentId
+      ]),
+      service_id: firstQueryValue([
+        baseInfo.service_id,
+        baseInfo.serviceId,
+        baseInfo.component_id,
+        baseInfo.componentId,
+        service.service_id,
+        component.service_id,
+        searchParams.get('service_id')
+      ])
     }
   }
 
@@ -225,10 +311,11 @@ export default class ComponentSecurityReport extends Component {
     const query = this.getQuery()
     return Promise.all([
       fetchComponentDependencies(this.props.baseInfo, query),
-      fetchComponentReverseDependencies(this.props.baseInfo, query)
+      fetchComponentReverseDependencies(this.props.baseInfo, query),
+      fetchComponentPorts(this.props.baseInfo, query).catch(() => null)
     ])
-      .then(([dependencies, reverseDependencies]) => {
-        const snapshot = this.buildDependencySnapshot(dependencies, reverseDependencies)
+      .then(([dependencies, reverseDependencies, portsResponse]) => {
+        const snapshot = this.buildDependencySnapshot(dependencies, reverseDependencies, portsResponse)
         this.setState(prev => ({
           dependencyInboundRules: snapshot.inboundRules,
           dependencyOutboundRules: snapshot.outboundRules,
@@ -248,86 +335,21 @@ export default class ComponentSecurityReport extends Component {
       })
   }
 
-  buildDependencySnapshot = (dependencies = {}, reverseDependencies = {}) => {
-    const currentPorts = this.normalizePortList([
-      ...this.getBeanPorts(dependencies),
-      ...this.getBeanPorts(reverseDependencies)
-    ])
-    const componentLabels = {
-      ...this.buildComponentLabelMap(dependencies.list),
-      ...this.buildComponentLabelMap(reverseDependencies.list)
-    }
-    return {
-      loaded: true,
-      inboundRules: this.buildAutomaticRules(reverseDependencies.list, 'in', currentPorts),
-      outboundRules: this.buildAutomaticRules(dependencies.list, 'out'),
-      currentPortOptions: currentPorts,
-      componentLabels
-    }
-  }
+  buildDependencySnapshot = (dependencies = {}, reverseDependencies = {}, portsResponse = {}) =>
+    buildNetworkDependencySnapshot(dependencies, reverseDependencies, portsResponse)
 
-  getBeanPorts = response => {
-    const bean = response && response.bean ? response.bean : {}
-    return this.normalizePortList(bean.port_list || bean.ports_list)
-  }
+  getBeanPorts = response => getDependencyBeanPorts(response)
 
-  normalizePortList = ports => {
-    const normalized = (Array.isArray(ports) ? ports : [])
-      .map(port => Number(port))
-      .filter(port => Number.isInteger(port) && port > 0 && port <= 65535)
-    return Array.from(new Set(normalized)).sort((a, b) => a - b)
-  }
+  normalizePortList = ports => normalizeNetworkPolicyPortList(ports)
 
-  getComponentPeer = item => {
-    if (!item) {
-      return ''
-    }
-    return item.service_id || item.service_alias || item.service_cname || ''
-  }
+  getComponentPeer = item => getDependencyComponentPeer(item)
 
-  getComponentDisplayName = item => {
-    if (!item) {
-      return ''
-    }
-    return item.service_cname || item.service_alias || item.service_id || ''
-  }
+  getComponentDisplayName = item => getDependencyComponentDisplayName(item)
 
-  buildComponentLabelMap = items => {
-    return (Array.isArray(items) ? items : []).reduce((labels, item) => {
-      const peer = this.getComponentPeer(item)
-      const label = this.getComponentDisplayName(item)
-      if (peer && label) {
-        labels[peer] = label
-      }
-      return labels
-    }, {})
-  }
+  buildComponentLabelMap = items => buildDependencyComponentLabelMap(items)
 
-  buildAutomaticRules = (items, direction, fixedPorts) => {
-    const rules = []
-    const sourceItems = Array.isArray(items) ? items : []
-    sourceItems.forEach(item => {
-      const peer = this.getComponentPeer(item)
-      const displayName = this.getComponentDisplayName(item)
-      const ports = direction === 'in'
-        ? fixedPorts
-        : this.normalizePortList(item && item.ports_list)
-      if (!peer || ports.length === 0) {
-        return
-      }
-      ports.forEach(port => {
-        rules.push({
-          key: `auto-${this.getRuleIdentity(direction, peer, port)}`,
-          peer,
-          port: String(port),
-          origin: automaticRuleOrigin,
-          removable: false,
-          displayName
-        })
-      })
-    })
-    return rules
-  }
+  buildAutomaticRules = (items, direction, fixedPorts) =>
+    buildAutomaticDependencyRules(items, direction, fixedPorts)
 
   applyNetworkPolicy = (policy, dependencySnapshot) => {
     const enabled = policy && policy.enabled
@@ -798,7 +820,7 @@ export default class ComponentSecurityReport extends Component {
         label,
         groupName,
         serviceAlias,
-        ports: direction === 'in' ? currentPortOptions : this.normalizePortList(item.ports_list),
+        ports: direction === 'in' ? currentPortOptions : getDependencyComponentPorts(item),
         searchText: [label, serviceAlias, groupName, value].filter(Boolean).join(' ')
       })
       return options

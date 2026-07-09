@@ -8,24 +8,101 @@ const getRegionName = baseInfo => {
   if (baseInfo && baseInfo.region_name) {
     return baseInfo.region_name
   }
-  const hash = window.location.hash || ''
-  const searchParams = new URLSearchParams(hash.split('?')[1] || '')
-  return searchParams.get('regionName') || 'rainbond'
+  const searchParams = getRouteSearchParams()
+  return searchParams.get('regionName') ||
+    searchParams.get('region_name') ||
+    getPathValue('region') ||
+    'rainbond'
 }
 
 const getBasePath = baseInfo => {
   return `/console/regions/${getRegionName(baseInfo)}/backend/plugins/${pluginData.id}`
 }
 
-const getConsoleComponentQuery = (baseInfo = {}, params = {}) => ({
-  team_name: params.team_name || baseInfo.team_name || baseInfo.tenant_name,
-  service_alias:
-    params.service_alias ||
-    baseInfo.service_alias ||
-    baseInfo.component_alias ||
-    baseInfo.component_name ||
-    baseInfo.service_name
-})
+const getRouteSearchParams = () => {
+  if (typeof window === 'undefined' || !window.location) {
+    return new URLSearchParams('')
+  }
+  const hash = window.location.hash || ''
+  const hashQuery = hash.indexOf('?') >= 0 ? hash.split('?').slice(1).join('?') : ''
+  const locationQuery = window.location.search ? window.location.search.replace(/^\?/, '') : ''
+  return new URLSearchParams([locationQuery, hashQuery].filter(Boolean).join('&'))
+}
+
+const getPathValue = key => {
+  if (typeof window === 'undefined' || !window.location) {
+    return ''
+  }
+  const parts = (window.location.pathname || '').split('/').filter(Boolean)
+  const index = parts.indexOf(key)
+  return index >= 0 ? parts[index + 1] || '' : ''
+}
+
+const firstValue = values => {
+  const source = Array.isArray(values) ? values : []
+  for (let index = 0; index < source.length; index += 1) {
+    const value = source[index]
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return String(value).trim()
+    }
+  }
+  return ''
+}
+
+const getNestedValue = (source, path) => {
+  return path.reduce((current, key) => {
+    if (!current || typeof current !== 'object') {
+      return ''
+    }
+    return current[key]
+  }, source)
+}
+
+const getConsoleComponentQuery = (baseInfo = {}, params = {}) => {
+  const searchParams = getRouteSearchParams()
+  const service = getNestedValue(baseInfo, ['service']) || {}
+  const component = getNestedValue(baseInfo, ['component']) || {}
+  return {
+    team_name: firstValue([
+      params.team_name,
+      params.tenant_name,
+      baseInfo.team_name,
+      baseInfo.tenant_name,
+      searchParams.get('team_name'),
+      searchParams.get('tenant_name'),
+      getPathValue('team')
+    ]),
+    service_alias: firstValue([
+      params.service_alias,
+      params.app_alias,
+      params.component_alias,
+      params.componentID,
+      params.component_id,
+      baseInfo.service_alias,
+      baseInfo.app_alias,
+      baseInfo.component_alias,
+      baseInfo.componentID,
+      baseInfo.serviceAlias,
+      service.service_alias,
+      service.app_alias,
+      component.service_alias,
+      component.app_alias,
+      component.component_alias,
+      searchParams.get('service_alias'),
+      searchParams.get('app_alias'),
+      searchParams.get('componentID'),
+      searchParams.get('component_id'),
+      searchParams.get('serviceAlias'),
+      baseInfo.component_name,
+      baseInfo.service_name,
+      params.service_id,
+      baseInfo.service_id,
+      baseInfo.serviceId,
+      baseInfo.component_id,
+      baseInfo.componentId
+    ])
+  }
+}
 
 const encodePathPart = value => encodeURIComponent(value || '')
 
@@ -106,6 +183,12 @@ export async function fetchComponentReverseDependencies(baseInfo, params = {}, q
       page_size: 200,
       ...query
     }
+  }).then(unwrapConsole)
+}
+
+export async function fetchComponentPorts(baseInfo, params = {}) {
+  return request(`${getConsoleComponentPath(baseInfo, params)}/ports`, {
+    method: 'get'
   }).then(unwrapConsole)
 }
 
