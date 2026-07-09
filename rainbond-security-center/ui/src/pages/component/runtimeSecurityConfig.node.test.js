@@ -22,7 +22,8 @@ const loadRuntimeSecurityConfig = () => {
   const script = new vm.Script(`${source}
 module.exports = {
   parseRuntimeSecurityAttributes,
-  buildRuntimeSecurityAttribute
+  buildRuntimeSecurityAttribute,
+  isRecordAlreadyExistsError
 }`, { filename })
   script.runInNewContext(sandbox)
   return sandbox.module.exports
@@ -30,8 +31,21 @@ module.exports = {
 
 const {
   parseRuntimeSecurityAttributes,
-  buildRuntimeSecurityAttribute
+  buildRuntimeSecurityAttribute,
+  isRecordAlreadyExistsError
 } = loadRuntimeSecurityConfig()
+
+const emptyParsed = parseRuntimeSecurityAttributes([])
+assert.deepStrictEqual(JSON.parse(JSON.stringify(emptyParsed.config)), {
+  runAsNonRoot: false,
+  privileged: true,
+  readOnlyRootFilesystem: false,
+  allowPrivilegeEscalation: true,
+  capabilitiesAdd: [],
+  capabilitiesDrop: []
+})
+assert.strictEqual(emptyParsed.securityContextExists, false)
+assert.strictEqual(emptyParsed.legacyPrivilegedExists, false)
 
 const existingAttributes = [
   {
@@ -93,3 +107,14 @@ const emptyCapabilities = buildRuntimeSecurityAttribute({
 
 assert.match(emptyCapabilities.attribute_value, /drop: \[\]/)
 assert.match(emptyCapabilities.attribute_value, /add: \[\]/)
+
+assert.strictEqual(isRecordAlreadyExistsError({
+  response: {
+    data: {
+      code: 500,
+      msg: 'record already exist',
+      msg_show: 'record already exist'
+    }
+  }
+}), true)
+assert.strictEqual(isRecordAlreadyExistsError(new Error('network timeout')), false)

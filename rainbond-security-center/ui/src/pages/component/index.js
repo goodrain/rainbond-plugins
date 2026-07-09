@@ -42,7 +42,8 @@ import styles from './index.less'
 import {
   cloneRuntimeSecurityConfig,
   parseRuntimeSecurityAttributes,
-  buildRuntimeSecurityAttribute
+  buildRuntimeSecurityAttribute,
+  isRecordAlreadyExistsError
 } from './runtimeSecurityConfig'
 import {
   buildAutomaticRules as buildAutomaticDependencyRules,
@@ -587,11 +588,28 @@ export default class ComponentSecurityReport extends Component {
     }))
   }
 
+  saveRuntimeSecurityAttribute = attribute => {
+    const updateAction = () => updateComponentK8sAttribute(
+      this.props.baseInfo,
+      this.getQuery(),
+      'securityContext',
+      attribute
+    )
+    if (this.state.runtimeSecurityContextExists) {
+      return updateAction()
+    }
+    return createComponentK8sAttribute(this.props.baseInfo, this.getQuery(), attribute)
+      .catch(error => {
+        if (isRecordAlreadyExistsError(error)) {
+          return updateAction()
+        }
+        throw error
+      })
+  }
+
   saveConfig = () => {
     const attribute = buildRuntimeSecurityAttribute(this.state.runtimeSecurityConfig)
-    const saveAction = this.state.runtimeSecurityContextExists
-      ? updateComponentK8sAttribute(this.props.baseInfo, this.getQuery(), 'securityContext', attribute)
-      : createComponentK8sAttribute(this.props.baseInfo, this.getQuery(), attribute)
+    const saveAction = this.saveRuntimeSecurityAttribute(attribute)
 
     this.setState({ runtimeSecuritySaving: true })
     saveAction

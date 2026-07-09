@@ -1,10 +1,10 @@
 const defaultRuntimeSecurityConfig = {
   runAsNonRoot: false,
-  privileged: false,
+  privileged: true,
   readOnlyRootFilesystem: false,
-  allowPrivilegeEscalation: false,
-  capabilitiesAdd: ['NET_BIND_SERVICE'],
-  capabilitiesDrop: ['ALL']
+  allowPrivilegeEscalation: true,
+  capabilitiesAdd: [],
+  capabilitiesDrop: []
 }
 
 const boolKeys = [
@@ -190,10 +190,26 @@ const appendCapabilityList = (lines, name, values) => {
   })
 }
 
+const isRecordAlreadyExistsError = error => {
+  const responsePayload = error && error.response && error.response.data ? error.response.data : {}
+  const dataPayload = responsePayload && responsePayload.data ? responsePayload.data : {}
+  const candidates = [
+    error && error.message,
+    responsePayload.msg,
+    responsePayload.msg_show,
+    responsePayload.message,
+    dataPayload.msg,
+    dataPayload.msg_show,
+    dataPayload.message
+  ]
+  return candidates.some(item => String(item || '').toLowerCase().indexOf('already exist') >= 0)
+}
+
 export {
   defaultRuntimeSecurityConfig,
   cloneConfig as cloneRuntimeSecurityConfig,
   parseRuntimeSecurityAttributes,
   buildRuntimeSecurityAttribute,
-  buildSecurityContextYaml
+  buildSecurityContextYaml,
+  isRecordAlreadyExistsError
 }

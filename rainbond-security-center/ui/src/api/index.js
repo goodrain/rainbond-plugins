@@ -1,5 +1,6 @@
 import request from '../utils/request'
 import pluginData from '../pluginData.json'
+import { unwrapConsolePayload } from './consoleResponse'
 
 const getRegionName = baseInfo => {
   if (baseInfo && baseInfo.regionName) {
@@ -121,7 +122,7 @@ const unwrap = response => {
   return payload.data || payload
 }
 
-const unwrapConsole = response => (response && response.data ? response.data : {})
+const unwrapConsole = unwrapConsolePayload
 
 export async function fetchPlatformReport(baseInfo) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/platform`, {
