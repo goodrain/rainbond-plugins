@@ -1,9 +1,37 @@
 const assert = require('assert')
+const fs = require('fs')
+const path = require('path')
+const vm = require('vm')
+
+const loadRuntimeSecurityConfig = () => {
+  const filename = path.join(__dirname, 'runtimeSecurityConfig.js')
+  const source = fs
+    .readFileSync(filename, 'utf8')
+    .replace(/export\s*\{[\s\S]*?\}\s*$/, '')
+  const sandbox = {
+    module: { exports: {} },
+    exports: {},
+    JSON,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Number
+  }
+  const script = new vm.Script(`${source}
+module.exports = {
+  parseRuntimeSecurityAttributes,
+  buildRuntimeSecurityAttribute
+}`, { filename })
+  script.runInNewContext(sandbox)
+  return sandbox.module.exports
+}
 
 const {
   parseRuntimeSecurityAttributes,
   buildRuntimeSecurityAttribute
-} = require('./runtimeSecurityConfig')
+} = loadRuntimeSecurityConfig()
 
 const existingAttributes = [
   {
@@ -29,7 +57,7 @@ const existingAttributes = [
 ]
 
 const parsed = parseRuntimeSecurityAttributes(existingAttributes)
-assert.deepStrictEqual(parsed.config, {
+assert.deepStrictEqual(JSON.parse(JSON.stringify(parsed.config)), {
   runAsNonRoot: true,
   privileged: false,
   readOnlyRootFilesystem: true,

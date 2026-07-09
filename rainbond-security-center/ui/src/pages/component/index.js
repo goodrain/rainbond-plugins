@@ -38,12 +38,11 @@ import {
 } from '../../api'
 import scanPolling from '../platform/scanPolling'
 import styles from './index.less'
-
-const {
+import {
   cloneRuntimeSecurityConfig,
   parseRuntimeSecurityAttributes,
   buildRuntimeSecurityAttribute
-} = require('./runtimeSecurityConfig')
+} from './runtimeSecurityConfig'
 
 const {
   SCAN_POLL_INTERVAL_MS,

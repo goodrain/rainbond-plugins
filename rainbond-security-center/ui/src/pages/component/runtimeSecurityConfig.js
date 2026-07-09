@@ -190,9 +190,9 @@ const appendCapabilityList = (lines, name, values) => {
   })
 }
 
-module.exports = {
+export {
   defaultRuntimeSecurityConfig,
-  cloneRuntimeSecurityConfig: cloneConfig,
+  cloneConfig as cloneRuntimeSecurityConfig,
   parseRuntimeSecurityAttributes,
   buildRuntimeSecurityAttribute,
   buildSecurityContextYaml
