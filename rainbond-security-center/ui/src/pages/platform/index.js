@@ -118,12 +118,15 @@ export default class PlatformSecurityCenter extends Component {
     scanStartedAt: '',
     scanLastCheckedAt: '',
     scanPollError: false,
-    config: null
+    config: null,
+    exportLoading: false
   }
 
   scanPollTimer = null
 
   scanPollDeadline = 0
+
+  isExportingReport = false
 
   componentDidMount() {
     this.loadDashboard()
@@ -354,6 +357,15 @@ export default class PlatformSecurityCenter extends Component {
   }
 
   exportReport = () => {
+    if (this.isExportingReport || this.state.exportLoading) {
+      return
+    }
+    this.isExportingReport = true
+    this.setState({ exportLoading: true })
+    const resetExportState = () => {
+      this.isExportingReport = false
+      this.setState({ exportLoading: false })
+    }
     exportSecurityReport(this.props.baseInfo)
       .then(response => {
         const blob = new Blob([response.data], { type: 'text/markdown;charset=utf-8' })
@@ -367,6 +379,7 @@ export default class PlatformSecurityCenter extends Component {
         window.URL.revokeObjectURL(url)
       })
       .catch(() => message.error('导出报告失败'))
+      .then(resetExportState, resetExportState)
   }
 
   renderSeverityInline = summary => (
@@ -847,8 +860,13 @@ export default class PlatformSecurityCenter extends Component {
             <Button icon={<HistoryOutlined />} onClick={this.openHistory}>
               历史扫描
             </Button>
-            <Button icon={<DownloadOutlined />} onClick={this.exportReport}>
-              导出报告
+            <Button
+              icon={<DownloadOutlined />}
+              loading={this.state.exportLoading}
+              disabled={this.state.exportLoading}
+              onClick={this.exportReport}
+            >
+              {this.state.exportLoading ? '导出中' : '导出报告'}
             </Button>
             <Button icon={<SettingOutlined />} onClick={this.openConfig}>
               基础配置
