@@ -24,9 +24,15 @@ const getReportSignature = report => {
   ].join('|')
 }
 
+const countIssuesByType = (report, issueType) => {
+  const issues = report && Array.isArray(report.issues) ? report.issues : []
+  return issues.filter(item => item && item.issue_type === issueType).length
+}
+
 const createScanBaseline = report => ({
   finishedAt: getScanFinishedAt(report),
-  signature: getReportSignature(report)
+  signature: getReportSignature(report),
+  imageIssueCount: countIssuesByType(report, 'image')
 })
 
 const hasFreshScanReport = (baseline, report) => {
@@ -35,6 +41,9 @@ const hasFreshScanReport = (baseline, report) => {
   }
   const finishedAt = getScanFinishedAt(report)
   if (!finishedAt) {
+    return false
+  }
+  if (baseline && baseline.imageIssueCount > 0 && countIssuesByType(report, 'image') === 0) {
     return false
   }
   if (!baseline || !baseline.finishedAt) {
@@ -46,9 +55,18 @@ const hasFreshScanReport = (baseline, report) => {
   return getReportSignature(report) !== baseline.signature
 }
 
-module.exports = {
+const scanPolling = {
   SCAN_POLL_INTERVAL_MS,
   SCAN_POLL_TIMEOUT_MS,
   createScanBaseline,
   hasFreshScanReport
 }
+
+export {
+  SCAN_POLL_INTERVAL_MS,
+  SCAN_POLL_TIMEOUT_MS,
+  createScanBaseline,
+  hasFreshScanReport
+}
+
+export default scanPolling

@@ -55,6 +55,7 @@ import {
   getComponentPorts as getDependencyComponentPorts,
   normalizePortList as normalizeNetworkPolicyPortList
 } from './networkPolicyDependencies'
+import { buildReportPagination } from './reportPagination'
 
 const {
   SCAN_POLL_INTERVAL_MS,
@@ -1382,7 +1383,7 @@ export default class ComponentSecurityReport extends Component {
                     rowKey="id"
                     columns={cveColumns}
                     dataSource={imageIssues}
-                    pagination={false}
+                    pagination={buildReportPagination(imageIssues.length)}
                     size="middle"
                     scroll={{ x: 720 }}
                   />
@@ -1397,7 +1398,7 @@ export default class ComponentSecurityReport extends Component {
                   rowKey="id"
                   columns={runtimeColumns}
                   dataSource={runtimeChecks}
-                  pagination={false}
+                  pagination={buildReportPagination(runtimeChecks.length)}
                   size="middle"
                   scroll={{ x: 760 }}
                 />
