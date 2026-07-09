@@ -1,0 +1,199 @@
+const defaultRuntimeSecurityConfig = {
+  runAsNonRoot: false,
+  privileged: false,
+  readOnlyRootFilesystem: false,
+  allowPrivilegeEscalation: false,
+  capabilitiesAdd: ['NET_BIND_SERVICE'],
+  capabilitiesDrop: ['ALL']
+}
+
+const boolKeys = [
+  'runAsNonRoot',
+  'privileged',
+  'readOnlyRootFilesystem',
+  'allowPrivilegeEscalation'
+]
+
+const cloneConfig = config => ({
+  ...defaultRuntimeSecurityConfig,
+  ...(config || {}),
+  capabilitiesAdd: normalizeStringArray(config && config.capabilitiesAdd, defaultRuntimeSecurityConfig.capabilitiesAdd),
+  capabilitiesDrop: normalizeStringArray(config && config.capabilitiesDrop, defaultRuntimeSecurityConfig.capabilitiesDrop)
+})
+
+const normalizeStringArray = (value, fallback = []) => {
+  const source = Array.isArray(value) ? value : fallback
+  return Array.from(new Set(
+    source
+      .map(item => String(item || '').trim())
+      .filter(Boolean)
+  ))
+}
+
+const parseBool = value => {
+  if (typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'string') {
+    return value.trim().toLowerCase() === 'true'
+  }
+  return Boolean(value)
+}
+
+const findAttribute = (attributes, name) => {
+  return (Array.isArray(attributes) ? attributes : []).find(item => item && item.name === name)
+}
+
+const parseRuntimeSecurityAttributes = attributes => {
+  const securityContext = findAttribute(attributes, 'securityContext')
+  const legacyPrivileged = findAttribute(attributes, 'privileged')
+  const parsed = parseSecurityContextValue(securityContext && securityContext.attribute_value)
+  const config = cloneConfig(parsed)
+
+  if (!securityContext && legacyPrivileged) {
+    config.privileged = parseBool(legacyPrivileged.attribute_value)
+  }
+
+  return {
+    config,
+    securityContextExists: Boolean(securityContext),
+    legacyPrivilegedExists: Boolean(legacyPrivileged)
+  }
+}
+
+const parseSecurityContextValue = value => {
+  if (!value) {
+    return {}
+  }
+  if (Array.isArray(value)) {
+    return parseKeyValueList(value)
+  }
+  if (typeof value === 'object') {
+    return normalizeParsedSecurityContext(value)
+  }
+  if (typeof value === 'string') {
+    return parseSecurityContextString(value)
+  }
+  return {}
+}
+
+const parseKeyValueList = items => {
+  return normalizeParsedSecurityContext(
+    items.reduce((result, item) => {
+      if (item && item.key) {
+        result[item.key] = item.value
+      }
+      return result
+    }, {})
+  )
+}
+
+const parseSecurityContextString = raw => {
+  try {
+    return normalizeParsedSecurityContext(JSON.parse(raw))
+  } catch (error) {
+    return parseSecurityContextYaml(raw)
+  }
+}
+
+const parseSecurityContextYaml = raw => {
+  const result = {}
+  const lines = String(raw || '').split(/\r?\n/)
+  let section = ''
+  let listKey = ''
+
+  lines.forEach(line => {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) {
+      return
+    }
+    const boolMatch = trimmed.match(/^(runAsNonRoot|privileged|readOnlyRootFilesystem|allowPrivilegeEscalation):\s*(true|false)$/i)
+    if (boolMatch) {
+      result[boolMatch[1]] = boolMatch[2].toLowerCase() === 'true'
+      section = ''
+      listKey = ''
+      return
+    }
+    if (trimmed === 'capabilities:') {
+      section = 'capabilities'
+      result.capabilities = result.capabilities || {}
+      return
+    }
+    if (section === 'capabilities') {
+      const emptyListMatch = trimmed.match(/^(add|drop):\s*\[\]$/)
+      if (emptyListMatch) {
+        result.capabilities[emptyListMatch[1]] = []
+        listKey = ''
+        return
+      }
+      if (trimmed === 'add:' || trimmed === 'drop:') {
+        listKey = trimmed.replace(':', '')
+        result.capabilities[listKey] = []
+        return
+      }
+      if (listKey && trimmed.startsWith('- ')) {
+        result.capabilities[listKey].push(trimmed.slice(2).trim())
+      }
+    }
+  })
+
+  return normalizeParsedSecurityContext(result)
+}
+
+const normalizeParsedSecurityContext = value => {
+  const config = {}
+  boolKeys.forEach(key => {
+    if (Object.prototype.hasOwnProperty.call(value || {}, key)) {
+      config[key] = parseBool(value[key])
+    }
+  })
+  const capabilities = value && value.capabilities ? value.capabilities : {}
+  if (Object.prototype.hasOwnProperty.call(capabilities, 'add')) {
+    config.capabilitiesAdd = normalizeStringArray(capabilities.add, [])
+  }
+  if (Object.prototype.hasOwnProperty.call(capabilities, 'drop')) {
+    config.capabilitiesDrop = normalizeStringArray(capabilities.drop, [])
+  }
+  return config
+}
+
+const buildRuntimeSecurityAttribute = config => ({
+  name: 'securityContext',
+  save_type: 'yaml',
+  attribute_value: buildSecurityContextYaml(cloneConfig(config))
+})
+
+const buildSecurityContextYaml = config => {
+  const lines = [
+    `runAsNonRoot: ${Boolean(config.runAsNonRoot)}`,
+    `privileged: ${Boolean(config.privileged)}`,
+    `readOnlyRootFilesystem: ${Boolean(config.readOnlyRootFilesystem)}`,
+    `allowPrivilegeEscalation: ${Boolean(config.allowPrivilegeEscalation)}`,
+    'capabilities:'
+  ]
+
+  appendCapabilityList(lines, 'drop', config.capabilitiesDrop)
+  appendCapabilityList(lines, 'add', config.capabilitiesAdd)
+
+  return lines.join('\n')
+}
+
+const appendCapabilityList = (lines, name, values) => {
+  const normalized = normalizeStringArray(values, [])
+  if (normalized.length === 0) {
+    lines.push(`  ${name}: []`)
+    return
+  }
+  lines.push(`  ${name}:`)
+  normalized.forEach(item => {
+    lines.push(`    - ${item}`)
+  })
+}
+
+module.exports = {
+  defaultRuntimeSecurityConfig,
+  cloneRuntimeSecurityConfig: cloneConfig,
+  parseRuntimeSecurityAttributes,
+  buildRuntimeSecurityAttribute,
+  buildSecurityContextYaml
+}

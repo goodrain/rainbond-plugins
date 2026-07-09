@@ -23,17 +23,27 @@ import {
   SaveOutlined
 } from '@ant-design/icons'
 import {
+  createComponentK8sAttribute,
+  deleteComponentK8sAttribute,
   fetchAvailableDependencySources,
   fetchAvailableDependencyTargets,
   fetchComponentDependencies,
+  fetchComponentK8sAttributes,
   fetchComponentNetworkPolicy,
   fetchComponentReport,
   fetchComponentReverseDependencies,
   startComponentScan,
+  updateComponentK8sAttribute,
   updateComponentNetworkPolicy
 } from '../../api'
 import scanPolling from '../platform/scanPolling'
 import styles from './index.less'
+
+const {
+  cloneRuntimeSecurityConfig,
+  parseRuntimeSecurityAttributes,
+  buildRuntimeSecurityAttribute
+} = require('./runtimeSecurityConfig')
 
 const {
   SCAN_POLL_INTERVAL_MS,
@@ -63,6 +73,17 @@ const fallbackRuntimeChecks = [
 const automaticRuleOrigin = '依赖自动生成'
 const manualRuleOrigin = '手动新增'
 const defaultNetworkPolicyPort = '8080'
+const capabilityOptions = [
+  'ALL',
+  'NET_BIND_SERVICE',
+  'CHOWN',
+  'DAC_OVERRIDE',
+  'FOWNER',
+  'SETGID',
+  'SETUID',
+  'SYS_ADMIN',
+  'SYS_TIME'
+]
 
 const topSeverity = (summary = {}) => {
   if (summary.critical > 0) return 'critical'
@@ -110,6 +131,11 @@ export default class ComponentSecurityReport extends Component {
     addRulePortOptions: [],
     addRuleOptions: [],
     addRuleOptionsLoading: false,
+    runtimeSecurityLoading: false,
+    runtimeSecuritySaving: false,
+    runtimeSecurityConfig: cloneRuntimeSecurityConfig(),
+    runtimeSecurityContextExists: false,
+    runtimeLegacyPrivilegedExists: false,
     scanLoading: false,
     scanPolling: false,
     scanBaseline: null,
@@ -138,7 +164,8 @@ export default class ComponentSecurityReport extends Component {
     this.setState({ loading: true })
     return Promise.all([
       fetchComponentReport(this.props.baseInfo, this.getQuery()),
-      this.loadNetworkPolicy(false).catch(() => null)
+      this.loadNetworkPolicy(false).catch(() => null),
+      this.loadRuntimeSecurityConfig(false).catch(() => null)
     ])
       .then(([report]) => this.setState({ report, loading: false }))
       .catch(() => {
@@ -506,8 +533,73 @@ export default class ComponentSecurityReport extends Component {
     this.openSection('securityConfig', this.scrollToConfig)
   }
 
+  loadRuntimeSecurityConfig = (showLoading = true) => {
+    if (showLoading) {
+      this.setState({ runtimeSecurityLoading: true })
+    }
+    return fetchComponentK8sAttributes(this.props.baseInfo, this.getQuery())
+      .then(response => {
+        const parsed = parseRuntimeSecurityAttributes(response.list || [])
+        this.setState({
+          runtimeSecurityConfig: cloneRuntimeSecurityConfig(parsed.config),
+          runtimeSecurityContextExists: parsed.securityContextExists,
+          runtimeLegacyPrivilegedExists: parsed.legacyPrivilegedExists,
+          runtimeSecurityLoading: false
+        })
+        return parsed
+      })
+      .catch(error => {
+        if (showLoading) {
+          message.error('运行安全配置加载失败')
+          this.setState({ runtimeSecurityLoading: false })
+        }
+        throw error
+      })
+  }
+
+  updateRuntimeSecurityField = (field, value) => {
+    this.setState(prev => ({
+      runtimeSecurityConfig: cloneRuntimeSecurityConfig({
+        ...prev.runtimeSecurityConfig,
+        [field]: value
+      })
+    }))
+  }
+
   saveConfig = () => {
-    message.success('安全配置已保存')
+    const attribute = buildRuntimeSecurityAttribute(this.state.runtimeSecurityConfig)
+    const saveAction = this.state.runtimeSecurityContextExists
+      ? updateComponentK8sAttribute(this.props.baseInfo, this.getQuery(), 'securityContext', attribute)
+      : createComponentK8sAttribute(this.props.baseInfo, this.getQuery(), attribute)
+
+    this.setState({ runtimeSecuritySaving: true })
+    saveAction
+      .then(() => {
+        if (!this.state.runtimeLegacyPrivilegedExists) {
+          return null
+        }
+        return deleteComponentK8sAttribute(this.props.baseInfo, this.getQuery(), 'privileged')
+          .catch(() => {
+            throw new Error('legacy privileged cleanup failed')
+          })
+      })
+      .then(() => {
+        this.setState({
+          runtimeSecuritySaving: false,
+          runtimeSecurityContextExists: true,
+          runtimeLegacyPrivilegedExists: false
+        })
+        message.success('运行安全配置已保存，下一次更新或重启组件后生效')
+        this.loadRuntimeSecurityConfig(false).catch(() => null)
+      })
+      .catch(error => {
+        if (error && error.message === 'legacy privileged cleanup failed') {
+          message.error('运行安全配置已保存，但旧 privileged 配置清理失败，请重试保存')
+        } else {
+          message.error('运行安全配置保存失败')
+        }
+        this.setState({ runtimeSecuritySaving: false })
+      })
   }
 
   rescanSecurityReport = () => {
@@ -1014,54 +1106,110 @@ export default class ComponentSecurityReport extends Component {
     </div>
   )
 
-  renderRuntimeConfig = () => (
-    <div className={styles.runtimeConfigBody}>
-      <div className={styles.runtimeConfigHeader}>
-        <strong>运行安全配置</strong>
-        <span>这些配置会影响组件下一次构建或部署后的运行安全状态。</span>
-      </div>
-      <div className={styles.inlineEditorGrid}>
-        <div className={styles.editorRow}>
-          <div>
-            <strong>非 root 用户运行</strong>
-            <span>建议开启，避免组件以 root 身份运行。</span>
+  renderRuntimeConfig = () => {
+    const {
+      runtimeSecurityConfig,
+      runtimeSecurityLoading,
+      runtimeSecuritySaving
+    } = this.state
+    const capabilitySelectOptions = capabilityOptions.map(item => (
+      <Select.Option key={item} value={item}>{item}</Select.Option>
+    ))
+    return (
+      <Spin spinning={runtimeSecurityLoading}>
+        <div className={styles.runtimeConfigBody}>
+          <div className={styles.runtimeConfigHeader}>
+            <strong>运行安全配置</strong>
+            <span>配置会写入 Rainbond 组件运行属性，并在下一次更新或重启组件后生效。</span>
           </div>
-          <Switch defaultChecked={false} />
-        </div>
-        <div className={styles.editorRow}>
-          <div>
-            <strong>禁止 privileged</strong>
-            <span>禁止容器获取宿主机高级权限。</span>
+          <div className={styles.inlineEditorGrid}>
+            <div className={styles.editorRow}>
+              <div>
+                <strong>非 root 用户运行</strong>
+                <span>建议开启，避免组件以 root 身份运行。</span>
+              </div>
+              <Switch
+                checked={runtimeSecurityConfig.runAsNonRoot}
+                disabled={runtimeSecuritySaving}
+                onChange={checked => this.updateRuntimeSecurityField('runAsNonRoot', checked)}
+              />
+            </div>
+            <div className={styles.editorRow}>
+              <div>
+                <strong>禁止 privileged</strong>
+                <span>禁止容器获取宿主机高级权限。</span>
+              </div>
+              <Switch
+                checked={!runtimeSecurityConfig.privileged}
+                disabled={runtimeSecuritySaving}
+                onChange={checked => this.updateRuntimeSecurityField('privileged', !checked)}
+              />
+            </div>
+            <div className={styles.editorRow}>
+              <div>
+                <strong>只读根文件系统</strong>
+                <span>降低运行时文件被篡改风险。</span>
+              </div>
+              <Switch
+                checked={runtimeSecurityConfig.readOnlyRootFilesystem}
+                disabled={runtimeSecuritySaving}
+                onChange={checked => this.updateRuntimeSecurityField('readOnlyRootFilesystem', checked)}
+              />
+            </div>
+            <div className={styles.editorRow}>
+              <div>
+                <strong>禁止权限提升</strong>
+                <span>禁止进程获得超过父进程的权限。</span>
+              </div>
+              <Switch
+                checked={!runtimeSecurityConfig.allowPrivilegeEscalation}
+                disabled={runtimeSecuritySaving}
+                onChange={checked => this.updateRuntimeSecurityField('allowPrivilegeEscalation', !checked)}
+              />
+            </div>
           </div>
-          <Switch defaultChecked />
-        </div>
-        <div className={styles.editorRow}>
-          <div>
-            <strong>只读根文件系统</strong>
-            <span>降低运行时文件被篡改风险。</span>
+          <Form layout="vertical" className={styles.inlineForm}>
+            <Form.Item label="允许的 capabilities">
+              <Select
+                mode="tags"
+                value={runtimeSecurityConfig.capabilitiesAdd}
+                disabled={runtimeSecuritySaving}
+                onChange={value => this.updateRuntimeSecurityField('capabilitiesAdd', value)}
+                style={{ width: '100%' }}
+              >
+                {capabilitySelectOptions}
+              </Select>
+            </Form.Item>
+            <Form.Item label="丢弃的 capabilities">
+              <Select
+                mode="tags"
+                value={runtimeSecurityConfig.capabilitiesDrop}
+                disabled={runtimeSecuritySaving}
+                onChange={value => this.updateRuntimeSecurityField('capabilitiesDrop', value)}
+                style={{ width: '100%' }}
+              >
+                {capabilitySelectOptions}
+              </Select>
+            </Form.Item>
+          </Form>
+          <div className={styles.runtimeConfigNote}>
+            保存后只更新 Rainbond 组件配置，不会立即触发重启或重新部署。
           </div>
-          <Switch />
+          <div className={styles.configActions}>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={runtimeSecuritySaving}
+              disabled={runtimeSecurityLoading}
+              onClick={this.saveConfig}
+            >
+              保存配置
+            </Button>
+          </div>
         </div>
-      </div>
-      <Form layout="vertical" className={styles.inlineForm}>
-        <Form.Item label="允许的 capabilities">
-          <Select mode="multiple" defaultValue={['NET_BIND_SERVICE']} style={{ width: '100%' }}>
-            <Select.Option value="NET_BIND_SERVICE">NET_BIND_SERVICE</Select.Option>
-            <Select.Option value="SYS_TIME">SYS_TIME</Select.Option>
-            <Select.Option value="SYS_ADMIN">SYS_ADMIN</Select.Option>
-          </Select>
-        </Form.Item>
-        <Form.Item label="资源限制">
-          <Input defaultValue="CPU 1 Core / 内存 1024 MB" />
-        </Form.Item>
-      </Form>
-      <div className={styles.configActions}>
-        <Button type="primary" icon={<SaveOutlined />} onClick={this.saveConfig}>
-          保存配置
-        </Button>
-      </div>
-    </div>
-  )
+      </Spin>
+    )
+  }
 
   renderAddRuleForm = direction => {
     const {

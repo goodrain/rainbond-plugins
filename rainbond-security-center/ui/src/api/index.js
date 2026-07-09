@@ -34,6 +34,11 @@ const getConsoleComponentPath = (baseInfo, params) => {
   return `/console/teams/${encodePathPart(query.team_name)}/apps/${encodePathPart(query.service_alias)}`
 }
 
+const getConsoleComponentAttributesPath = (baseInfo, params) => {
+  const query = getConsoleComponentQuery(baseInfo, params)
+  return `/console/teams/${encodePathPart(query.team_name)}/components/${encodePathPart(query.service_alias)}/k8s-attributes`
+}
+
 const unwrap = response => {
   const payload = response && response.data ? response.data : {}
   return payload.data || payload
@@ -123,6 +128,32 @@ export async function fetchAvailableDependencySources(baseInfo, params = {}, que
       page_size: 200,
       ...query
     }
+  }).then(unwrapConsole)
+}
+
+export async function fetchComponentK8sAttributes(baseInfo, params = {}) {
+  return request(getConsoleComponentAttributesPath(baseInfo, params), {
+    method: 'get'
+  }).then(unwrapConsole)
+}
+
+export async function createComponentK8sAttribute(baseInfo, params = {}, attribute = {}) {
+  return request(getConsoleComponentAttributesPath(baseInfo, params), {
+    method: 'post',
+    data: { attribute }
+  }).then(unwrapConsole)
+}
+
+export async function updateComponentK8sAttribute(baseInfo, params = {}, name, attribute = {}) {
+  return request(`${getConsoleComponentAttributesPath(baseInfo, params)}/${encodePathPart(name)}`, {
+    method: 'put',
+    data: { attribute }
+  }).then(unwrapConsole)
+}
+
+export async function deleteComponentK8sAttribute(baseInfo, params = {}, name) {
+  return request(`${getConsoleComponentAttributesPath(baseInfo, params)}/${encodePathPart(name)}`, {
+    method: 'delete'
   }).then(unwrapConsole)
 }
 
