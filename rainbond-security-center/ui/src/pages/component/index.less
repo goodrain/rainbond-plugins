@@ -171,10 +171,14 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
-  align-items: center;
+  align-items: start;
   padding: 10px;
   border: 1px solid rgba(73, 84, 100, 0.08);
   border-radius: 8px;
+}
+
+.policyRule > div {
+  min-width: 0;
 }
 
 .policyRule strong {
@@ -189,6 +193,8 @@
   display: block;
   color: var(--rbd-text-color-secondary, #676f83);
   font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
 .emptyPolicyRule {

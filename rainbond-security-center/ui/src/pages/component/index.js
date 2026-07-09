@@ -6,6 +6,7 @@ import {
   Collapse,
   Form,
   Input,
+  InputNumber,
   Modal,
   Select,
   Spin,
@@ -42,7 +43,7 @@ import styles from './index.less'
 import {
   cloneRuntimeSecurityConfig,
   parseRuntimeSecurityAttributes,
-  buildRuntimeSecurityAttribute,
+  buildRuntimeSecurityAttributes,
   isRecordAlreadyExistsError
 } from './runtimeSecurityConfig'
 import {
@@ -96,6 +97,7 @@ const capabilityOptions = [
   'SYS_ADMIN',
   'SYS_TIME'
 ]
+const addCapabilityOptions = capabilityOptions.filter(item => item !== 'ALL')
 
 const getRouteSearchParams = () => {
   if (typeof window === 'undefined' || !window.location) {
@@ -177,6 +179,7 @@ export default class ComponentSecurityReport extends Component {
     runtimeSecuritySaving: false,
     runtimeSecurityConfig: cloneRuntimeSecurityConfig(),
     runtimeSecurityContextExists: false,
+    runtimePodSecurityContextExists: false,
     runtimeLegacyPrivilegedExists: false,
     scanLoading: false,
     scanPolling: false,
@@ -566,6 +569,7 @@ export default class ComponentSecurityReport extends Component {
         this.setState({
           runtimeSecurityConfig: cloneRuntimeSecurityConfig(parsed.config),
           runtimeSecurityContextExists: parsed.securityContextExists,
+          runtimePodSecurityContextExists: parsed.podSecurityContextExists,
           runtimeLegacyPrivilegedExists: parsed.legacyPrivilegedExists,
           runtimeSecurityLoading: false
         })
@@ -581,22 +585,25 @@ export default class ComponentSecurityReport extends Component {
   }
 
   updateRuntimeSecurityField = (field, value) => {
+    const nextValue = field === 'capabilitiesAdd'
+      ? (Array.isArray(value) ? value.filter(item => String(item).toUpperCase() !== 'ALL') : value)
+      : value
     this.setState(prev => ({
       runtimeSecurityConfig: cloneRuntimeSecurityConfig({
         ...prev.runtimeSecurityConfig,
-        [field]: value
+        [field]: nextValue
       })
     }))
   }
 
-  saveRuntimeSecurityAttribute = attribute => {
+  saveRuntimeSecurityAttribute = (attribute, exists) => {
     const updateAction = () => updateComponentK8sAttribute(
       this.props.baseInfo,
       this.getQuery(),
-      'securityContext',
+      attribute.name,
       attribute
     )
-    if (this.state.runtimeSecurityContextExists) {
+    if (exists) {
       return updateAction()
     }
     return createComponentK8sAttribute(this.props.baseInfo, this.getQuery(), attribute)
@@ -609,8 +616,13 @@ export default class ComponentSecurityReport extends Component {
   }
 
   saveConfig = () => {
-    const attribute = buildRuntimeSecurityAttribute(this.state.runtimeSecurityConfig)
-    const saveAction = this.saveRuntimeSecurityAttribute(attribute)
+    const attributes = buildRuntimeSecurityAttributes(this.state.runtimeSecurityConfig)
+    const saveAction = Promise.all(attributes.map(attribute => this.saveRuntimeSecurityAttribute(
+      attribute,
+      attribute.name === 'podSecurityContext'
+        ? this.state.runtimePodSecurityContextExists
+        : this.state.runtimeSecurityContextExists
+    )))
 
     this.setState({ runtimeSecuritySaving: true })
     saveAction
@@ -627,6 +639,7 @@ export default class ComponentSecurityReport extends Component {
         this.setState({
           runtimeSecuritySaving: false,
           runtimeSecurityContextExists: true,
+          runtimePodSecurityContextExists: true,
           runtimeLegacyPrivilegedExists: false
         })
         message.success('运行安全配置已保存，下一次更新或重启组件后生效')
@@ -1152,7 +1165,10 @@ export default class ComponentSecurityReport extends Component {
       runtimeSecurityLoading,
       runtimeSecuritySaving
     } = this.state
-    const capabilitySelectOptions = capabilityOptions.map(item => (
+    const addCapabilitySelectOptions = addCapabilityOptions.map(item => (
+      <Select.Option key={item} value={item}>{item}</Select.Option>
+    ))
+    const dropCapabilitySelectOptions = capabilityOptions.map(item => (
       <Select.Option key={item} value={item}>{item}</Select.Option>
     ))
     return (
@@ -1207,8 +1223,41 @@ export default class ComponentSecurityReport extends Component {
                 onChange={checked => this.updateRuntimeSecurityField('allowPrivilegeEscalation', !checked)}
               />
             </div>
+            <div className={styles.editorRow}>
+              <div>
+                <strong>Seccomp RuntimeDefault</strong>
+                <span>启用默认系统调用过滤策略。</span>
+              </div>
+              <Switch
+                checked={runtimeSecurityConfig.seccompRuntimeDefault}
+                disabled={runtimeSecuritySaving}
+                onChange={checked => this.updateRuntimeSecurityField('seccompRuntimeDefault', checked)}
+              />
+            </div>
           </div>
           <Form layout="vertical" className={styles.inlineForm}>
+            <Form.Item label="运行 UID">
+              <InputNumber
+                min={10001}
+                precision={0}
+                value={runtimeSecurityConfig.runAsUser ? Number(runtimeSecurityConfig.runAsUser) : undefined}
+                placeholder="10001"
+                disabled={runtimeSecuritySaving}
+                onChange={value => this.updateRuntimeSecurityField('runAsUser', value)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
+            <Form.Item label="运行 GID">
+              <InputNumber
+                min={10001}
+                precision={0}
+                value={runtimeSecurityConfig.runAsGroup ? Number(runtimeSecurityConfig.runAsGroup) : undefined}
+                placeholder="10001"
+                disabled={runtimeSecuritySaving}
+                onChange={value => this.updateRuntimeSecurityField('runAsGroup', value)}
+                style={{ width: '100%' }}
+              />
+            </Form.Item>
             <Form.Item label="允许的 capabilities">
               <Select
                 mode="tags"
@@ -1217,7 +1266,7 @@ export default class ComponentSecurityReport extends Component {
                 onChange={value => this.updateRuntimeSecurityField('capabilitiesAdd', value)}
                 style={{ width: '100%' }}
               >
-                {capabilitySelectOptions}
+                {addCapabilitySelectOptions}
               </Select>
             </Form.Item>
             <Form.Item label="丢弃的 capabilities">
@@ -1228,7 +1277,7 @@ export default class ComponentSecurityReport extends Component {
                 onChange={value => this.updateRuntimeSecurityField('capabilitiesDrop', value)}
                 style={{ width: '100%' }}
               >
-                {capabilitySelectOptions}
+                {dropCapabilitySelectOptions}
               </Select>
             </Form.Item>
           </Form>

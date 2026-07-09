@@ -3,6 +3,9 @@ const defaultRuntimeSecurityConfig = {
   privileged: true,
   readOnlyRootFilesystem: false,
   allowPrivilegeEscalation: true,
+  runAsUser: '',
+  runAsGroup: '',
+  seccompRuntimeDefault: false,
   capabilitiesAdd: [],
   capabilitiesDrop: []
 }
@@ -14,12 +17,25 @@ const boolKeys = [
   'allowPrivilegeEscalation'
 ]
 
+const securityIdentityKeys = ['runAsUser', 'runAsGroup']
+
 const cloneConfig = config => ({
   ...defaultRuntimeSecurityConfig,
   ...(config || {}),
+  runAsUser: normalizePositiveIntegerString(config && config.runAsUser),
+  runAsGroup: normalizePositiveIntegerString(config && config.runAsGroup),
+  seccompRuntimeDefault: Boolean(config && config.seccompRuntimeDefault),
   capabilitiesAdd: normalizeStringArray(config && config.capabilitiesAdd, defaultRuntimeSecurityConfig.capabilitiesAdd),
   capabilitiesDrop: normalizeStringArray(config && config.capabilitiesDrop, defaultRuntimeSecurityConfig.capabilitiesDrop)
 })
+
+const normalizePositiveIntegerString = value => {
+  const normalized = String(value === undefined || value === null ? '' : value).trim()
+  if (!/^\d+$/.test(normalized)) {
+    return ''
+  }
+  return Number(normalized) > 0 ? normalized : ''
+}
 
 const normalizeStringArray = (value, fallback = []) => {
   const source = Array.isArray(value) ? value : fallback
@@ -46,9 +62,14 @@ const findAttribute = (attributes, name) => {
 
 const parseRuntimeSecurityAttributes = attributes => {
   const securityContext = findAttribute(attributes, 'securityContext')
+  const podSecurityContext = findAttribute(attributes, 'podSecurityContext')
   const legacyPrivileged = findAttribute(attributes, 'privileged')
-  const parsed = parseSecurityContextValue(securityContext && securityContext.attribute_value)
-  const config = cloneConfig(parsed)
+  const containerParsed = parseSecurityContextValue(securityContext && securityContext.attribute_value)
+  const podParsed = parseSecurityContextValue(podSecurityContext && podSecurityContext.attribute_value)
+  const config = cloneConfig({
+    ...containerParsed,
+    ...podParsed
+  })
 
   if (!securityContext && legacyPrivileged) {
     config.privileged = parseBool(legacyPrivileged.attribute_value)
@@ -57,6 +78,7 @@ const parseRuntimeSecurityAttributes = attributes => {
   return {
     config,
     securityContextExists: Boolean(securityContext),
+    podSecurityContextExists: Boolean(podSecurityContext),
     legacyPrivilegedExists: Boolean(legacyPrivileged)
   }
 }
@@ -114,6 +136,25 @@ const parseSecurityContextYaml = raw => {
       listKey = ''
       return
     }
+    const intMatch = trimmed.match(/^(runAsUser|runAsGroup):\s*(\d+)$/)
+    if (intMatch) {
+      result[intMatch[1]] = intMatch[2]
+      section = ''
+      listKey = ''
+      return
+    }
+    if (trimmed === 'seccompProfile:') {
+      section = 'seccompProfile'
+      result.seccompProfile = result.seccompProfile || {}
+      return
+    }
+    if (section === 'seccompProfile') {
+      const seccompTypeMatch = trimmed.match(/^type:\s*([\w-]+)$/)
+      if (seccompTypeMatch) {
+        result.seccompProfile.type = seccompTypeMatch[1]
+        return
+      }
+    }
     if (trimmed === 'capabilities:') {
       section = 'capabilities'
       result.capabilities = result.capabilities || {}
@@ -147,6 +188,15 @@ const normalizeParsedSecurityContext = value => {
       config[key] = parseBool(value[key])
     }
   })
+  securityIdentityKeys.forEach(key => {
+    if (Object.prototype.hasOwnProperty.call(value || {}, key)) {
+      config[key] = normalizePositiveIntegerString(value[key])
+    }
+  })
+  const seccompProfile = value && value.seccompProfile ? value.seccompProfile : {}
+  if (Object.prototype.hasOwnProperty.call(seccompProfile, 'type')) {
+    config.seccompRuntimeDefault = String(seccompProfile.type || '').toLowerCase() === 'runtimedefault'
+  }
   const capabilities = value && value.capabilities ? value.capabilities : {}
   if (Object.prototype.hasOwnProperty.call(capabilities, 'add')) {
     config.capabilitiesAdd = normalizeStringArray(capabilities.add, [])
@@ -163,19 +213,58 @@ const buildRuntimeSecurityAttribute = config => ({
   attribute_value: buildSecurityContextYaml(cloneConfig(config))
 })
 
+const buildPodRuntimeSecurityAttribute = config => ({
+  name: 'podSecurityContext',
+  save_type: 'yaml',
+  attribute_value: buildPodSecurityContextYaml(cloneConfig(config))
+})
+
+const buildRuntimeSecurityAttributes = config => [
+  buildRuntimeSecurityAttribute(config),
+  buildPodRuntimeSecurityAttribute(config)
+]
+
 const buildSecurityContextYaml = config => {
   const lines = [
     `runAsNonRoot: ${Boolean(config.runAsNonRoot)}`,
     `privileged: ${Boolean(config.privileged)}`,
     `readOnlyRootFilesystem: ${Boolean(config.readOnlyRootFilesystem)}`,
-    `allowPrivilegeEscalation: ${Boolean(config.allowPrivilegeEscalation)}`,
-    'capabilities:'
+    `allowPrivilegeEscalation: ${Boolean(config.allowPrivilegeEscalation)}`
   ]
 
+  appendSecurityIdentity(lines, config)
+  appendSeccompProfile(lines, config)
+  lines.push('capabilities:')
   appendCapabilityList(lines, 'drop', config.capabilitiesDrop)
   appendCapabilityList(lines, 'add', config.capabilitiesAdd)
 
   return lines.join('\n')
+}
+
+const buildPodSecurityContextYaml = config => {
+  const lines = [
+    `runAsNonRoot: ${Boolean(config.runAsNonRoot)}`
+  ]
+  appendSecurityIdentity(lines, config)
+  appendSeccompProfile(lines, config)
+  return lines.join('\n')
+}
+
+const appendSecurityIdentity = (lines, config) => {
+  if (config.runAsUser) {
+    lines.push(`runAsUser: ${config.runAsUser}`)
+  }
+  if (config.runAsGroup) {
+    lines.push(`runAsGroup: ${config.runAsGroup}`)
+  }
+}
+
+const appendSeccompProfile = (lines, config) => {
+  if (!config.seccompRuntimeDefault) {
+    return
+  }
+  lines.push('seccompProfile:')
+  lines.push('  type: RuntimeDefault')
 }
 
 const appendCapabilityList = (lines, name, values) => {
@@ -210,6 +299,8 @@ export {
   cloneConfig as cloneRuntimeSecurityConfig,
   parseRuntimeSecurityAttributes,
   buildRuntimeSecurityAttribute,
+  buildPodRuntimeSecurityAttribute,
+  buildRuntimeSecurityAttributes,
   buildSecurityContextYaml,
   isRecordAlreadyExistsError
 }
