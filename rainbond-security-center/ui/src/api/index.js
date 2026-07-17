@@ -1,6 +1,12 @@
 import request from '../utils/request'
 import pluginData from '../pluginData.json'
 import { unwrapConsolePayload } from './consoleResponse'
+import {
+  TEAM_CONTEXT_HEADER,
+  encodeTeamContextHeader,
+  extractEnterpriseId,
+  normalizeTeamContext
+} from './teamContext'
 
 const getRegionName = baseInfo => {
   if (baseInfo && baseInfo.regionName) {
@@ -76,6 +82,7 @@ const getConsoleComponentQuery = (baseInfo = {}, params = {}) => {
     service_alias: firstValue([
       params.service_alias,
       params.app_alias,
+      params.component,
       params.component_alias,
       params.componentID,
       params.component_id,
@@ -124,22 +131,189 @@ const unwrap = response => {
 
 const unwrapConsole = unwrapConsolePayload
 
-export async function fetchPlatformReport(baseInfo) {
+const withTeamContext = (options = {}) => {
+  const encodedContext = encodeTeamContextHeader(options.teamContext)
+  const headers = {
+    ...(options.headers || {})
+  }
+  if (encodedContext) {
+    headers[TEAM_CONTEXT_HEADER] = encodedContext
+  }
+  return {
+    headers
+  }
+}
+
+const refreshParams = options => (options && options.refresh ? { refresh: 1 } : undefined)
+
+const normalizeEnterpriseTeamsResponse = response => {
+  const data = unwrapConsole(response)
+  if (Array.isArray(data)) {
+    return { list: data, strict_scope: true }
+  }
+  return {
+    ...(data || {}),
+    strict_scope: true
+  }
+}
+
+const requestEnterpriseTeams = (enterpriseId, endpoint, query = {}, options = {}) => {
+  const params = {
+    page: 1,
+    page_size: 1000,
+    ...query
+  }
+  if (endpoint === 'myteams') {
+    params.use_region = true
+  }
+  return request(`/console/enterprise/${encodePathPart(enterpriseId)}/${endpoint}`, {
+    method: 'get',
+    params,
+    ...(options.timeout ? { timeout: options.timeout } : {})
+  }).then(normalizeEnterpriseTeamsResponse)
+}
+
+const hasEnterpriseTeamItems = response => normalizeTeamContext(response).teams.length > 0
+
+const mergeEnterpriseTeamResponses = (responses, options = {}) => {
+  const teams = []
+  const indexes = {}
+  const primaryKeys = {}
+  ;(Array.isArray(responses) ? responses : []).forEach((response, responseIndex) => {
+    const isPrimaryResponse = responseIndex === 0
+    normalizeTeamContext(response).teams.forEach(team => {
+      const key = `${team.namespace || ''}\u0000${team.team_name || ''}`
+      if (!key || key === '\u0000') {
+        return
+      }
+      if (isPrimaryResponse) {
+        primaryKeys[key] = true
+      } else if (options.primaryOnly && !primaryKeys[key]) {
+        return
+      }
+      if (indexes[key] === undefined) {
+        indexes[key] = teams.length
+        teams.push(team)
+        return
+      }
+      const currentIndex = indexes[key]
+      const current = teams[currentIndex]
+      const routeTeamName = firstValue([current.route_team_name, team.route_team_name])
+      const merged = {
+        ...team,
+        ...current,
+        team_alias: firstValue([current.team_alias, team.team_alias]),
+        team_display_name: firstValue([current.team_display_name, team.team_display_name]),
+        namespace: firstValue([current.namespace, team.namespace]),
+        team_name: firstValue([current.team_name, team.team_name]),
+        region_name: firstValue([current.region_name, team.region_name])
+      }
+      if (routeTeamName) {
+        merged.route_team_name = routeTeamName
+        delete merged.route_disabled
+      } else if (current.route_disabled === true || team.route_disabled === true) {
+        merged.route_disabled = true
+      }
+      teams[currentIndex] = merged
+    })
+  })
+  return {
+    list: teams,
+    strict_scope: true
+  }
+}
+
+export async function fetchEnterpriseTeams(baseInfo, query = {}) {
+  const enterpriseId = extractEnterpriseId(baseInfo)
+  if (!enterpriseId) {
+    return { list: [], strict_scope: true, missing_enterprise: true }
+  }
+  const teams = await requestEnterpriseTeams(enterpriseId, 'teams', query, { timeout: 60000 })
+  if (!hasEnterpriseTeamItems(teams)) {
+    return teams
+  }
+  const responses = [teams]
+  try {
+    const myTeams = await requestEnterpriseTeams(enterpriseId, 'myteams', query)
+    if (hasEnterpriseTeamItems(myTeams)) {
+      responses.push(myTeams)
+    }
+  } catch (error) {
+    // Keep the enterprise-wide team list as the strict scan scope.
+  }
+  return mergeEnterpriseTeamResponses(responses, { primaryOnly: true })
+}
+
+export async function fetchEnterpriseTeamContext(baseInfo) {
+  return fetchEnterpriseTeams(baseInfo).then(normalizeTeamContext)
+}
+
+const normalizeEnterpriseAppComponentsResponse = response => {
+  const data = unwrapConsole(response)
+  const list = Array.isArray(data)
+    ? data
+    : data && Array.isArray(data.list)
+      ? data.list
+      : data && data.bean && Array.isArray(data.bean.list)
+        ? data.bean.list
+        : []
+  return {
+    list,
+    total: data && (data.total_count || data.total || data.count) ? data.total_count || data.total || data.count : list.length
+  }
+}
+
+export async function fetchEnterpriseAppComponents(baseInfo, appID, query = {}) {
+  const enterpriseId = extractEnterpriseId(baseInfo)
+  if (!enterpriseId || !appID) {
+    return { list: [], total: 0 }
+  }
+  return request(`/console/enterprise/${encodePathPart(enterpriseId)}/app/${encodePathPart(appID)}/components`, {
+    method: 'get',
+    params: {
+      page: 1,
+      page_size: 1000,
+      ...query
+    }
+  }).then(normalizeEnterpriseAppComponentsResponse)
+}
+
+const normalizeConsoleComponentInfoResponse = response => {
+  const data = unwrapConsole(response)
+  const bean = data && data.bean ? data.bean : data
+  return bean && bean.service ? bean.service : bean || {}
+}
+
+export async function fetchConsoleComponentInfo(baseInfo, params = {}) {
+  const query = getConsoleComponentQuery(baseInfo, params)
+  if (!query.team_name || !query.service_alias) {
+    return {}
+  }
+  return request(`${getConsoleComponentPath(baseInfo, params)}/detail`, {
+    method: 'get'
+  }).then(normalizeConsoleComponentInfoResponse)
+}
+
+export async function fetchPlatformReport(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/platform`, {
-    method: 'get'
+    method: 'get',
+    params: refreshParams(options),
+    ...withTeamContext(options)
   }).then(unwrap)
 }
 
-export async function fetchTeamSummaries(baseInfo) {
+export async function fetchTeamSummaries(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/teams`, {
-    method: 'get'
+    method: 'get',
+    ...withTeamContext(options)
   }).then(unwrap)
 }
 
-export async function fetchSecurityIssues(baseInfo, params = {}) {
+export async function fetchSecurityIssues(baseInfo, params = {}, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-issues`, {
     method: 'get',
-    params
+    params,
+    ...withTeamContext(options)
   }).then(unwrap)
 }
 
@@ -241,17 +415,19 @@ export async function deleteComponentK8sAttribute(baseInfo, params = {}, name) {
   }).then(unwrapConsole)
 }
 
-export async function exportSecurityReport(baseInfo) {
+export async function exportSecurityReport(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/export`, {
     method: 'get',
-    responseType: 'blob'
+    responseType: 'blob',
+    ...withTeamContext(options)
   })
 }
 
-export async function startGlobalScan(baseInfo) {
+export async function startGlobalScan(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/scans`, {
     method: 'post',
-    data: { scope: 'global' }
+    data: { scope: 'global' },
+    ...withTeamContext(options)
   }).then(unwrap)
 }
 

@@ -27,4 +27,5 @@ fi
 
 MAIN_JS="$(find "${UI_DIR}/dist" -maxdepth 1 -name 'main*.js' -print | sort)"
 cp "${MAIN_JS}" "${BACKEND_STATIC}/main.js"
-echo "copied ${MAIN_JS} to ${BACKEND_STATIC}/main.js"
+gzip -n -9 -c "${MAIN_JS}" > "${BACKEND_STATIC}/main.js.gz"
+echo "copied ${MAIN_JS} to ${BACKEND_STATIC}/main.js and ${BACKEND_STATIC}/main.js.gz"

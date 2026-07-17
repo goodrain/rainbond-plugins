@@ -1,11 +1,11 @@
 import React, { Component } from 'react'
 import {
+  Alert,
   Badge,
   Button,
   Card,
   Collapse,
   Form,
-  Input,
   InputNumber,
   Modal,
   Select,
@@ -14,11 +14,9 @@ import {
   Table,
   Tabs,
   Tag,
-  Tooltip,
   message
 } from 'antd'
 import {
-  ExclamationCircleFilled,
   PlusOutlined,
   ReloadOutlined,
   SaveOutlined
@@ -47,16 +45,24 @@ import {
   isRecordAlreadyExistsError
 } from './runtimeSecurityConfig'
 import {
+  buildAddRuleOptions as buildNetworkPolicyAddRuleOptions,
   buildAutomaticRules as buildAutomaticDependencyRules,
   buildComponentLabelMap as buildDependencyComponentLabelMap,
   buildNetworkDependencySnapshot,
   getBeanPorts as getDependencyBeanPorts,
   getComponentDisplayName as getDependencyComponentDisplayName,
   getComponentPeer as getDependencyComponentPeer,
-  getComponentPorts as getDependencyComponentPorts,
   normalizePortList as normalizeNetworkPolicyPortList
 } from './networkPolicyDependencies'
 import { buildReportPagination } from './reportPagination'
+import {
+  formatRiskCount,
+  getInactiveTabRiskCount
+} from './reportTabBadges'
+import {
+  buildComponentViewRoute,
+  getRuntimeIssueFixTarget
+} from './runtimeIssueActions'
 
 const {
   SCAN_POLL_INTERVAL_MS,
@@ -85,7 +91,7 @@ const fallbackRuntimeChecks = [
 
 const automaticRuleOrigin = '依赖自动生成'
 const manualRuleOrigin = '手动新增'
-const defaultNetworkPolicyPort = '8080'
+const defaultNetworkPolicyPort = ''
 const capabilityOptions = [
   'ALL',
   'NET_BIND_SERVICE',
@@ -559,6 +565,65 @@ export default class ComponentSecurityReport extends Component {
     this.openSection('securityConfig', this.scrollToConfig)
   }
 
+  buildComponentRoute = target => {
+    const { baseInfo = {} } = this.props
+    const query = this.getQuery()
+    return buildComponentViewRoute({
+      teamName: query.team_name,
+      regionName: query.region_name,
+      appID: firstQueryValue([
+        baseInfo.appID,
+        baseInfo.app_id,
+        baseInfo.groupID,
+        baseInfo.group_id,
+        getPathValue('apps')
+      ]),
+      componentID: firstQueryValue([
+        query.service_alias,
+        baseInfo.service_alias,
+        baseInfo.app_alias,
+        baseInfo.component_alias,
+        baseInfo.componentID,
+        query.service_id
+      ]),
+      tab: target && target.tab,
+      subTab: target && target.subTab,
+      refresh: Date.now()
+    })
+  }
+
+  openComponentRoute = target => {
+    const route = this.buildComponentRoute(target)
+    if (!route) {
+      message.warning('无法定位组件配置页面，请从组件视图进入对应配置')
+      return
+    }
+    if (typeof this.props.jumpRouter === 'function') {
+      this.props.jumpRouter(route)
+      return
+    }
+    if (typeof window !== 'undefined' && window.location) {
+      if ((window.location.hash || '').indexOf('#/') === 0) {
+        window.location.hash = route
+        return
+      }
+      window.location.href = route
+    }
+  }
+
+  handleRuntimeFix = record => {
+    if (record && record.severity === 'safe') {
+      message.info('该检查项已满足安全要求')
+      return
+    }
+    const target = getRuntimeIssueFixTarget(record)
+    if (target.kind === 'route') {
+      this.openComponentRoute(target)
+      return
+    }
+    this.openRuntimeConfig()
+  }
+
   loadRuntimeSecurityConfig = (showLoading = true) => {
     if (showLoading) {
       this.setState({ runtimeSecurityLoading: true })
@@ -815,11 +880,11 @@ export default class ComponentSecurityReport extends Component {
       this.loadNetworkDependencies(false)
     ])
       .then(([response, dependencySnapshot]) => {
-        const componentLabels = this.buildComponentLabelMap(response.list)
         const currentPortOptions = dependencySnapshot.currentPortOptions.length > 0
           ? dependencySnapshot.currentPortOptions
           : this.state.currentPortOptions
-        const addRuleOptions = this.buildAddRuleOptions(response.list, direction, currentPortOptions)
+        const addRuleOptions = this.buildAddRuleOptions(response, direction, currentPortOptions)
+        const componentLabels = this.buildComponentLabelMap(response)
         this.setState(prev => ({
           addRuleOptions,
           addRuleOptionsLoading: false,
@@ -837,26 +902,7 @@ export default class ComponentSecurityReport extends Component {
   }
 
   buildAddRuleOptions = (items, direction, currentPortOptions) => {
-    const seen = new Set()
-    return (Array.isArray(items) ? items : []).reduce((options, item) => {
-      const value = this.getComponentPeer(item)
-      if (!value || seen.has(value)) {
-        return options
-      }
-      const label = this.getComponentDisplayName(item)
-      const groupName = item.group_name || ''
-      const serviceAlias = item.service_alias || ''
-      seen.add(value)
-      options.push({
-        value,
-        label,
-        groupName,
-        serviceAlias,
-        ports: direction === 'in' ? currentPortOptions : getDependencyComponentPorts(item),
-        searchText: [label, serviceAlias, groupName, value].filter(Boolean).join(' ')
-      })
-      return options
-    }, [])
+    return buildNetworkPolicyAddRuleOptions(items, direction, currentPortOptions)
   }
 
   getAddRulePortOptions = (direction, option) => {
@@ -881,8 +927,14 @@ export default class ComponentSecurityReport extends Component {
       message.warning('请选择组件')
       return
     }
+    if (addRulePeerInfo && Array.isArray(addRulePeerInfo.ports) && addRulePeerInfo.ports.length === 0) {
+      message.warning(addRuleDirection === 'in'
+        ? '当前组件暂无可选端口，请先为当前组件配置端口'
+        : '所选组件暂无可选端口，请先为该组件配置端口')
+      return
+    }
     if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-      message.warning('请输入 1-65535 的端口')
+      message.warning('请选择 1-65535 的端口')
       return
     }
     const exists = this.getEffectiveRules(addRuleDirection).some(
@@ -946,7 +998,7 @@ export default class ComponentSecurityReport extends Component {
       addRulePeer: value,
       addRulePeerInfo: option,
       addRulePortOptions: portOptions,
-      addRulePort: portOptions.length > 0 ? String(portOptions[0]) : defaultNetworkPolicyPort
+      addRulePort: portOptions.length > 0 ? String(portOptions[0]) : ''
     })
   }
 
@@ -971,8 +1023,9 @@ export default class ComponentSecurityReport extends Component {
     const runtimeIssues = this.getIssues('runtime')
     if (runtimeIssues.length > 0) {
       return runtimeIssues.map(item => ({
+        ...item,
         id: item.id,
-        name: item.cve,
+        name: item.title || item.cve || item.package_name,
         status: '未通过',
         severity: item.severity,
         action: item.suggestion || '查看修复建议',
@@ -1123,16 +1176,21 @@ export default class ComponentSecurityReport extends Component {
     </div>
   )
 
-  renderRuntimeTab = () => {
-    const hasCriticalRuntimeRisk = this.getRuntimeIssues().some(item => item.severity === 'critical')
+  renderReportTab = (key, label, issues) => {
+    const highPriorityCount = getInactiveTabRiskCount(key, this.state.reportTab, issues)
     return (
       <span className={styles.reportTabLabel}>
-        运行安全
-        {hasCriticalRuntimeRisk && (
-          <Tooltip title="运行安全存在严重风险">
-            <ExclamationCircleFilled className={styles.runtimeWarningIcon} />
-          </Tooltip>
-        )}
+        <span className={styles.reportTabTitleWrap}>
+          <span className={styles.reportTabTitle}>{label}</span>
+          {highPriorityCount > 0 && (
+            <span
+              className={styles.reportTabRiskBadge}
+              title={`${label}：${formatRiskCount(highPriorityCount)} 个严重+高危问题`}
+            >
+              <strong>{formatRiskCount(highPriorityCount)}</strong>
+            </span>
+          )}
+        </span>
       </span>
     )
   }
@@ -1309,10 +1367,13 @@ export default class ComponentSecurityReport extends Component {
       addRuleOptionsLoading,
       networkPolicySaving
     } = this.state
+    const portPlaceholder = addRulePeer
+      ? (addRulePortOptions.length > 0 ? '选择端口' : '暂无可选端口')
+      : '先选择组件'
     return (
       <div className={styles.inlineAddRule}>
-        <Form layout="inline">
-          <Form.Item label={direction === 'in' ? '来源组件' : '目标组件'}>
+        <Form layout="vertical" className={styles.addRuleForm}>
+          <Form.Item className={styles.addRuleComponentItem} label={direction === 'in' ? '来源组件' : '目标组件'}>
             <Select
               showSearch
               value={addRulePeer || undefined}
@@ -1320,63 +1381,60 @@ export default class ComponentSecurityReport extends Component {
               loading={addRuleOptionsLoading}
               disabled={networkPolicySaving}
               onChange={this.handleAddRulePeerChange}
+              optionLabelProp="labelText"
               filterOption={(input, option) =>
                 String(option && option.searchText ? option.searchText : '')
                   .toLowerCase()
                   .includes(input.toLowerCase())
               }
               notFoundContent={addRuleOptionsLoading ? '加载中' : '暂无可选组件'}
-              style={{ width: 220 }}
+              style={{ width: '100%' }}
             >
               {addRuleOptions.map(option => (
                 <Select.Option
                   key={option.value}
                   value={option.value}
+                  labelText={option.displayLabel || option.label || option.value}
                   searchText={option.searchText}
                 >
                   <div className={styles.componentOption}>
-                    <strong>{option.label || option.value}</strong>
-                    <span>{[option.groupName, option.serviceAlias || option.value].filter(Boolean).join(' / ')}</span>
+                    <strong title={option.displayLabel || option.label || option.value}>
+                      {option.label || option.value}
+                    </strong>
+                    <span title={option.secondaryLabel || option.value}>
+                      {option.secondaryLabel || option.value}
+                    </span>
                   </div>
                 </Select.Option>
               ))}
             </Select>
           </Form.Item>
-          <Form.Item label="端口">
-            {addRulePortOptions.length > 0 ? (
-              <Select
-                value={addRulePort || undefined}
-                disabled={networkPolicySaving}
-                onChange={this.handleAddRulePortChange}
-                style={{ width: 100 }}
-              >
-                {addRulePortOptions.map(port => (
-                  <Select.Option key={port} value={String(port)}>{port}</Select.Option>
-                ))}
-              </Select>
-            ) : (
-              <Input
-                value={addRulePort}
-                disabled={networkPolicySaving}
-                onChange={this.handleAddRulePortChange}
-                style={{ width: 100 }}
-              />
-            )}
+          <Form.Item className={styles.addRulePortItem} label="端口">
+            <Select
+              value={addRulePort || undefined}
+              placeholder={portPlaceholder}
+              disabled={networkPolicySaving || !addRulePeer || addRulePortOptions.length === 0}
+              onChange={this.handleAddRulePortChange}
+              notFoundContent="暂无可选端口"
+              style={{ width: '100%' }}
+            >
+              {addRulePortOptions.map(port => (
+                <Select.Option key={port} value={String(port)}>{port}</Select.Option>
+              ))}
+            </Select>
           </Form.Item>
-          <Form.Item>
+          <div className={styles.addRuleActions}>
             <Button size="small" disabled={networkPolicySaving} onClick={this.closeAddRule}>取消</Button>
-          </Form.Item>
-          <Form.Item>
             <Button
               size="small"
               type="primary"
               loading={networkPolicySaving}
-              disabled={addRuleOptionsLoading}
+              disabled={addRuleOptionsLoading || !addRulePeer || !addRulePort || addRulePortOptions.length === 0}
               onClick={this.addPolicyRule}
             >
               新增
             </Button>
-          </Form.Item>
+          </div>
         </Form>
       </div>
     )
@@ -1386,6 +1444,7 @@ export default class ComponentSecurityReport extends Component {
     const { report } = this.state
     const imageIssues = this.getImageIssues()
     const runtimeChecks = this.getRuntimeIssues()
+    const runtimeCriticalCount = runtimeChecks.filter(item => item.severity === 'critical').length
     const firstImage = imageIssues.find(item => item.image)
     const imageSummary = summarizeIssues(imageIssues)
     return (
@@ -1413,6 +1472,15 @@ export default class ComponentSecurityReport extends Component {
           <strong>详细检测报告</strong>
           <span>最近检测：{report && report.scan_trust ? report.scan_trust.last_finished_at : '-'}</span>
         </div>
+        {runtimeCriticalCount > 0 && (
+          <Alert
+            className={styles.runtimeRiskAlert}
+            type="error"
+            showIcon
+            message={`运行安全存在 ${runtimeCriticalCount} 个严重问题`}
+            description="请优先查看运行安全页签并处理严重配置、权限或暴露面问题。"
+          />
+        )}
         <Tabs
           activeKey={this.state.reportTab}
           onChange={this.switchReportTab}
@@ -1420,7 +1488,7 @@ export default class ComponentSecurityReport extends Component {
           items={[
             {
               key: 'image',
-              label: '镜像安全',
+              label: this.renderReportTab('image', '镜像安全', imageIssues),
               children: (
                 <React.Fragment>
                   <div className={styles.imageMeta}>
@@ -1441,7 +1509,7 @@ export default class ComponentSecurityReport extends Component {
             },
             {
               key: 'runtime',
-              label: this.renderRuntimeTab(),
+              label: this.renderReportTab('runtime', '运行安全', runtimeChecks),
               children: (
                 <Table
                   rowKey="id"
@@ -1496,7 +1564,7 @@ export default class ComponentSecurityReport extends Component {
           <Button
             size="small"
             type={record.severity === 'safe' ? 'default' : 'primary'}
-            onClick={record.severity === 'safe' ? () => message.info('该检查项已满足安全要求') : this.openRuntimeConfig}
+            onClick={() => this.handleRuntimeFix(record)}
           >
             {record.severity === 'safe' ? '查看' : '修复'}
           </Button>

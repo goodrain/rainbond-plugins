@@ -98,6 +98,39 @@ const getComponentPorts = item => {
   ])
 }
 
+const getComponentAlias = item => {
+  if (!item) {
+    return ''
+  }
+  return String(firstValue([
+    item.service_alias,
+    item.app_alias,
+    item.component_alias,
+    item.k8s_component_name,
+    item.service_name,
+    item.name,
+    item.service_id
+  ]) || '').trim()
+}
+
+const getComponentApplicationName = item => {
+  if (!item) {
+    return ''
+  }
+  return String(firstValue([
+    item.group_name,
+    item.groupName,
+    item.application_name,
+    item.applicationName,
+    item.app_name,
+    item.appName,
+    item.group_alias,
+    item.groupAlias,
+    item.group_id,
+    item.groupID
+  ]) || '').trim()
+}
+
 const getCurrentComponentPorts = portsResponse => {
   const listPorts = getResponseList(portsResponse).map(getComponentPorts)
   return normalizePortList([
@@ -153,10 +186,19 @@ const getComponentDisplayName = item => {
   ]) || '').trim()
 }
 
+const getComponentQualifiedDisplayName = item => {
+  const displayName = getComponentDisplayName(item)
+  const appName = getComponentApplicationName(item)
+  if (displayName && appName && displayName !== appName) {
+    return `${displayName}（${appName}）`
+  }
+  return displayName || appName
+}
+
 const buildComponentLabelMap = items => {
   return getResponseList(items).reduce((labels, item) => {
     const peer = getComponentPeer(item)
-    const label = getComponentDisplayName(item)
+    const label = getComponentQualifiedDisplayName(item)
     if (peer && label) {
       labels[peer] = label
     }
@@ -176,7 +218,7 @@ const buildAutomaticRules = (items, direction, fixedPorts) => {
   const sourceItems = getResponseList(items)
   sourceItems.forEach(item => {
     const peer = getComponentPeer(item)
-    const displayName = getComponentDisplayName(item)
+    const displayName = getComponentQualifiedDisplayName(item)
     const ports = direction === 'in'
       ? (normalizePortList(fixedPorts).length > 0 ? normalizePortList(fixedPorts) : getInboundFallbackPorts(item))
       : getComponentPorts(item)
@@ -195,6 +237,50 @@ const buildAutomaticRules = (items, direction, fixedPorts) => {
     })
   })
   return rules
+}
+
+const buildAddRuleOptions = (items, direction, currentPortOptions) => {
+  const seen = new Set()
+  const currentPorts = normalizePortList(currentPortOptions)
+  return getResponseList(items)
+    .reduce((options, item) => {
+      const value = getComponentPeer(item)
+      if (!value || seen.has(value)) {
+        return options
+      }
+      const label = getComponentDisplayName(item) || value
+      const appName = getComponentApplicationName(item)
+      const serviceAlias = getComponentAlias(item)
+      const displayLabel = getComponentQualifiedDisplayName(item) || value
+      const secondaryLabel = [
+        appName ? `应用：${appName}` : '',
+        serviceAlias && serviceAlias !== label && serviceAlias !== value ? `组件：${serviceAlias}` : '',
+        value && value !== serviceAlias && value !== label ? `ID：${value}` : ''
+      ].filter(Boolean).join(' / ')
+      const ports = direction === 'in' ? currentPorts : getComponentPorts(item)
+      seen.add(value)
+      options.push({
+        value,
+        label,
+        displayLabel,
+        appName,
+        groupName: appName,
+        serviceAlias,
+        secondaryLabel,
+        ports,
+        searchText: [label, displayLabel, appName, serviceAlias, value, ports.join(' ')]
+          .filter(Boolean)
+          .join(' ')
+      })
+      return options
+    }, [])
+    .sort((left, right) => {
+      const appCompare = String(left.appName || '').localeCompare(String(right.appName || ''), 'zh-CN')
+      if (appCompare !== 0) {
+        return appCompare
+      }
+      return String(left.label || left.value).localeCompare(String(right.label || right.value), 'zh-CN')
+    })
 }
 
 const buildNetworkDependencySnapshot = (dependencies = {}, reverseDependencies = {}, portsResponse = {}) => {
@@ -219,13 +305,17 @@ const buildNetworkDependencySnapshot = (dependencies = {}, reverseDependencies =
 }
 
 export {
+  buildAddRuleOptions,
   buildAutomaticRules,
   buildComponentLabelMap,
   buildNetworkDependencySnapshot,
   getBeanPorts,
+  getComponentAlias,
+  getComponentApplicationName,
   getComponentDisplayName,
   getComponentPeer,
   getComponentPorts,
+  getComponentQualifiedDisplayName,
   getResponseList,
   normalizePortList
 }

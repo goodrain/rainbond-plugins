@@ -235,17 +235,110 @@
 }
 
 .reportTabs {
+  margin-top: 8px;
+
   :global {
     .rbd-security-ant-tabs-nav {
-      margin-bottom: 14px;
+      margin-bottom: 16px;
+    }
+
+    .rbd-security-ant-tabs-nav::before {
+      border-bottom: 1px solid #e5e7eb;
+    }
+
+    .rbd-security-ant-tabs-nav-wrap {
+      flex: 1;
+    }
+
+    .rbd-security-ant-tabs-nav-list {
+      display: flex;
+      width: 100%;
+    }
+
+    .rbd-security-ant-tabs-tab {
+      flex: 1 1 0;
+      justify-content: center;
+      height: 56px;
+      margin: 0;
+      padding: 0 16px;
+      border-radius: 8px 8px 0 0;
+      transition: background-color 0.16s ease, color 0.16s ease;
+    }
+
+    .rbd-security-ant-tabs-tab + .rbd-security-ant-tabs-tab {
+      margin: 0;
+    }
+
+    .rbd-security-ant-tabs-tab:hover {
+      background: #f5f7fa;
+    }
+
+    .rbd-security-ant-tabs-tab:active {
+      background: #eef4ff;
+    }
+
+    .rbd-security-ant-tabs-tab-btn {
+      display: flex;
+      justify-content: center;
+      width: 100%;
+    }
+
+    .rbd-security-ant-tabs-ink-bar {
+      height: 3px;
+      border-radius: 999px 999px 0 0;
+      background: #1677ff;
     }
   }
 }
 
-.reportTabLabel {
+.reportTabLabel,
+.reportTabTitleWrap {
   display: inline-flex;
-  gap: 6px;
   align-items: center;
+}
+
+.reportTabTitleWrap {
+  gap: 10px;
+}
+
+.reportTabTitle {
+  color: #595959;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.reportTabs :global(.rbd-security-ant-tabs-tab-active) .reportTabTitle {
+  color: #1677ff;
+  font-weight: 600;
+}
+
+.reportTabLabel {
+  white-space: nowrap;
+}
+
+.reportTabRiskBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 20px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff2f0;
+  color: #ff4d4f;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.reportTabRiskBadge strong {
+  color: inherit;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .issueDetailBody {
@@ -347,6 +440,11 @@
   line-height: 1;
 }
 
+.runtimeRiskAlert {
+  margin-bottom: 14px;
+  border-radius: 8px;
+}
+
 .runtimeConfigHeader {
   margin-bottom: 12px;
 }
@@ -412,9 +510,38 @@
   background: rgba(21, 90, 239, 0.04);
 }
 
+.addRuleForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px auto;
+  gap: 8px;
+  align-items: end;
+
+  :global {
+    .rbd-security-ant-form-item {
+      min-width: 0;
+      margin-bottom: 0;
+    }
+  }
+}
+
+.addRuleComponentItem,
+.addRulePortItem {
+  min-width: 0;
+}
+
+.addRuleActions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-bottom: 1px;
+  white-space: nowrap;
+}
+
 .componentOption {
   display: grid;
+  gap: 2px;
   min-width: 0;
+  line-height: 20px;
 }
 
 .componentOption strong {
@@ -449,6 +576,10 @@
 @media (max-width: 768px) {
   .reportDetailTitle,
   .policyRule {
+    grid-template-columns: 1fr;
+  }
+
+  .addRuleForm {
     grid-template-columns: 1fr;
   }
 

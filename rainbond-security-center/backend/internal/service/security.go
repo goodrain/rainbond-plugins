@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ type SecurityService interface {
 	GetComponentReport(context.Context, model.ComponentReportQuery) (model.ComponentReport, error)
 	GetComponentNetworkPolicy(context.Context, model.ComponentNetworkPolicyQuery) (model.ComponentNetworkPolicy, error)
 	UpdateComponentNetworkPolicy(context.Context, model.ComponentNetworkPolicyUpdate) (model.ComponentNetworkPolicy, error)
+	SyncComponentNetworkPolicyDependencies(context.Context, model.ComponentNetworkPolicyDependencySync) (model.ComponentNetworkPolicy, error)
 	StartScan(context.Context, model.ScanRequest) (model.ScanTask, error)
 	ListScanHistory(context.Context) (model.ScanHistory, error)
 	GetConfig(context.Context) (model.SecurityConfig, error)
@@ -46,11 +48,15 @@ func (s *MockSecurityService) GetPlatformReport(ctx context.Context) (model.Plat
 
 	summary := model.SeveritySummary{Critical: 10, High: 49, Medium: 112, Low: 67}
 	summary.Total = summary.Critical + summary.High + summary.Medium + summary.Low
+	score, scoreDetail := calculateScoreWithDetail(summary, 94, 142)
 	accessStatus, accessPrimary, accessSecondary, accessFooter := accessDomainMetrics(s.config)
 	return model.PlatformReport{
-		Score:           calculateScore(summary, 94, 142),
+		Score:           score,
 		ScoreLevel:      "风险偏高",
+		ScoreDetail:     scoreDetail,
 		Summary:         summary,
+		ImageSummary:    model.SeveritySummary{Total: 126, Critical: 10, High: 49, Medium: 0, Low: 67},
+		RuntimeSummary:  model.SeveritySummary{Total: 112, Medium: 112},
 		CoveredImages:   94,
 		CoveredServices: 142,
 		NetworkPolicies: 142,
@@ -61,9 +67,9 @@ func (s *MockSecurityService) GetPlatformReport(ctx context.Context) (model.Plat
 				Title:       "镜像安全",
 				Description: "基础镜像与业务镜像依赖巡检",
 				Status:      "存在风险",
-				Primary:     model.Metric{Label: "覆盖镜像", Value: "94"},
-				Secondary:   model.Metric{Label: "高优先级风险", Value: "59"},
-				Footer:      "严重 10 / 高危 49 / 低危 67",
+				Primary:     model.Metric{Label: "总问题数", Value: "126"},
+				Secondary:   model.Metric{Label: "严重+高危问题", Value: "59"},
+				Footer:      "覆盖镜像 94 / 严重 10 / 高危 49 / 中危 0 / 低危 67",
 				Color:       "orange",
 			},
 			{
@@ -71,9 +77,9 @@ func (s *MockSecurityService) GetPlatformReport(ctx context.Context) (model.Plat
 				Title:       "运行安全",
 				Description: "运行资源、服务依赖与暴露面识别",
 				Status:      "持续巡检",
-				Primary:     model.Metric{Label: "覆盖资源", Value: "142"},
-				Secondary:   model.Metric{Label: "风险资源", Value: "115"},
-				Footer:      "风险资源 115 / 中危 112 / 影响团队 5",
+				Primary:     model.Metric{Label: "总问题数", Value: "112"},
+				Secondary:   model.Metric{Label: "严重+高危问题", Value: "0"},
+				Footer:      "覆盖资源 142 / 严重 0 / 高危 0 / 中危 112 / 影响团队 5",
 				Color:       "purple",
 			},
 			{
@@ -126,6 +132,8 @@ func (s *MockSecurityService) ListIssues(ctx context.Context, query model.IssueQ
 	}
 
 	filtered := make([]model.SecurityIssue, 0)
+	componentQuery := strings.ToLower(strings.TrimSpace(query.Component))
+	keywordQuery := strings.ToLower(strings.TrimSpace(query.Keyword))
 	severityQuery := normalizeSeverity(query.Severity)
 	issueTypeQuery := normalizeIssueType(query.IssueType)
 	for _, issue := range securityIssues() {
@@ -138,7 +146,10 @@ func (s *MockSecurityService) ListIssues(ctx context.Context, query model.IssueQ
 		if issueTypeQuery != "" && issue.IssueType != issueTypeQuery {
 			continue
 		}
-		if query.Component != "" && !strings.Contains(strings.ToLower(issue.Component), strings.ToLower(query.Component)) {
+		if componentQuery != "" && !strings.Contains(strings.ToLower(issue.Component), componentQuery) {
+			continue
+		}
+		if keywordQuery != "" && !issueMatchesKeyword(issue, keywordQuery) {
 			continue
 		}
 		if severityQuery != "" && issue.Severity != severityQuery {
@@ -169,6 +180,28 @@ func (s *MockSecurityService) ListIssues(ctx context.Context, query model.IssueQ
 		end = total
 	}
 	return model.IssueList{Total: total, Items: filtered[start:end]}, nil
+}
+
+func issueMatchesKeyword(issue model.SecurityIssue, keyword string) bool {
+	if keyword == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(issueKeywordText(issue)), keyword)
+}
+
+func issueKeywordText(issue model.SecurityIssue) string {
+	return strings.Join([]string{
+		issue.CVE,
+		issue.Title,
+		issue.PackageName,
+		issue.IssueType,
+		issue.Severity,
+		issue.Description,
+		issue.InstalledVersion,
+		issue.FixedVersion,
+		issue.Suggestion,
+		issue.PrimaryURL,
+	}, " ")
 }
 
 func (s *MockSecurityService) GetComponentReport(ctx context.Context, query model.ComponentReportQuery) (model.ComponentReport, error) {
@@ -245,6 +278,25 @@ func (s *MockSecurityService) UpdateComponentNetworkPolicy(ctx context.Context, 
 	}, nil
 }
 
+func (s *MockSecurityService) SyncComponentNetworkPolicyDependencies(ctx context.Context, sync model.ComponentNetworkPolicyDependencySync) (model.ComponentNetworkPolicy, error) {
+	select {
+	case <-ctx.Done():
+		return model.ComponentNetworkPolicy{}, ctx.Err()
+	default:
+	}
+
+	return model.ComponentNetworkPolicy{
+		TeamName:      sync.Query.TeamName,
+		RegionName:    sync.Query.RegionName,
+		ServiceAlias:  sync.Query.ServiceAlias,
+		ServiceID:     sync.Query.ServiceID,
+		Component:     sync.Query.ServiceAlias,
+		Enabled:       true,
+		InboundRules:  sync.InboundRules,
+		OutboundRules: sync.OutboundRules,
+	}, nil
+}
+
 func (s *MockSecurityService) StartScan(ctx context.Context, req model.ScanRequest) (model.ScanTask, error) {
 	select {
 	case <-ctx.Done():
@@ -308,19 +360,50 @@ func scanTrust() model.ScanTrust {
 }
 
 func calculateScore(summary model.SeveritySummary, images, services int) int {
+	score, _ := calculateScoreWithDetail(summary, images, services)
+	return score
+}
+
+func calculateScoreWithDetail(summary model.SeveritySummary, images, services int) (int, model.ScoreDetail) {
 	assetCount := images + services
 	if assetCount <= 0 {
 		assetCount = 1
 	}
-	riskDensity := float64(summary.Critical*10+summary.High*4+summary.Medium*2+summary.Low) / float64(assetCount)
-	score := 92 - int(riskDensity*8)
-	if score < 28 {
-		return 28
+	weightedRisk := summary.Critical*2 + summary.High
+	riskDensity := float64(weightedRisk) / float64(assetCount)
+	deductionFactor := 10
+	deduction := 0
+	if weightedRisk > 0 {
+		deduction = int(math.Ceil(riskDensity * float64(deductionFactor)))
 	}
-	if score > 96 {
-		return 96
+	if deduction > 100 {
+		deduction = 100
 	}
-	return score
+	score := 100 - deduction
+	if score < 0 {
+		score = 0
+	}
+	if score > 100 {
+		score = 100
+	}
+	return score, model.ScoreDetail{
+		Formula:         "满分 100；仅严重和高危参与扣分。风险点数 = 严重×2 + 高危×1；扣分 = 风险点数 ÷ 资产数 × 10，向上取整；最终分 = 100 - 扣分，并限制在 0-100 分",
+		BaseScore:       100,
+		MinScore:        0,
+		MaxScore:        100,
+		AssetCount:      assetCount,
+		WeightedRisk:    weightedRisk,
+		DeductionFactor: deductionFactor,
+		Deduction:       deduction,
+		RiskDensity:     float64(int(riskDensity*100)) / 100,
+		SeverityWeights: model.SeverityWeights{
+			Critical: 2,
+			High:     1,
+			Medium:   0,
+			Low:      0,
+		},
+		Description: "评分只关注严重和高危问题，中危和低危只进入问题统计，不参与扣分。",
+	}
 }
 
 func summarizeIssues(issues []model.SecurityIssue) model.SeveritySummary {
@@ -339,6 +422,16 @@ func summarizeIssues(issues []model.SecurityIssue) model.SeveritySummary {
 	}
 	summary.Total = summary.Critical + summary.High + summary.Medium + summary.Low
 	return summary
+}
+
+func summarizeIssuesByType(issues []model.SecurityIssue, issueType string) model.SeveritySummary {
+	filtered := make([]model.SecurityIssue, 0, len(issues))
+	for _, issue := range issues {
+		if issue.IssueType == issueType {
+			filtered = append(filtered, issue)
+		}
+	}
+	return summarizeIssues(filtered)
 }
 
 func fallback(value, replacement string) string {

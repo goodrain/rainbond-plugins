@@ -8,6 +8,39 @@ type SeveritySummary struct {
 	Low      int `json:"low"`
 }
 
+type SeverityWeights struct {
+	Critical int `json:"critical"`
+	High     int `json:"high"`
+	Medium   int `json:"medium"`
+	Low      int `json:"low"`
+}
+
+type ScoreDetail struct {
+	Formula         string          `json:"formula"`
+	BaseScore       int             `json:"base_score"`
+	MinScore        int             `json:"min_score"`
+	MaxScore        int             `json:"max_score"`
+	AssetCount      int             `json:"asset_count"`
+	WeightedRisk    int             `json:"weighted_risk"`
+	DeductionFactor int             `json:"deduction_factor"`
+	Deduction       int             `json:"deduction"`
+	RiskDensity     float64         `json:"risk_density"`
+	SeverityWeights SeverityWeights `json:"severity_weights"`
+	Description     string          `json:"description"`
+}
+
+type TeamIdentity struct {
+	TeamName        string `json:"team_name"`
+	TeamAlias       string `json:"team_alias,omitempty"`
+	TeamDisplayName string `json:"team_display_name,omitempty"`
+	Namespace       string `json:"namespace"`
+}
+
+type TeamScope struct {
+	Teams  []TeamIdentity `json:"teams"`
+	Strict bool           `json:"strict,omitempty"`
+}
+
 type ScanTrust struct {
 	Status         string `json:"status"`
 	LastFinishedAt string `json:"last_finished_at"`
@@ -35,7 +68,10 @@ type Metric struct {
 type PlatformReport struct {
 	Score           int              `json:"score"`
 	ScoreLevel      string           `json:"score_level"`
+	ScoreDetail     ScoreDetail      `json:"score_detail"`
 	Summary         SeveritySummary  `json:"summary"`
+	ImageSummary    SeveritySummary  `json:"image_summary"`
+	RuntimeSummary  SeveritySummary  `json:"runtime_summary"`
 	CoveredImages   int              `json:"covered_images"`
 	CoveredServices int              `json:"covered_services"`
 	NetworkPolicies int              `json:"network_policies"`
@@ -47,6 +83,7 @@ type PlatformReport struct {
 type TeamSummary struct {
 	Rank            int             `json:"rank"`
 	TeamName        string          `json:"team_name"`
+	TeamDisplayName string          `json:"team_display_name,omitempty"`
 	RegionName      string          `json:"region_name"`
 	Total           int             `json:"total"`
 	CoveredImages   int             `json:"covered_images"`
@@ -59,38 +96,47 @@ type TeamSummaryList struct {
 }
 
 type SecurityIssue struct {
-	ID               string                  `json:"id"`
-	CVE              string                  `json:"cve"`
-	PackageName      string                  `json:"package_name"`
-	IssueType        string                  `json:"issue_type"`
-	Image            string                  `json:"image"`
-	TeamName         string                  `json:"team_name"`
-	TeamNames        []string                `json:"team_names,omitempty"`
-	TeamCount        int                     `json:"team_count,omitempty"`
-	RegionName       string                  `json:"region_name"`
-	Severity         string                  `json:"severity"`
-	Count            int                     `json:"count"`
-	Component        string                  `json:"component"`
-	Title            string                  `json:"title,omitempty"`
-	Description      string                  `json:"description,omitempty"`
-	ResourceName     string                  `json:"resource_name,omitempty"`
-	ResourceCount    int                     `json:"resource_count,omitempty"`
-	Resources        []SecurityIssueResource `json:"resources,omitempty"`
-	ServiceID        string                  `json:"service_id,omitempty"`
-	InstalledVersion string                  `json:"installed_version,omitempty"`
-	FixedVersion     string                  `json:"fixed_version,omitempty"`
-	PrimaryURL       string                  `json:"primary_url,omitempty"`
-	Suggestion       string                  `json:"suggestion"`
+	ID                   string                  `json:"id"`
+	CVE                  string                  `json:"cve"`
+	PackageName          string                  `json:"package_name"`
+	IssueType            string                  `json:"issue_type"`
+	Image                string                  `json:"image"`
+	TeamName             string                  `json:"team_name"`
+	TeamDisplayName      string                  `json:"team_display_name,omitempty"`
+	TeamNames            []string                `json:"team_names,omitempty"`
+	TeamDisplayNames     []string                `json:"team_display_names,omitempty"`
+	TeamCount            int                     `json:"team_count,omitempty"`
+	RegionName           string                  `json:"region_name"`
+	Severity             string                  `json:"severity"`
+	Count                int                     `json:"count"`
+	Component            string                  `json:"component"`
+	ComponentDisplayName string                  `json:"component_display_name,omitempty"`
+	Title                string                  `json:"title,omitempty"`
+	Description          string                  `json:"description,omitempty"`
+	ResourceName         string                  `json:"resource_name,omitempty"`
+	ResourceKind         string                  `json:"resource_kind,omitempty"`
+	ResourceCount        int                     `json:"resource_count,omitempty"`
+	Resources            []SecurityIssueResource `json:"resources,omitempty"`
+	AppID                string                  `json:"app_id,omitempty"`
+	ServiceID            string                  `json:"service_id,omitempty"`
+	InstalledVersion     string                  `json:"installed_version,omitempty"`
+	FixedVersion         string                  `json:"fixed_version,omitempty"`
+	PrimaryURL           string                  `json:"primary_url,omitempty"`
+	Suggestion           string                  `json:"suggestion"`
 }
 
 type SecurityIssueResource struct {
-	TeamName     string `json:"team_name"`
-	RegionName   string `json:"region_name"`
-	ResourceName string `json:"resource_name"`
-	Component    string `json:"component,omitempty"`
-	Image        string `json:"image,omitempty"`
-	ServiceID    string `json:"service_id,omitempty"`
-	Count        int    `json:"count"`
+	TeamName             string `json:"team_name"`
+	TeamDisplayName      string `json:"team_display_name,omitempty"`
+	RegionName           string `json:"region_name"`
+	ResourceName         string `json:"resource_name"`
+	ResourceKind         string `json:"resource_kind,omitempty"`
+	Component            string `json:"component,omitempty"`
+	ComponentDisplayName string `json:"component_display_name,omitempty"`
+	Image                string `json:"image,omitempty"`
+	AppID                string `json:"app_id,omitempty"`
+	ServiceID            string `json:"service_id,omitempty"`
+	Count                int    `json:"count"`
 }
 
 type IssueList struct {
@@ -101,6 +147,7 @@ type IssueList struct {
 type IssueQuery struct {
 	TeamName  string
 	Component string
+	Keyword   string
 	Severity  string
 	IssueType string
 	Page      int
@@ -156,6 +203,12 @@ type ComponentNetworkPolicy struct {
 type ComponentNetworkPolicyUpdate struct {
 	Query         ComponentNetworkPolicyQuery
 	Enabled       bool                `json:"enabled"`
+	InboundRules  []NetworkPolicyRule `json:"inbound_rules"`
+	OutboundRules []NetworkPolicyRule `json:"outbound_rules"`
+}
+
+type ComponentNetworkPolicyDependencySync struct {
+	Query         ComponentNetworkPolicyQuery
 	InboundRules  []NetworkPolicyRule `json:"inbound_rules"`
 	OutboundRules []NetworkPolicyRule `json:"outbound_rules"`
 }

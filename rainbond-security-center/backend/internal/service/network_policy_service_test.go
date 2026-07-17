@@ -167,6 +167,111 @@ func TestTrivySecurityServicePreservesComponentNetworkPolicyRuleMetadata(t *test
 	}
 }
 
+func TestTrivySecurityServiceSyncsDependencyNetworkPolicyRules(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		rainbondPod("team-runtime", "backend-7d9c4", "registry.example.com/app/backend:latest", map[string]string{
+			"name":          "gr614a46",
+			"service_alias": "gr614a46",
+			"service_id":    "d3906d4b96dbc71cf18e5461e95614a46",
+			"tenant_name":   "oyql35ju",
+		}),
+	)
+	query := model.ComponentNetworkPolicyQuery{
+		TeamName:     "oyql35ju",
+		RegionName:   "rainbond",
+		ServiceAlias: "gr614a46",
+		ServiceID:    "gr614a46",
+	}
+
+	_, err := svc.UpdateComponentNetworkPolicy(context.Background(), model.ComponentNetworkPolicyUpdate{
+		Query:   query,
+		Enabled: true,
+		InboundRules: []model.NetworkPolicyRule{
+			{Peer: "manual-client", Port: 8080, Origin: "手动新增", Removable: true},
+			{Peer: "old-auto-client", Port: 8080, Origin: "依赖自动生成", Removable: false},
+		},
+		OutboundRules: []model.NetworkPolicyRule{
+			{Peer: "manual-target", Port: 6379, Origin: "手动新增", Removable: true},
+			{Peer: "old-auto-target", Port: 6379, Origin: "依赖自动生成", Removable: false},
+		},
+	})
+	if err != nil {
+		t.Fatalf("seed component network policy: %v", err)
+	}
+
+	synced, err := svc.SyncComponentNetworkPolicyDependencies(context.Background(), model.ComponentNetworkPolicyDependencySync{
+		Query: query,
+		InboundRules: []model.NetworkPolicyRule{
+			{Peer: "new-auto-client", Port: 8080},
+		},
+		OutboundRules: []model.NetworkPolicyRule{
+			{Peer: "new-auto-target", Port: 3306},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sync dependency network policy rules: %v", err)
+	}
+
+	assertRuleState(t, synced.InboundRules, "manual-client", 8080, "手动新增", true)
+	assertRuleState(t, synced.InboundRules, "new-auto-client", 8080, "依赖自动生成", false)
+	assertRuleAbsent(t, synced.InboundRules, "old-auto-client", 8080)
+	assertRuleState(t, synced.OutboundRules, "manual-target", 6379, "手动新增", true)
+	assertRuleState(t, synced.OutboundRules, "new-auto-target", 3306, "依赖自动生成", false)
+	assertRuleAbsent(t, synced.OutboundRules, "old-auto-target", 6379)
+}
+
+func TestTrivySecurityServiceSkipsDependencySyncWhenNetworkPolicyDisabled(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		rainbondPod("team-runtime", "backend-7d9c4", "registry.example.com/app/backend:latest", map[string]string{
+			"name":          "gr614a46",
+			"service_alias": "gr614a46",
+			"service_id":    "d3906d4b96dbc71cf18e5461e95614a46",
+			"tenant_name":   "oyql35ju",
+		}),
+	)
+	query := model.ComponentNetworkPolicyQuery{
+		TeamName:     "oyql35ju",
+		RegionName:   "rainbond",
+		ServiceAlias: "gr614a46",
+		ServiceID:    "gr614a46",
+	}
+
+	synced, err := svc.SyncComponentNetworkPolicyDependencies(context.Background(), model.ComponentNetworkPolicyDependencySync{
+		Query:        query,
+		InboundRules: []model.NetworkPolicyRule{{Peer: "new-auto-client", Port: 8080}},
+	})
+	if err != nil {
+		t.Fatalf("sync disabled dependency network policy rules: %v", err)
+	}
+	if synced.Enabled || len(synced.InboundRules) != 0 || len(synced.OutboundRules) != 0 {
+		t.Fatalf("expected disabled policy to stay untouched, got %+v", synced)
+	}
+}
+
+func assertRuleState(t *testing.T, rules []model.NetworkPolicyRule, peer string, port int, origin string, removable bool) {
+	t.Helper()
+
+	for _, rule := range rules {
+		if rule.Peer == peer && rule.Port == port {
+			if rule.Origin != origin || rule.Removable != removable {
+				t.Fatalf("expected rule %s:%d origin=%q removable=%t, got %+v", peer, port, origin, removable, rule)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected rule %s:%d in %+v", peer, port, rules)
+}
+
+func assertRuleAbsent(t *testing.T, rules []model.NetworkPolicyRule, peer string, port int) {
+	t.Helper()
+
+	for _, rule := range rules {
+		if rule.Peer == peer && rule.Port == port {
+			t.Fatalf("expected rule %s:%d to be absent, got %+v", peer, port, rules)
+		}
+	}
+}
+
 func assertNetworkPolicySelectsComponent(t *testing.T, policy *unstructured.Unstructured, serviceID string) {
 	t.Helper()
 

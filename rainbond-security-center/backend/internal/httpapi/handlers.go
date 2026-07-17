@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,10 @@ type handler struct {
 	security service.SecurityService
 }
 
-const exportIssuePageSize = 5000
+const (
+	exportIssuePageSize = 5000
+	teamContextHeader   = "X-Rainbond-Team-Context"
+)
 
 func New(securitySvc service.SecurityService) http.Handler {
 	h := handler{security: securitySvc}
@@ -33,6 +37,7 @@ func New(securitySvc service.SecurityService) http.Handler {
 	mux.HandleFunc("/api/v1/security-reports/platform", h.handlePlatformReport)
 	mux.HandleFunc("/api/v1/security-reports/teams", h.handleTeamSummaries)
 	mux.HandleFunc("/api/v1/security-reports/component", h.handleComponentReport)
+	mux.HandleFunc("/api/v1/security-reports/component/network-policy/sync-dependencies", h.handleComponentNetworkPolicyDependencySync)
 	mux.HandleFunc("/api/v1/security-reports/component/network-policy", h.handleComponentNetworkPolicy)
 	mux.HandleFunc("/api/v1/security-reports/export", h.handleExportReport)
 	mux.HandleFunc("/api/v1/security-issues", h.handleIssues)
@@ -46,7 +51,8 @@ func (h handler) handlePlatformReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	report, err := h.security.GetPlatformReport(r.Context())
+	ctx := securityRequestContext(r)
+	report, err := h.security.GetPlatformReport(ctx)
 	if err != nil {
 		writeAPIError(w, err)
 		return
@@ -59,17 +65,18 @@ func (h handler) handleExportReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	report, err := h.security.GetPlatformReport(r.Context())
+	ctx := securityRequestContext(r)
+	report, err := h.security.GetPlatformReport(ctx)
 	if err != nil {
 		writeAPIError(w, err)
 		return
 	}
-	teams, err := h.security.ListTeamSummaries(r.Context())
+	teams, err := h.security.ListTeamSummaries(ctx)
 	if err != nil {
 		writeAPIError(w, err)
 		return
 	}
-	issues, err := h.listAllIssues(r.Context())
+	issues, err := h.listAllIssues(ctx)
 	if err != nil {
 		writeAPIError(w, err)
 		return
@@ -102,7 +109,8 @@ func (h handler) handleTeamSummaries(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	report, err := h.security.ListTeamSummaries(r.Context())
+	ctx := securityRequestContext(r)
+	report, err := h.security.ListTeamSummaries(ctx)
 	if err != nil {
 		writeAPIError(w, err)
 		return
@@ -157,6 +165,25 @@ func (h handler) handleComponentNetworkPolicy(w http.ResponseWriter, r *http.Req
 	}
 }
 
+func (h handler) handleComponentNetworkPolicyDependencySync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req model.ComponentNetworkPolicyDependencySync
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	req.Query = componentNetworkPolicyQueryFromRequest(r)
+	policy, err := h.security.SyncComponentNetworkPolicyDependencies(r.Context(), req)
+	if err != nil {
+		writeAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: policy})
+}
+
 func componentNetworkPolicyQueryFromRequest(r *http.Request) model.ComponentNetworkPolicyQuery {
 	query := r.URL.Query()
 	return model.ComponentNetworkPolicyQuery{
@@ -173,9 +200,11 @@ func (h handler) handleIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	issues, err := h.security.ListIssues(r.Context(), model.IssueQuery{
+	ctx := securityRequestContext(r)
+	issues, err := h.security.ListIssues(ctx, model.IssueQuery{
 		TeamName:  query.Get("team"),
 		Component: query.Get("component"),
+		Keyword:   query.Get("keyword"),
 		Severity:  query.Get("severity"),
 		IssueType: query.Get("type"),
 		Page:      parsePositiveInt(query.Get("page"), 1),
@@ -188,10 +217,46 @@ func (h handler) handleIssues(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: issues})
 }
 
+func securityRequestContext(r *http.Request) context.Context {
+	ctx := r.Context()
+	if isTruthy(r.URL.Query().Get("refresh")) {
+		ctx = service.WithReportRefresh(ctx)
+	}
+	if scope, ok := teamScopeFromRequest(r); ok {
+		ctx = service.WithTeamScope(ctx, scope)
+	}
+	return ctx
+}
+
+func teamScopeFromRequest(r *http.Request) (model.TeamScope, bool) {
+	raw := strings.TrimSpace(r.Header.Get(teamContextHeader))
+	if raw == "" {
+		return model.TeamScope{}, false
+	}
+	if decoded, err := url.QueryUnescape(raw); err == nil {
+		raw = decoded
+	}
+	var scope model.TeamScope
+	if err := json.Unmarshal([]byte(raw), &scope); err != nil {
+		return model.TeamScope{}, false
+	}
+	return scope, scope.Strict || len(scope.Teams) > 0
+}
+
+func isTruthy(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func (h handler) handleScans(w http.ResponseWriter, r *http.Request) {
+	ctx := securityRequestContext(r)
 	switch r.Method {
 	case http.MethodGet:
-		history, err := h.security.ListScanHistory(r.Context())
+		history, err := h.security.ListScanHistory(ctx)
 		if err != nil {
 			writeAPIError(w, err)
 			return
@@ -209,7 +274,7 @@ func (h handler) handleScans(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		task, err := h.security.StartScan(r.Context(), req)
+		task, err := h.security.StartScan(ctx, req)
 		if err != nil {
 			writeAPIError(w, err)
 			return
@@ -307,7 +372,7 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 	for _, team := range teams.Items {
 		builder.WriteString(fmt.Sprintf("| %d | %s | %d | %d 镜像 / %d 资源 | 严重 %d / 高危 %d / 中危 %d / 低危 %d |\n",
 			team.Rank,
-			escapeMarkdownTable(team.TeamName),
+			escapeMarkdownTable(fallbackText(team.TeamDisplayName, team.TeamName)),
 			team.Total,
 			team.CoveredImages,
 			team.CoveredServices,
@@ -324,7 +389,7 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 	for _, issue := range issues.Items {
 		builder.WriteString(fmt.Sprintf("| %s | %s | %s | %d | %d | %s |\n",
 			escapeMarkdownTable(issue.CVE),
-			escapeMarkdownTable(issue.TeamName),
+			escapeMarkdownTable(fallbackText(issue.TeamDisplayName, issue.TeamName)),
 			escapeMarkdownTable(severityLabel(issue.Severity)),
 			issue.Count,
 			issueResourceCount(issue),

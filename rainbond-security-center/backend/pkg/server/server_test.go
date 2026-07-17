@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,20 @@ import (
 type stubGate struct {
 	allowed bool
 	message string
+}
+
+func gzipBytes(t *testing.T, content string) []byte {
+	t.Helper()
+
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write([]byte(content)); err != nil {
+		t.Fatalf("write gzip content: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close gzip writer: %v", err)
+	}
+	return buffer.Bytes()
 }
 
 func (g stubGate) Allowed() bool {
@@ -57,6 +73,70 @@ func TestStaticJSServesEmbeddedFileWhenAllowed(t *testing.T) {
 		t.Fatalf("read response body: %v", err)
 	}
 
+	if string(body) != "console.log('ok')" {
+		t.Fatalf("unexpected body %q", string(body))
+	}
+}
+
+func TestStaticJSServesPrecompressedGzipWhenAvailable(t *testing.T) {
+	const content = "console.log('ok')"
+	gzipContent := gzipBytes(t, content)
+	srv := New(Config{
+		Addr: ":0",
+		Gate: stubGate{allowed: true, message: "ok"},
+		StaticFS: fstest.MapFS{
+			"static/main.js":    {Data: []byte(content)},
+			"static/main.js.gz": {Data: gzipContent},
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip response, got %q", rec.Header().Get("Content-Encoding"))
+	}
+	if !bytes.Equal(rec.Body.Bytes(), gzipContent) {
+		t.Fatalf("expected precompressed gzip body")
+	}
+}
+
+func TestStaticJSServesGzipWhenAccepted(t *testing.T) {
+	srv := New(Config{
+		Addr:     ":0",
+		Gate:     stubGate{allowed: true, message: "ok"},
+		StaticFS: fstest.MapFS{"static/main.js": {Data: []byte("console.log('ok')")}},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip response, got %q", rec.Header().Get("Content-Encoding"))
+	}
+	if rec.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("expected Vary: Accept-Encoding, got %q", rec.Header().Get("Vary"))
+	}
+
+	reader, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatalf("create gzip reader: %v", err)
+	}
+	defer reader.Close()
+	body, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read gzip response body: %v", err)
+	}
 	if string(body) != "console.log('ok')" {
 		t.Fatalf("unexpected body %q", string(body))
 	}

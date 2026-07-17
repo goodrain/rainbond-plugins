@@ -1,8 +1,14 @@
 const SCAN_POLL_INTERVAL_MS = 5000
 const SCAN_POLL_TIMEOUT_MS = 10 * 60 * 1000
+const SCAN_SETTLE_STABLE_CHECKS = 3
 
 const getScanFinishedAt = report => {
   return report && report.scan_trust ? report.scan_trust.last_finished_at || '' : ''
+}
+
+const isScanReportInProgress = report => {
+  const status = report && report.scan_trust ? String(report.scan_trust.status || '').trim() : ''
+  return status === '扫描中' || status === 'running' || status === 'scanning'
 }
 
 const getReportSignature = report => {
@@ -55,18 +61,43 @@ const hasFreshScanReport = (baseline, report) => {
   return getReportSignature(report) !== baseline.signature
 }
 
+const createScanSettleState = (previousState, baseline, report) => {
+  if (!hasFreshScanReport(baseline, report)) {
+    return {
+      signature: '',
+      stableCount: 0,
+      report: null,
+      complete: false
+    }
+  }
+  const signature = getReportSignature(report)
+  const stableCount = previousState && previousState.signature === signature
+    ? (previousState.stableCount || 0) + 1
+    : 1
+  return {
+    signature,
+    stableCount,
+    report,
+    complete: stableCount >= SCAN_SETTLE_STABLE_CHECKS
+  }
+}
+
 const scanPolling = {
   SCAN_POLL_INTERVAL_MS,
   SCAN_POLL_TIMEOUT_MS,
   createScanBaseline,
-  hasFreshScanReport
+  hasFreshScanReport,
+  isScanReportInProgress,
+  createScanSettleState
 }
 
 export {
   SCAN_POLL_INTERVAL_MS,
   SCAN_POLL_TIMEOUT_MS,
   createScanBaseline,
-  hasFreshScanReport
+  hasFreshScanReport,
+  isScanReportInProgress,
+  createScanSettleState
 }
 
 export default scanPolling

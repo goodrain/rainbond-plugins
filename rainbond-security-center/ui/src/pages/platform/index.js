@@ -3,6 +3,7 @@ import {
   Button,
   Drawer,
   Input,
+  Modal,
   Select,
   Space,
   Spin,
@@ -10,6 +11,7 @@ import {
   Table,
   Tabs,
   Tag,
+  Tooltip,
   message
 } from 'antd'
 import {
@@ -25,6 +27,9 @@ import {
   SyncOutlined
 } from '@ant-design/icons'
 import {
+  fetchEnterpriseAppComponents,
+  fetchEnterpriseTeamContext,
+  fetchConsoleComponentInfo,
   fetchPlatformReport,
   fetchTeamSummaries,
   fetchSecurityIssues,
@@ -34,14 +39,27 @@ import {
   startGlobalScan,
   updateSecurityConfig
 } from '../../api'
+import { isStrictEmptyTeamContext } from '../../api/teamContext'
 import scanPolling from './scanPolling'
+import { getRouteAppID } from './routeHelpers'
+import {
+  getResourceObject,
+  getResourceTypeLabel,
+  isResourceOnlyRow
+} from './resourcePresentation'
+import {
+  getDomainMetrics,
+  getEnvironmentPosture,
+  getHighPrioritySummary
+} from './securityPosture'
 import styles from './index.less'
 
 const {
   SCAN_POLL_INTERVAL_MS,
   SCAN_POLL_TIMEOUT_MS,
   createScanBaseline,
-  hasFreshScanReport
+  createScanSettleState,
+  isScanReportInProgress
 } = scanPolling
 
 const severityMeta = {
@@ -76,6 +94,59 @@ const domainIconMap = {
   access: ControlOutlined
 }
 
+const firstValue = values => {
+  const source = Array.isArray(values) ? values : []
+  for (let index = 0; index < source.length; index += 1) {
+    const value = source[index]
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return String(value).trim()
+    }
+  }
+  return ''
+}
+
+const isRouteRegionName = value => /^[A-Za-z0-9_.-]+$/.test(String(value || '').trim())
+
+const firstRouteRegionName = values => {
+  const source = Array.isArray(values) ? values : []
+  for (let index = 0; index < source.length; index += 1) {
+    const value = firstValue([source[index]])
+    if (value && isRouteRegionName(value)) {
+      return value
+    }
+  }
+  return ''
+}
+
+const normalizeList = value => {
+  if (Array.isArray(value)) {
+    return value
+  }
+  if (value && Array.isArray(value.list)) {
+    return value.list
+  }
+  if (value && value.bean && Array.isArray(value.bean.list)) {
+    return value.bean.list
+  }
+  return []
+}
+
+const componentMapKey = (scope, value) => {
+  const key = firstValue([value])
+  if (!key) {
+    return ''
+  }
+  return `${firstValue([scope])}\u0000${key}`
+}
+
+const formatNumber = value => {
+  const number = Number(value)
+  if (!Number.isFinite(number)) {
+    return '0'
+  }
+  return number.toLocaleString('zh-CN')
+}
+
 const configGroups = [
   {
     title: '验证码',
@@ -106,7 +177,7 @@ export default class PlatformSecurityCenter extends Component {
     teamFilter: undefined,
     severityFilter: undefined,
     activeIssueType: 'image',
-    componentSearch: '',
+    issueSearch: '',
     historyVisible: false,
     historyLoading: false,
     history: { items: [] },
@@ -115,11 +186,14 @@ export default class PlatformSecurityCenter extends Component {
     scanLoading: false,
     scanPolling: false,
     scanBaseline: null,
+    scanSettleState: null,
     scanStartedAt: '',
     scanLastCheckedAt: '',
     scanPollError: false,
     config: null,
-    exportLoading: false
+    exportLoading: false,
+    teamContext: null,
+    selectedIssueDetail: null
   }
 
   scanPollTimer = null
@@ -127,6 +201,16 @@ export default class PlatformSecurityCenter extends Component {
   scanPollDeadline = 0
 
   isExportingReport = false
+
+  teamContextPromise = null
+
+  componentNameMap = {}
+
+  componentRouteAppIDMap = {}
+
+  componentNamePromises = {}
+
+  componentDetailPromises = {}
 
   componentDidMount() {
     this.loadDashboard()
@@ -142,8 +226,460 @@ export default class PlatformSecurityCenter extends Component {
     team: state.teamFilter,
     severity: state.severityFilter,
     type: state.activeIssueType,
-    component: state.componentSearch
+    keyword: state.issueSearch
   })
+
+  getTeamContextSource = () => {
+    const { baseInfo = {}, reduxInfo = {}, currentUser, enterprise } = this.props
+    const reduxUser = reduxInfo && reduxInfo.user ? reduxInfo.user.currentUser : null
+    const reduxEnterprise = reduxInfo && reduxInfo.enterprise
+      ? reduxInfo.enterprise.currentEnterprise || reduxInfo.enterprise.enterprise
+      : null
+    return {
+      ...baseInfo,
+      reduxInfo,
+      currentUser: currentUser || reduxUser,
+      enterprise: enterprise || reduxEnterprise,
+      currentEnterprise: reduxEnterprise || enterprise
+    }
+  }
+
+  getRoutePathValue = key => {
+    if (typeof window === 'undefined' || !window.location) {
+      return ''
+    }
+    const hashPath = (window.location.hash || '').split('?')[0].replace(/^#/, '')
+    const paths = [window.location.pathname || '', hashPath]
+    for (let pathIndex = 0; pathIndex < paths.length; pathIndex += 1) {
+      const parts = paths[pathIndex].split('/').filter(Boolean)
+      const index = parts.indexOf(key)
+      if (index >= 0 && parts[index + 1]) {
+        return parts[index + 1]
+      }
+    }
+    return ''
+  }
+
+  getTeamContextItem = (teamName, namespace) => {
+    const teamContext = this.state.teamContext
+    const teams = teamContext && Array.isArray(teamContext.teams) ? teamContext.teams : []
+    for (let index = 0; index < teams.length; index += 1) {
+      const team = teams[index]
+      if (
+        (teamName && (team.team_name === teamName || team.namespace === teamName || team.team_alias === teamName || team.route_team_name === teamName)) ||
+        (namespace && (team.team_name === namespace || team.namespace === namespace || team.team_alias === namespace || team.route_team_name === namespace))
+      ) {
+        return team
+      }
+    }
+    return null
+  }
+
+  normalizeTeamSummary = (teamSummary, teamContext) => {
+    const items = teamSummary && Array.isArray(teamSummary.items) ? teamSummary.items : []
+    if (!teamContext || !teamContext.strict) {
+      return { ...(teamSummary || {}), items }
+    }
+    const teams = Array.isArray(teamContext.teams) ? teamContext.teams : []
+    if (teams.length === 0) {
+      return { ...(teamSummary || {}), items: [] }
+    }
+    const byTeamName = {}
+    const byNamespace = {}
+    teams.forEach(team => {
+      if (team.team_name) {
+        byTeamName[team.team_name] = team
+      }
+      if (team.namespace) {
+        byNamespace[team.namespace] = team
+      }
+    })
+    const filteredItems = items.reduce((result, item) => {
+      const team = byTeamName[item.team_name] || byNamespace[item.team_name] || byNamespace[item.namespace]
+      if (!team) {
+        return result
+      }
+      const routeTeamName = firstValue([
+        team.route_team_name,
+        team.route_disabled ? '' : team.team_name,
+        item.route_team_name
+      ])
+      const routeDisabled = team.route_disabled === true || item.route_disabled === true || !routeTeamName
+      result.push({
+        ...item,
+        team_name: team.team_name || item.team_name,
+        team_alias: team.team_alias || item.team_alias || team.team_name || item.team_name,
+        team_display_name: team.team_display_name || item.team_display_name || item.team_name,
+        namespace: team.namespace || item.namespace,
+        ...(routeTeamName ? { route_team_name: routeTeamName } : {}),
+        ...(routeDisabled ? { route_disabled: true } : {}),
+        region_name: item.region_name || team.region_name
+      })
+      return result
+    }, [])
+    return {
+      ...(teamSummary || {}),
+      items: filteredItems.map((item, index) => ({
+        ...item,
+        rank: index + 1
+      }))
+    }
+  }
+
+  getRegionName = () => {
+    const { baseInfo = {} } = this.props
+    const searchParams = new URLSearchParams(
+      typeof window !== 'undefined' && window.location
+        ? [
+          window.location.search.replace(/^\?/, ''),
+          (window.location.hash || '').indexOf('?') >= 0
+            ? (window.location.hash || '').split('?').slice(1).join('?')
+            : ''
+        ].filter(Boolean).join('&')
+        : ''
+    )
+    return firstRouteRegionName([
+      searchParams.get('regionName'),
+      searchParams.get('region_name'),
+      this.getRoutePathValue('region'),
+      baseInfo.regionName,
+      baseInfo.region_name,
+      'rainbond'
+    ])
+  }
+
+  getTeamRegionName = row => {
+    const data = typeof row === 'object' && row ? row : { team_name: row }
+    const contextTeam = this.getTeamContextItem(data.team_name, data.namespace)
+    return firstRouteRegionName([
+      this.getRegionName(),
+      data.region_name,
+      data.team_region_name,
+      contextTeam && contextTeam.region_name,
+      'rainbond'
+    ])
+  }
+
+  getRouteTeamName = row => {
+    const data = typeof row === 'object' && row ? row : { team_name: row }
+    const contextTeam = this.getTeamContextItem(data.team_name, data.namespace)
+    if (data.route_disabled === true || (contextTeam && contextTeam.route_disabled === true)) {
+      return ''
+    }
+    return firstValue([
+      data.route_team_name,
+      contextTeam && contextTeam.route_team_name,
+      data.tenant_name,
+      contextTeam && contextTeam.team_name,
+      data.team_name
+    ])
+  }
+
+  getTeamRoute = row => {
+    const data = typeof row === 'object' && row ? row : { team_name: row }
+    const teamName = this.getRouteTeamName(data)
+    const regionName = this.getTeamRegionName(data)
+    const route = `/team/${encodeURIComponent(teamName || '')}/region/${encodeURIComponent(regionName)}/index`
+    if (typeof window !== 'undefined' && window.location && (window.location.hash || '').indexOf('#/') === 0) {
+      return `#${route}`
+    }
+    return route
+  }
+
+  openTeam = (event, row) => {
+    const teamName = this.getRouteTeamName(row)
+    if (!teamName) {
+      return
+    }
+    event.preventDefault()
+    const route = this.getTeamRoute(row)
+    if (route.indexOf('#') === 0) {
+      window.location.hash = route
+      return
+    }
+    window.location.href = route
+  }
+
+  getComponentRoute = row => {
+    const teamName = this.getRouteTeamName(row)
+    const regionName = this.getTeamRegionName(row)
+    const appID = getRouteAppID(row) || this.lookupPlatformComponentRouteAppID(row)
+    const component = firstValue([row.component, row.service_alias])
+    if (!teamName || !regionName || !appID || !component) {
+      return ''
+    }
+    const route = `/team/${encodeURIComponent(teamName)}/region/${encodeURIComponent(regionName)}/apps/${encodeURIComponent(appID)}/overview?type=components&componentID=${encodeURIComponent(component)}&tab=overview`
+    if (typeof window !== 'undefined' && window.location && (window.location.hash || '').indexOf('#/') === 0) {
+      return `#${route}`
+    }
+    return route
+  }
+
+  getComponentDisplayName = row => firstValue([
+    row.service_cname,
+    row.component_display_name,
+    row.service_name,
+    row.component_name,
+    row.component,
+    row.service_alias,
+    row.resource_name
+  ])
+
+  rememberComponentName = (appID, item = {}) => {
+    const displayName = firstValue([
+      item.service_cname,
+      item.component_display_name,
+      item.component_cname,
+      item.service_name,
+      item.component_name
+    ])
+    const routeAppID = getRouteAppID(item)
+    const scopes = [
+      item.route_team_name,
+      item.tenant_name,
+      item.team_name,
+      item.namespace,
+      appID ? `app:${appID}` : '',
+      ''
+    ]
+    const values = [
+      item.service_id,
+      item.service_alias,
+      item.component,
+      item.component_alias,
+      item.app_alias,
+      item.service_key,
+      item.k8s_component_name
+    ]
+    scopes.forEach(scope => {
+      values.forEach(value => {
+        const key = componentMapKey(scope, value)
+        if (key && displayName) {
+          this.componentNameMap[key] = displayName
+        }
+        if (key && routeAppID) {
+          this.componentRouteAppIDMap[key] = routeAppID
+        }
+      })
+    })
+  }
+
+  fetchComponentNamesForApp = appID => {
+    const normalizedAppID = firstValue([appID])
+    if (!normalizedAppID) {
+      return Promise.resolve()
+    }
+    if (this.componentNamePromises[normalizedAppID]) {
+      return this.componentNamePromises[normalizedAppID]
+    }
+    this.componentNamePromises[normalizedAppID] = fetchEnterpriseAppComponents(this.props.baseInfo, normalizedAppID)
+      .then(response => {
+        normalizeList(response).forEach(item => this.rememberComponentName(normalizedAppID, item))
+      })
+      .catch(() => {
+        delete this.componentNamePromises[normalizedAppID]
+      })
+    return this.componentNamePromises[normalizedAppID]
+  }
+
+  collectIssueComponentQueries = issues => {
+    const queries = {}
+    normalizeList(issues).forEach(issue => {
+      const issueAppID = firstValue([issue.app_id, issue.group_id, issue.appID])
+      const rows = normalizeList(issue.resources)
+      const sources = rows.length ? rows : [issue]
+      sources.forEach(resource => {
+        const merged = {
+          ...issue,
+          ...resource,
+          app_id: firstValue([resource.app_id, issue.app_id]),
+          group_id: firstValue([resource.group_id, issue.group_id]),
+          team_name: firstValue([resource.team_name, issue.team_name]),
+          tenant_name: firstValue([resource.tenant_name, issue.tenant_name]),
+          namespace: firstValue([resource.namespace, issue.namespace])
+                }
+                const teamName = this.getRouteTeamName(merged)
+                const serviceAlias = firstValue([merged.service_alias, merged.component, merged.component_alias])
+                if (!teamName || !serviceAlias || isResourceOnlyRow(merged)) {
+                  return
+                }
+        const key = `${teamName}\u0000${serviceAlias}`
+        queries[key] = {
+          team_name: teamName,
+          route_team_name: teamName,
+          namespace: merged.namespace,
+          service_alias: serviceAlias,
+          component: serviceAlias,
+          app_id: firstValue([merged.app_id, merged.group_id, merged.appID, issueAppID])
+        }
+      })
+    })
+    return Object.keys(queries).map(key => queries[key])
+  }
+
+  fetchComponentNameForQuery = query => {
+    const teamName = firstValue([query.team_name, query.route_team_name])
+    const serviceAlias = firstValue([query.service_alias, query.component])
+    if (!teamName || !serviceAlias) {
+      return Promise.resolve()
+    }
+    const key = `${teamName}\u0000${serviceAlias}`
+    if (this.componentDetailPromises[key]) {
+      return this.componentDetailPromises[key]
+    }
+    this.componentDetailPromises[key] = fetchConsoleComponentInfo(this.props.baseInfo, {
+      team_name: teamName,
+      service_alias: serviceAlias
+    })
+      .then(component => {
+        this.rememberComponentName(firstValue([query.app_id]), {
+          ...component,
+          team_name: firstValue([component.team_name, component.tenant_name, query.team_name]),
+          tenant_name: firstValue([component.tenant_name, component.team_name, query.team_name]),
+          namespace: firstValue([component.namespace, query.namespace]),
+          route_team_name: teamName,
+          service_alias: firstValue([component.service_alias, serviceAlias]),
+          component: serviceAlias
+        })
+      })
+      .catch(() => {
+        delete this.componentDetailPromises[key]
+      })
+    return this.componentDetailPromises[key]
+  }
+
+  collectIssueAppIDs = issues => {
+    const appIDs = {}
+    normalizeList(issues).forEach(issue => {
+      const issueAppID = firstValue([issue.app_id, issue.group_id, issue.appID])
+      if (issueAppID) {
+        appIDs[issueAppID] = true
+      }
+      normalizeList(issue.resources).forEach(resource => {
+        const resourceAppID = firstValue([resource.app_id, resource.group_id, resource.appID, issueAppID])
+        if (resourceAppID) {
+          appIDs[resourceAppID] = true
+        }
+      })
+    })
+    return Object.keys(appIDs)
+  }
+
+  lookupPlatformComponentDisplayName = row => {
+    const routeTeamName = this.getRouteTeamName(row)
+    const appID = firstValue([row.app_id, row.group_id, row.appID])
+    const values = [
+      row.service_id,
+      row.component,
+      row.service_alias,
+      row.component_alias,
+      row.resource_name
+    ]
+    const scopes = [
+      routeTeamName,
+      row.team_name,
+      row.tenant_name,
+      row.namespace,
+      appID ? `app:${appID}` : '',
+      ''
+    ]
+    for (let scopeIndex = 0; scopeIndex < scopes.length; scopeIndex += 1) {
+      for (let valueIndex = 0; valueIndex < values.length; valueIndex += 1) {
+        const key = componentMapKey(scopes[scopeIndex], values[valueIndex])
+        if (key && this.componentNameMap[key]) {
+          return this.componentNameMap[key]
+        }
+      }
+    }
+    return ''
+  }
+
+  lookupPlatformComponentRouteAppID = row => {
+    const routeAppID = getRouteAppID(row)
+    if (routeAppID) {
+      return routeAppID
+    }
+    const routeTeamName = this.getRouteTeamName(row)
+    const appID = firstValue([row.app_id, row.group_id, row.appID])
+    const values = [
+      row.service_id,
+      row.component,
+      row.service_alias,
+      row.component_alias,
+      row.resource_name
+    ]
+    const scopes = [
+      routeTeamName,
+      row.team_name,
+      row.tenant_name,
+      row.namespace,
+      appID ? `app:${appID}` : '',
+      ''
+    ]
+    for (let scopeIndex = 0; scopeIndex < scopes.length; scopeIndex += 1) {
+      for (let valueIndex = 0; valueIndex < values.length; valueIndex += 1) {
+        const key = componentMapKey(scopes[scopeIndex], values[valueIndex])
+        if (key && this.componentRouteAppIDMap[key]) {
+          return this.componentRouteAppIDMap[key]
+        }
+      }
+    }
+    return ''
+  }
+
+  applyPlatformComponentDisplayNames = issues => {
+    const sourceItems = normalizeList(issues && issues.items)
+    const items = sourceItems.map(issue => {
+      const resources = normalizeList(issue.resources).map(resource => {
+        const lookupRow = {
+          ...issue,
+          ...resource,
+          app_id: firstValue([resource.app_id, issue.app_id]),
+          group_id: firstValue([resource.group_id, issue.group_id]),
+          team_name: firstValue([resource.team_name, issue.team_name])
+        }
+        const displayName = this.lookupPlatformComponentDisplayName(lookupRow)
+        const routeAppID = this.lookupPlatformComponentRouteAppID(lookupRow)
+        if (!displayName && !routeAppID) {
+          return resource
+        }
+        return {
+          ...resource,
+          ...(displayName ? { component_display_name: displayName, service_cname: displayName } : {}),
+          ...(routeAppID ? { group_id: routeAppID } : {})
+        }
+      })
+      const issueRouteAppID = this.lookupPlatformComponentRouteAppID(issue)
+      const issueDisplayName = resources.length === 1
+        ? firstValue([resources[0].component_display_name, this.lookupPlatformComponentDisplayName(issue)])
+        : this.lookupPlatformComponentDisplayName(issue)
+      return {
+        ...issue,
+        ...(resources.length ? { resources } : {}),
+        ...(issueDisplayName ? { component_display_name: issueDisplayName, service_cname: issueDisplayName } : {}),
+        ...(issueRouteAppID ? { group_id: issueRouteAppID } : {})
+      }
+    })
+    return {
+      ...(issues || {}),
+      items
+    }
+  }
+
+  decorateIssuesWithPlatformComponents = issues => {
+    const sourceItems = issues && issues.items ? issues.items : []
+    const appIDs = this.collectIssueAppIDs(sourceItems)
+    const componentQueries = this.collectIssueComponentQueries(sourceItems)
+    const loaders = [
+      ...appIDs.map(appID => this.fetchComponentNamesForApp(appID)),
+      ...componentQueries.map(query => this.fetchComponentNameForQuery(query))
+    ]
+    if (!loaders.length) {
+      return Promise.resolve(this.applyPlatformComponentDisplayNames(issues))
+    }
+    return Promise.all(loaders)
+      .then(() => this.applyPlatformComponentDisplayNames(issues))
+  }
 
   loadDashboard = (options = {}) => {
     const { baseInfo } = this.props
@@ -151,18 +687,32 @@ export default class PlatformSecurityCenter extends Component {
     if (!silent) {
       this.setState({ loading: true })
     }
-    Promise.all([
-      knownReport ? Promise.resolve(knownReport) : fetchPlatformReport(baseInfo),
-      fetchTeamSummaries(baseInfo),
-      fetchSecurityIssues(baseInfo, this.getIssueParams())
-    ])
-      .then(([report, teamSummary, issues]) => {
-        this.setState({
-          report,
-          teamSummary,
-          issues,
-          loading: false
-        })
+    this.getTeamContext()
+      .then(teamContext => Promise.all([
+        knownReport ? Promise.resolve(knownReport) : fetchPlatformReport(baseInfo, { teamContext }),
+        fetchTeamSummaries(baseInfo, { teamContext }),
+        fetchSecurityIssues(baseInfo, this.getIssueParams(), { teamContext })
+      ]).then(([report, teamSummary, issues]) => ({
+        report,
+        teamSummary,
+        issues,
+        teamContext
+      })))
+      .then(result => this.decorateIssuesWithPlatformComponents(result.issues)
+        .then(issues => ({
+          ...result,
+          issues
+        })))
+      .then(({ report, teamSummary, issues, teamContext }) => {
+        this.setState(
+          {
+            report,
+            teamSummary: this.normalizeTeamSummary(teamSummary, teamContext),
+            issues,
+            loading: false
+          },
+          () => this.resumeScanPollingFromReport(report)
+        )
       })
       .catch(() => {
         if (!silent) {
@@ -170,6 +720,51 @@ export default class PlatformSecurityCenter extends Component {
           this.setState({ loading: false })
         }
       })
+  }
+
+  resumeScanPollingFromReport = report => {
+    if (!isScanReportInProgress(report) || this.state.scanLoading || this.state.scanPolling) {
+      return
+    }
+    this.scanPollDeadline = Date.now() + SCAN_POLL_TIMEOUT_MS
+    this.setState(
+      {
+        scanLoading: false,
+        scanPolling: true,
+        scanBaseline: createScanBaseline(report),
+        scanSettleState: null,
+        scanStartedAt: this.formatTime(new Date()),
+        scanLastCheckedAt: '',
+        scanPollError: false
+      },
+      () => {
+        this.scheduleScanPoll(1000)
+      }
+    )
+  }
+
+  getTeamContext = () => {
+    if (this.state.teamContext) {
+      return Promise.resolve(this.state.teamContext)
+    }
+    if (this.teamContextPromise) {
+      return this.teamContextPromise
+    }
+    this.teamContextPromise = fetchEnterpriseTeamContext(this.getTeamContextSource())
+      .then(teamContext => {
+        if (isStrictEmptyTeamContext(teamContext)) {
+          message.warning('未获取到平台团队列表，暂时无法展示平台范围安全数据')
+        }
+        this.setState({ teamContext })
+        return teamContext
+      })
+      .catch(() => {
+        const emptyContext = { teams: [], strict: true }
+        message.warning('团队信息加载失败，已停止展示未匹配的平台团队')
+        this.setState({ teamContext: emptyContext })
+        return emptyContext
+      })
+    return this.teamContextPromise
   }
 
   loadIssues = (extra = {}) => {
@@ -182,18 +777,20 @@ export default class PlatformSecurityCenter extends Component {
         extra.severityFilter !== undefined ? extra.severityFilter : this.state.severityFilter,
       activeIssueType:
         extra.activeIssueType !== undefined ? extra.activeIssueType : this.state.activeIssueType,
-      componentSearch:
-        extra.componentSearch !== undefined ? extra.componentSearch : this.state.componentSearch
+      issueSearch:
+        extra.issueSearch !== undefined ? extra.issueSearch : this.state.issueSearch
     }
     this.setState(nextState)
-    fetchSecurityIssues(baseInfo, {
-      page: nextState.issuePage,
-      page_size: nextState.issuePageSize,
-      team: nextState.teamFilter,
-      severity: nextState.severityFilter,
-      type: nextState.activeIssueType,
-      component: nextState.componentSearch
-    })
+    this.getTeamContext()
+      .then(teamContext => fetchSecurityIssues(baseInfo, {
+        page: nextState.issuePage,
+        page_size: nextState.issuePageSize,
+        team: nextState.teamFilter,
+        severity: nextState.severityFilter,
+        type: nextState.activeIssueType,
+        keyword: nextState.issueSearch
+      }, { teamContext }))
+      .then(issues => this.decorateIssuesWithPlatformComponents(issues))
       .then(issues => this.setState({ issues }))
       .catch(() => message.error('安全问题清单加载失败'))
   }
@@ -208,12 +805,24 @@ export default class PlatformSecurityCenter extends Component {
       scanLoading: true,
       scanPolling: false,
       scanBaseline,
+      scanSettleState: null,
       scanStartedAt: '',
       scanLastCheckedAt: '',
       scanPollError: false
     })
-    startGlobalScan(this.props.baseInfo)
+    this.getTeamContext()
+      .then(teamContext => {
+        if (isStrictEmptyTeamContext(teamContext)) {
+          this.setState({ scanLoading: false, scanPolling: false, scanBaseline: null })
+          message.warning('未获取到平台团队列表，无法开始全局扫描')
+          return null
+        }
+        return startGlobalScan(this.props.baseInfo, { teamContext })
+      })
       .then(task => {
+        if (!task) {
+          return
+        }
         const scanStartedAt = this.formatTime(new Date())
         this.scanPollDeadline = Date.now() + SCAN_POLL_TIMEOUT_MS
         this.setState(
@@ -257,14 +866,18 @@ export default class PlatformSecurityCenter extends Component {
     if (!this.state.scanPolling) {
       return
     }
-    fetchPlatformReport(this.props.baseInfo)
+    fetchPlatformReport(this.props.baseInfo, {
+      teamContext: this.state.teamContext,
+      refresh: true
+    })
       .then(report => {
         if (!this.state.scanPolling) {
           return
         }
         const scanLastCheckedAt = this.formatTime(new Date())
-        if (hasFreshScanReport(this.state.scanBaseline, report)) {
-          this.loadDashboard({ report, silent: true })
+        const scanSettleState = createScanSettleState(this.state.scanSettleState, this.state.scanBaseline, report)
+        if (scanSettleState.complete) {
+          this.loadDashboard({ report: scanSettleState.report, silent: true })
           this.finishScanPolling()
           message.success('扫描完成，已加载最新报告')
           return
@@ -274,7 +887,7 @@ export default class PlatformSecurityCenter extends Component {
           message.warning('扫描仍在进行，可稍后刷新查看最新报告')
           return
         }
-        this.setState({ scanLastCheckedAt, scanPollError: false }, () => {
+        this.setState({ scanLastCheckedAt, scanPollError: false, scanSettleState }, () => {
           this.scheduleScanPoll()
         })
       })
@@ -304,6 +917,7 @@ export default class PlatformSecurityCenter extends Component {
     this.setState({
       scanPolling: false,
       scanBaseline: null,
+      scanSettleState: null,
       scanLastCheckedAt: '',
       scanPollError: false
     })
@@ -340,7 +954,7 @@ export default class PlatformSecurityCenter extends Component {
     updateSecurityConfig(this.props.baseInfo, config)
       .then(saved => {
         this.setState({ config: saved, configVisible: false })
-        fetchPlatformReport(this.props.baseInfo)
+        fetchPlatformReport(this.props.baseInfo, { teamContext: this.state.teamContext })
           .then(report => {
             this.setState({ report, configLoading: false })
             message.success('基础配置已保存')
@@ -366,7 +980,7 @@ export default class PlatformSecurityCenter extends Component {
       this.isExportingReport = false
       this.setState({ exportLoading: false })
     }
-    exportSecurityReport(this.props.baseInfo)
+    exportSecurityReport(this.props.baseInfo, { teamContext: this.state.teamContext })
       .then(response => {
         const blob = new Blob([response.data], { type: 'text/markdown;charset=utf-8' })
         const url = window.URL.createObjectURL(blob)
@@ -382,15 +996,21 @@ export default class PlatformSecurityCenter extends Component {
       .then(resetExportState, resetExportState)
   }
 
-  renderSeverityInline = summary => (
-    <div className={styles.severityInline}>
-      {severityKeys.map(key => (
-        <span className={severityMeta[key].className} key={key}>
-          {severityMeta[key].label} {summary ? summary[key] : 0}
-        </span>
-      ))}
-    </div>
-  )
+  renderSeverityInline = summary => {
+    const visibleKeys = severityKeys.filter(key => summary && summary[key] > 0)
+    if (visibleKeys.length === 0) {
+      return <span className={styles.emptySeverity}>无风险</span>
+    }
+    return (
+      <div className={styles.severityInline}>
+        {visibleKeys.map(key => (
+          <span className={severityMeta[key].className} key={key}>
+            {severityMeta[key].label} {summary ? summary[key] : 0}
+          </span>
+        ))}
+      </div>
+    )
+  }
 
   renderDomainIcon = key => {
     const Icon = domainIconMap[key] || SafetyCertificateOutlined
@@ -424,6 +1044,8 @@ export default class PlatformSecurityCenter extends Component {
   renderOverview() {
     const { report } = this.state
     if (!report) return null
+    const posture = getEnvironmentPosture(report.summary)
+    const highPrioritySummary = getHighPrioritySummary(report.summary)
     return (
       <section className={styles.hero}>
         <div className={styles.heroTop}>
@@ -432,59 +1054,63 @@ export default class PlatformSecurityCenter extends Component {
               <SafetyCertificateOutlined />
             </div>
           </div>
-          <div className={styles.posturePanel}>
+          <div className={`${styles.posturePanel} ${styles[posture.tone] || ''}`}>
             <div className={styles.postureLabel}>
-              <span>安全态势评分</span>
-              <Tag color="orange">{report.score_level}</Tag>
+              <span>环境安全状态</span>
+              <Tag className={`${styles.postureTag} ${styles[posture.tone] || ''}`}>{posture.tag}</Tag>
             </div>
-            <div className={styles.scoreNumber}>
-              <strong>{report.score}</strong>
-              <em>分</em>
+            <div className={styles.postureStatus}>
+              <strong>{posture.label}</strong>
             </div>
-            <p>统一汇总镜像、运行、网络与访问配置风险，形成平台级安全态势。</p>
-            <div className={styles.scoreBar}>
-              <span style={{ width: `${report.score}%` }} />
+            <p>{posture.description}</p>
+            <div className={styles.postureSummary}>
+              <span>基于镜像、运行、网络与访问配置风险综合判断</span>
             </div>
           </div>
           <div className={styles.heroStats}>
-            <div className={styles.heroStat}>
-              <strong>{report.summary.total}</strong>
-              <span>问题总数</span>
+            <div className={`${styles.heroStat} ${styles.criticalStat}`}>
+              <strong>{formatNumber(highPrioritySummary.critical)}</strong>
+              <span>严重问题</span>
             </div>
-            <div className={styles.heroStat}>
-              <strong>{report.summary.critical + report.summary.high}</strong>
-              <span>严重/高危</span>
+            <div className={`${styles.heroStat} ${styles.highStat}`}>
+              <strong>{formatNumber(highPrioritySummary.high)}</strong>
+              <span>高危问题</span>
             </div>
-            <div className={styles.heroStat}>
-              <strong>{report.affected_teams}</strong>
+            <div className={`${styles.heroStat} ${styles.teamStat}`}>
+              <strong>{formatNumber(report.affected_teams)}</strong>
               <span>影响团队</span>
             </div>
           </div>
         </div>
         <div className={styles.domainGrid}>
-          {report.domains.map(domain => (
-            <div className={`${styles.domainCard} ${styles[domain.color] || ''}`} key={domain.key}>
-              <div className={styles.domainHeader}>
-                <span className={styles.domainIcon}>{this.renderDomainIcon(domain.key)}</span>
-                <div>
-                  <h3>{domain.title}</h3>
-                  <p>{domain.description}</p>
+          {report.domains.map(domain => {
+            const metrics = getDomainMetrics(domain)
+            return (
+              <div className={`${styles.domainCard} ${styles[domain.color] || ''}`} key={domain.key}>
+                <div className={styles.domainHeader}>
+                  <span className={styles.domainIcon}>{this.renderDomainIcon(domain.key)}</span>
+                  <div>
+                    <h3>{domain.title}</h3>
+                    <Tooltip title={domain.description} placement="topLeft">
+                      <p>{domain.description}</p>
+                    </Tooltip>
+                  </div>
+                  <Tag className={styles.domainTag}>{domain.status}</Tag>
                 </div>
-                <Tag className={styles.domainTag}>{domain.status}</Tag>
+                <div className={styles.domainMetrics}>
+                  {metrics.map((metric, index) => (
+                    <div className={metric.emphasis ? styles.domainMetricEmphasis : ''} key={`${domain.key}-${index}`}>
+                      <strong>{metric.value}</strong>
+                      <span>{metric.label}</span>
+                    </div>
+                  ))}
+                </div>
+                <Tooltip title={domain.footer} placement="topLeft">
+                  <footer>{domain.footer}</footer>
+                </Tooltip>
               </div>
-              <div className={styles.domainMetrics}>
-                <div>
-                  <strong>{domain.primary.value}</strong>
-                  <span>{domain.primary.label}</span>
-                </div>
-                <div>
-                  <strong>{domain.secondary.value}</strong>
-                  <span>{domain.secondary.label}</span>
-                </div>
-              </div>
-              <footer>{domain.footer}</footer>
-            </div>
-          ))}
+            )
+          })}
         </div>
         <div className={styles.scanTrust}>
           <Tag color="success">{report.scan_trust.status}</Tag>
@@ -500,7 +1126,28 @@ export default class PlatformSecurityCenter extends Component {
   renderTeamSummary() {
     const columns = [
       { title: '排名', dataIndex: 'rank', width: 86 },
-      { title: '团队', dataIndex: 'team_name', width: 180 },
+      {
+        title: '团队',
+        dataIndex: 'team_display_name',
+        width: 180,
+        render: (value, row) => {
+          const teamName = this.getRouteTeamName(row)
+          const displayName = value || row.team_display_name || row.team_name || '-'
+          if (!teamName) {
+            return displayName
+          }
+          return (
+            <a
+              className={styles.teamLink}
+              href={this.getTeamRoute(row)}
+              title={`进入 ${displayName}`}
+              onClick={event => this.openTeam(event, row)}
+            >
+              {displayName}
+            </a>
+          )
+        }
+      },
       {
         title: '问题总数',
         dataIndex: 'total',
@@ -544,9 +1191,9 @@ export default class PlatformSecurityCenter extends Component {
 
   renderIssueTeam = issue => {
     if (issue.team_count > 1) {
-      return <Tag className={styles.multiTeamTag}>{issue.team_name || `多团队（${issue.team_count}）`}</Tag>
+      return <Tag className={styles.multiTeamTag}>{issue.team_display_name || issue.team_name || `多团队（${issue.team_count}）`}</Tag>
     }
-    return issue.team_name || '-'
+    return issue.team_display_name || issue.team_name || '-'
   }
 
   getIssueType = issue => {
@@ -561,68 +1208,204 @@ export default class PlatformSecurityCenter extends Component {
     return <Tag className={meta.className}>{meta.label}</Tag>
   }
 
+  renderIssueText = value => {
+    const text = value || '-'
+    return (
+      <Tooltip title={text} placement="topLeft">
+        <div className={styles.issueTextCell}>{text}</div>
+      </Tooltip>
+    )
+  }
+
+  renderIssueSeverityTag = severity => (
+    <Tag className={severityMeta[severity]?.className}>
+      {severityMeta[severity]?.label || severity || '-'}
+    </Tag>
+  )
+
+  renderIssueDetailItem = (label, value) => (
+    <div className={styles.issueDetailItem}>
+      <span>{label}</span>
+      <strong>{value || '-'}</strong>
+    </div>
+  )
+
+  showIssueDetail = (issue, resource) => {
+    this.setState({ selectedIssueDetail: { issue, resource } })
+  }
+
+  closeIssueDetail = () => {
+    this.setState({ selectedIssueDetail: null })
+  }
+
+  renderIssueDetailModal = () => {
+    const { selectedIssueDetail } = this.state
+    if (!selectedIssueDetail) {
+      return null
+    }
+    const issue = selectedIssueDetail.issue || {}
+    const resource = selectedIssueDetail.resource || {}
+    const issueType = this.getIssueType(issue)
+    const componentRoute = this.getComponentRoute(resource)
+    const resourceObject = getResourceObject(resource, issue, { hasComponentRoute: !!componentRoute })
+    const resourceType = getResourceTypeLabel(resource, { hasComponentRoute: !!componentRoute })
+    const resourceName = resourceObject.name || resource.resource_name || issue.resource_name || issue.component
+    const fixedVersion = issue.fixed_version || (issueType === 'image' ? '暂无明确修复版本' : '按建议调整配置')
+    const packageLabel = issueType === 'runtime' ? '问题类型' : '影响包'
+    const imageLabel = issueType === 'runtime' ? '问题对象' : '影响镜像'
+    const suggestion = issue.suggestion || issue.fix_suggestion ||
+      (issueType === 'image'
+        ? `升级 ${issue.package_name || '相关依赖'} 到可用修复版本，并重新构建镜像`
+        : '按检查项建议调整 Kubernetes 配置、权限或资源限制')
+    return (
+      <Modal
+        title={issue.cve || issue.title || '问题详情'}
+        open
+        footer={null}
+        width={760}
+        onCancel={this.closeIssueDetail}
+      >
+        <div className={styles.issueDetailBody}>
+          <div className={styles.issueDetailHeader}>
+            <div>
+              <strong>{issue.title || issue.cve || '-'}</strong>
+              <span>{issue.description || '暂无问题描述'}</span>
+            </div>
+            {this.renderIssueSeverityTag(issue.severity)}
+          </div>
+          <div className={styles.issueDetailGrid}>
+            {this.renderIssueDetailItem('团队', resource.team_display_name || resource.team_name || issue.team_display_name || issue.team_name)}
+            {this.renderIssueDetailItem('资源类型', resourceType)}
+            {this.renderIssueDetailItem('资源对象', componentRoute && resourceName ? (
+              <a className={styles.componentLink} href={componentRoute}>{resourceName}</a>
+            ) : resourceName)}
+            {this.renderIssueDetailItem(packageLabel, issue.package_name)}
+            {this.renderIssueDetailItem('当前版本', issue.installed_version || '暂无版本信息')}
+            {this.renderIssueDetailItem('修复版本', fixedVersion)}
+          </div>
+          <div className={styles.issueDetailSection}>
+            <strong>修复建议</strong>
+            <div className={styles.issueSuggestionText}>{suggestion}</div>
+          </div>
+          <div className={styles.issueDetailSection}>
+            <strong>影响范围</strong>
+            <div className={styles.issueImpactList}>
+              <div className={styles.issueImpactItem}>
+                <div>
+                  <span>{resourceType || '-'}</span>
+                  <strong>{resourceName || '-'}</strong>
+                  {resourceObject.alias && <em>{resourceObject.alias}</em>}
+                </div>
+                <div>
+                  <span>{imageLabel}</span>
+                  <strong>{resource.image || issue.image || issue.package_name || '-'}</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+          {issue.primary_url && (
+            <div className={styles.issueDetailSection}>
+              <strong>参考链接</strong>
+              <a href={issue.primary_url} target="_blank" rel="noreferrer">
+                {issue.primary_url}
+              </a>
+            </div>
+          )}
+        </div>
+      </Modal>
+    )
+  }
+
   renderIssueResources = issue => {
     const issueType = this.getIssueType(issue)
-    const issueMeta = issueTypeMeta[issueType] || issueTypeMeta.image
     const resources = issue.resources && issue.resources.length
       ? issue.resources
       : [
           {
             team_name: issue.team_name,
+            team_display_name: issue.team_display_name,
             region_name: issue.region_name,
             resource_name: issue.resource_name || issue.component,
+            resource_kind: issue.resource_kind,
+            component: issue.component,
+            component_display_name: issue.component_display_name,
             image: issue.image,
+            app_id: issue.app_id,
+            group_id: issue.group_id,
             service_id: issue.service_id,
             count: issue.count
           }
         ].filter(item => item.resource_name)
-    const objectTitle = issueType === 'runtime' ? '对象 / 配置' : '镜像'
-    const resourceCount = this.getIssueResourceCount(issue)
+    const issueColumnTitle = issueType === 'runtime' ? '问题类型' : '镜像'
     const columns = [
-      { title: '团队', dataIndex: 'team_name', width: 160 },
       {
-        title: '资源',
+        title: '团队',
+        dataIndex: 'team_display_name',
+        width: 160,
+        render: (value, row) => value || row.team_name || '-'
+      },
+      {
+        title: '资源类型',
+        dataIndex: 'resource_kind',
+        width: 140,
+        render: (_, row) => {
+          const componentRoute = this.getComponentRoute(row)
+          const typeLabel = getResourceTypeLabel(row, { hasComponentRoute: !!componentRoute })
+          const className = componentRoute
+            ? `${styles.resourceTypeTag} ${styles.rainbondResourceTag}`
+            : `${styles.resourceTypeTag} ${styles.k8sResourceTag}`
+          return <Tag className={className}>{typeLabel || '-'}</Tag>
+        }
+      },
+      {
+        title: '资源对象',
         dataIndex: 'resource_name',
-        width: 220,
-        render: (value, row) => (
-          <div className={styles.resourceNameCell}>
-            <strong>{value || '-'}</strong>
-            {row.service_id && <span>{row.service_id}</span>}
-          </div>
-        )
+        width: 260,
+        render: (_, row) => {
+          const componentRoute = this.getComponentRoute(row)
+          const resourceObject = getResourceObject(row, issue, { hasComponentRoute: !!componentRoute })
+          return (
+            <div className={styles.resourceNameCell}>
+              {resourceObject.linkable && componentRoute ? (
+                <a className={styles.componentLink} href={componentRoute}>
+                  {resourceObject.name}
+                </a>
+              ) : resourceObject.name ? (
+                <strong>{resourceObject.name}</strong>
+              ) : (
+                <span className={styles.emptyResourceMeta}>未识别资源</span>
+              )}
+              {resourceObject.alias && <span>{resourceObject.alias}</span>}
+              {!resourceObject.alias && row.service_id && <span>{row.service_id}</span>}
+            </div>
+          )
+        }
       },
       {
-        title: objectTitle,
+        title: issueColumnTitle,
         dataIndex: 'image',
-        render: value => value || (issueType === 'runtime' ? issue.package_name || '-' : '-')
+        render: value => (issueType === 'runtime' ? issue.package_name || '-' : value || '-')
       },
-      { title: '影响数量', dataIndex: 'count', width: 110 }
+      {
+        title: '操作',
+        width: 90,
+        render: (_, row) => (
+          <Button size="small" onClick={() => this.showIssueDetail(issue, row)}>
+            详情
+          </Button>
+        )
+      }
     ]
     return (
       <div className={styles.resourceDetails}>
-        <div className={styles.resourceDetailsTop}>
-          <div className={styles.resourceDetailsTitle}>
-            <strong>受影响资源明细</strong>
-            <span>{issue.cve} / {issue.package_name || '-'}</span>
-          </div>
-          <div className={styles.resourceMetrics}>
-            <div>
-              <span>受影响资源</span>
-              <strong>{resourceCount}</strong>
-            </div>
-            <div>
-              <span>影响数量</span>
-              <strong>{issue.count || 0}</strong>
-            </div>
-            <div>
-              <span>整改动作</span>
-              <strong>{issueMeta.action}</strong>
-            </div>
-          </div>
+        <div className={styles.resourceDetailsTitle}>
+          <strong>影响资源明细</strong>
+          <span>逐条列出该问题命中的团队、资源类型和资源对象</span>
         </div>
         <Table
           className={styles.resourceDetailsTable}
           size="middle"
+          tableLayout="fixed"
           rowKey={(row, index) => `${row.team_name || ''}-${row.resource_name || ''}-${row.service_id || ''}-${index}`}
           columns={columns}
           dataSource={resources}
@@ -638,16 +1421,21 @@ export default class PlatformSecurityCenter extends Component {
 
   renderIssues() {
     const {
+      report,
       teamSummary,
       issues,
       teamFilter,
       severityFilter,
       activeIssueType,
-      componentSearch,
+      issueSearch,
       issuePage,
       issuePageSize
     } = this.state
     const activeMeta = issueTypeMeta[activeIssueType] || issueTypeMeta.image
+    const issueTypeRiskSummary = {
+      image: getHighPrioritySummary(report && report.image_summary),
+      runtime: getHighPrioritySummary(report && report.runtime_summary)
+    }
     const columns = [
       {
         title: '问题',
@@ -656,38 +1444,66 @@ export default class PlatformSecurityCenter extends Component {
         render: (value, row) => (
           <div className={styles.issueProblemCell}>
             <strong>{value}</strong>
-            <p>{row.package_name || '-'}</p>
+            <Tooltip title={row.package_name || '-'} placement="topLeft">
+              <p>{row.package_name || '-'}</p>
+            </Tooltip>
             {this.renderIssueTypeTag(row)}
           </div>
         )
       },
       {
-        title: '团队',
-        dataIndex: 'team_name',
-        width: 140,
-        render: (_, row) => this.renderIssueTeam(row)
-      },
-      {
-        title: '等级',
+        title: '风险等级',
         dataIndex: 'severity',
-        width: 110,
+        width: 96,
+        align: 'center',
         render: value => <Tag className={severityMeta[value]?.className}>{severityMeta[value]?.label || value}</Tag>
       },
-      { title: '影响数量', dataIndex: 'count', width: 110 },
       {
-        title: '受影响资源',
+        title: (
+          <Tooltip title="去重后的受影响资源数量">
+            <span>影响资源</span>
+          </Tooltip>
+        ),
         key: 'resource_count',
-        width: 130,
+        width: 78,
+        align: 'center',
         render: (_, row) => this.getIssueResourceCount(row)
       },
-      { title: '建议', dataIndex: 'suggestion', width: 320 }
+      {
+        title: '问题原因',
+        dataIndex: 'description',
+        render: (_, row) => this.renderIssueText(row.title || row.description)
+      },
+      {
+        title: '建议',
+        dataIndex: 'suggestion',
+        render: (value, row) => this.renderIssueText(value || row.fix_suggestion)
+      }
     ]
-    const tabItems = issueTypeKeys.map(key => ({
-      key,
-      label: issueTypeMeta[key].label
-    }))
+    const tabItems = issueTypeKeys.map(key => {
+      const riskSummary = issueTypeRiskSummary[key] || {}
+      const highPriorityCount = riskSummary.total || 0
+      return {
+        key,
+        label: (
+          <span className={styles.issueTabLabel}>
+            <span className={styles.issueTabTitleWrap}>
+              <span className={styles.issueTabTitle}>{issueTypeMeta[key].label}</span>
+              {highPriorityCount > 0 && (
+                <span
+                  className={styles.issueTabRiskBadge}
+                  title={`${issueTypeMeta[key].label}：严重 ${formatNumber(riskSummary.critical)} 个，高危 ${formatNumber(riskSummary.high)} 个`}
+                >
+                  <strong>{formatNumber(highPriorityCount)}</strong>
+                </span>
+              )}
+            </span>
+          </span>
+        )
+      }
+    })
     return (
-      <section className={styles.section}>
+      <section className={`${styles.section} ${styles.issueSection}`}>
         <div className={styles.sectionHeader}>
           <h2>安全问题清单</h2>
           <span>{activeMeta.label}：{issues.total} 条问题</span>
@@ -712,7 +1528,7 @@ export default class PlatformSecurityCenter extends Component {
           >
             {teamSummary.items.map(item => (
               <Select.Option value={item.team_name} key={item.team_name}>
-                {item.team_name}
+                {item.team_display_name || item.team_name}
               </Select.Option>
             ))}
           </Select>
@@ -731,19 +1547,21 @@ export default class PlatformSecurityCenter extends Component {
           </Select>
           <Input.Search
             allowClear
-            placeholder="搜索资源名称"
-            value={componentSearch}
-            onChange={event => this.setState({ componentSearch: event.target.value })}
-            onSearch={value => this.loadIssues({ componentSearch: value, page: 1 })}
+            placeholder="搜索问题"
+            value={issueSearch}
+            onChange={event => this.setState({ issueSearch: event.target.value })}
+            onSearch={value => this.loadIssues({ issueSearch: value, page: 1 })}
             style={{ width: 260 }}
           />
         </div>
         <Table
           className={styles.issueTable}
           rowKey="id"
+          tableLayout="fixed"
           columns={columns}
           dataSource={issues.items}
           expandable={{
+            columnWidth: 48,
             expandedRowRender: row => this.renderIssueResources(row),
             rowExpandable: row => this.getIssueResourceCount(row) > 0
           }}
@@ -761,7 +1579,15 @@ export default class PlatformSecurityCenter extends Component {
   renderHistoryDrawer() {
     const columns = [
       { title: '扫描时间', dataIndex: 'finished_at' },
-      { title: '评分', dataIndex: 'score', width: 90 },
+      {
+        title: '环境状态',
+        dataIndex: 'summary',
+        width: 120,
+        render: summary => {
+          const posture = getEnvironmentPosture(summary)
+          return <Tag className={`${styles.historyPostureTag} ${styles[posture.tone] || ''}`}>{posture.label}</Tag>
+        }
+      },
       {
         title: '问题分布',
         dataIndex: 'summary',
@@ -879,6 +1705,7 @@ export default class PlatformSecurityCenter extends Component {
           {this.renderTeamSummary()}
           {this.renderIssues()}
         </Spin>
+        {this.renderIssueDetailModal()}
         {this.renderHistoryDrawer()}
         {this.renderConfigDrawer()}
       </div>

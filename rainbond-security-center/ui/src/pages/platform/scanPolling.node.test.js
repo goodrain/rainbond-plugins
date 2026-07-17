@@ -15,7 +15,7 @@ const loadScanPolling = () => {
   }
   const script = new vm.Script(
     `${source}
-module.exports = { createScanBaseline, hasFreshScanReport }`,
+module.exports = { createScanBaseline, hasFreshScanReport, isScanReportInProgress, createScanSettleState }`,
     { filename }
   )
   script.runInNewContext(sandbox)
@@ -24,7 +24,9 @@ module.exports = { createScanBaseline, hasFreshScanReport }`,
 
 const {
   createScanBaseline,
-  hasFreshScanReport
+  hasFreshScanReport,
+  isScanReportInProgress,
+  createScanSettleState
 } = loadScanPolling()
 
 const report = overrides => ({
@@ -57,6 +59,12 @@ const report = overrides => ({
 
 const baseline = createScanBaseline(report())
 
+assert.strictEqual(isScanReportInProgress(report({ scan_trust: { status: '扫描中' } })), true)
+assert.strictEqual(isScanReportInProgress(report({ scan_trust: { status: 'running' } })), true)
+assert.strictEqual(isScanReportInProgress(report({ scan_trust: { status: '已完成' } })), false)
+assert.strictEqual(isScanReportInProgress(report({ scan_trust: { status: '' } })), false)
+assert.strictEqual(isScanReportInProgress(null), false)
+
 assert.strictEqual(hasFreshScanReport(baseline, report()), false)
 assert.strictEqual(
   hasFreshScanReport(baseline, report({ scan_trust: { last_finished_at: '2026-07-03 10:05:00' } })),
@@ -80,3 +88,41 @@ assert.strictEqual(
   ),
   false
 )
+
+const partialReport = report({
+  score: 92,
+  summary: {
+    total: 10,
+    critical: 0,
+    high: 1,
+    medium: 9,
+    low: 0
+  },
+  scan_trust: { last_finished_at: '2026-07-03 10:05:00' }
+})
+const finalReport = report({
+  score: 83,
+  summary: {
+    total: 30,
+    critical: 1,
+    high: 5,
+    medium: 24,
+    low: 0
+  },
+  scan_trust: { last_finished_at: '2026-07-03 10:06:00' }
+})
+
+let settleState = createScanSettleState(null, baseline, partialReport)
+assert.strictEqual(settleState.complete, false)
+assert.strictEqual(settleState.stableCount, 1)
+
+settleState = createScanSettleState(settleState, baseline, finalReport)
+assert.strictEqual(settleState.complete, false)
+assert.strictEqual(settleState.stableCount, 1)
+
+settleState = createScanSettleState(settleState, baseline, finalReport)
+assert.strictEqual(settleState.complete, false)
+assert.strictEqual(settleState.stableCount, 2)
+
+settleState = createScanSettleState(settleState, baseline, finalReport)
+assert.strictEqual(settleState.complete, true)

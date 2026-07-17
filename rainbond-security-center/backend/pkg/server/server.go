@@ -1,9 +1,11 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"io/fs"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/goodrain/rainbond-security-center/backend/pkg/accessgate"
@@ -84,7 +86,29 @@ func (s *Server) handleStaticJS(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/javascript")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
-	w.Write(content)
+	w.Header().Add("Vary", "Accept-Encoding")
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		w.Header().Set("Content-Encoding", "gzip")
+		if gzipContent, err := fs.ReadFile(s.staticFS, "static/main.js.gz"); err == nil {
+			_, _ = w.Write(gzipContent)
+			return
+		}
+		gzipWriter := gzip.NewWriter(w)
+		defer gzipWriter.Close()
+		_, _ = gzipWriter.Write(content)
+		return
+	}
+	_, _ = w.Write(content)
+}
+
+func acceptsGzip(value string) bool {
+	for _, item := range strings.Split(value, ",") {
+		token := strings.ToLower(strings.TrimSpace(item))
+		if token == "gzip" || strings.HasPrefix(token, "gzip;") {
+			return !strings.Contains(token, "q=0")
+		}
+	}
+	return false
 }
 
 // handleHealthz returns the health status.

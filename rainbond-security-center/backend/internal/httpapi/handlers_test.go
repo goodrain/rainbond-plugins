@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -78,6 +79,42 @@ func TestPlatformReportReturnsSecurityPosture(t *testing.T) {
 	}
 }
 
+func TestPlatformReportAppliesTeamContextHeader(t *testing.T) {
+	securitySvc := &teamContextCaptureService{SecurityService: service.NewMockSecurityService()}
+	handler := New(securitySvc)
+
+	rawContext := `{"teams":[{"team_name":"team-a","team_alias":"team-a","team_display_name":"研发团队","namespace":"team-a"}]}`
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/security-reports/platform", nil)
+	req.Header.Set(teamContextHeader, url.QueryEscape(rawContext))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(securitySvc.scope.Teams) != 1 || securitySvc.scope.Teams[0].TeamName != "team-a" || securitySvc.scope.Teams[0].TeamDisplayName != "研发团队" {
+		t.Fatalf("expected team context to be attached to request context, got %+v", securitySvc.scope)
+	}
+}
+
+func TestPlatformReportAppliesStrictEmptyTeamContextHeader(t *testing.T) {
+	securitySvc := &teamContextCaptureService{SecurityService: service.NewMockSecurityService()}
+	handler := New(securitySvc)
+
+	rawContext := `{"teams":[],"strict":true}`
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/security-reports/platform", nil)
+	req.Header.Set(teamContextHeader, url.QueryEscape(rawContext))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !securitySvc.scope.Strict || len(securitySvc.scope.Teams) != 0 {
+		t.Fatalf("expected strict empty team context to be attached, got %+v", securitySvc.scope)
+	}
+}
+
 func TestTeamSummaryIsSortedByProblemTotal(t *testing.T) {
 	handler := New(service.NewMockSecurityService())
 
@@ -106,6 +143,42 @@ func TestTeamSummaryIsSortedByProblemTotal(t *testing.T) {
 		if data.Items[i-1].Total < data.Items[i].Total {
 			t.Fatalf("team summaries are not sorted desc: %+v", data.Items)
 		}
+	}
+}
+
+type teamContextCaptureService struct {
+	service.SecurityService
+	scope     model.TeamScope
+	scanScope model.TeamScope
+}
+
+func (s *teamContextCaptureService) GetPlatformReport(ctx context.Context) (model.PlatformReport, error) {
+	scope, _ := service.TeamScopeFromContext(ctx)
+	s.scope = scope
+	return s.SecurityService.GetPlatformReport(ctx)
+}
+
+func (s *teamContextCaptureService) StartScan(ctx context.Context, req model.ScanRequest) (model.ScanTask, error) {
+	scope, _ := service.TeamScopeFromContext(ctx)
+	s.scanScope = scope
+	return s.SecurityService.StartScan(ctx, req)
+}
+
+func TestScanRequestAppliesTeamContextHeader(t *testing.T) {
+	securitySvc := &teamContextCaptureService{SecurityService: service.NewMockSecurityService()}
+	handler := New(securitySvc)
+
+	rawContext := `{"teams":[{"team_name":"team-a","team_alias":"team-a","team_display_name":"研发团队","namespace":"team-a"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/scans", strings.NewReader(`{"scope":"global"}`))
+	req.Header.Set(teamContextHeader, url.QueryEscape(rawContext))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(securitySvc.scanScope.Teams) != 1 || securitySvc.scanScope.Teams[0].TeamName != "team-a" || securitySvc.scanScope.Teams[0].TeamDisplayName != "研发团队" {
+		t.Fatalf("expected team context to be attached to scan request context, got %+v", securitySvc.scanScope)
 	}
 }
 
@@ -148,6 +221,52 @@ func TestIssueListSupportsTeamComponentAndSeverityFilters(t *testing.T) {
 		if item.Severity != "high" {
 			t.Fatalf("expected severity filter to keep high, got %q", item.Severity)
 		}
+	}
+}
+
+func TestIssueListSupportsIssueKeywordFuzzyFilter(t *testing.T) {
+	handler := New(service.NewMockSecurityService())
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/security-issues?team=zq&keyword=glib&severity=high", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	env := decodeEnvelope(t, rec)
+	var data struct {
+		Total int `json:"total"`
+		Items []struct {
+			PackageName string `json:"package_name"`
+			Component   string `json:"component"`
+			Severity    string `json:"severity"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("decode issues: %v", err)
+	}
+	if data.Total != 1 || len(data.Items) != 1 {
+		t.Fatalf("expected exactly one glibc high issue, got %+v", data)
+	}
+	if data.Items[0].PackageName != "glibc" || data.Items[0].Severity != "high" {
+		t.Fatalf("expected keyword to match problem fields, got %+v", data.Items[0])
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/security-issues?team=zq&keyword=网关", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	env = decodeEnvelope(t, rec)
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("decode issues: %v", err)
+	}
+	if data.Total != 0 {
+		t.Fatalf("expected issue keyword search not to match component/resource names, got %+v", data)
 	}
 }
 
@@ -265,6 +384,50 @@ func TestComponentNetworkPolicyGetAndUpdate(t *testing.T) {
 	}
 	if !putData.Enabled || len(putData.InboundRules) != 1 || len(putData.OutboundRules) != 1 {
 		t.Fatalf("expected enabled network policy with rules, got %+v", putData)
+	}
+}
+
+type networkPolicySyncCaptureService struct {
+	service.SecurityService
+	sync model.ComponentNetworkPolicyDependencySync
+}
+
+func (s *networkPolicySyncCaptureService) SyncComponentNetworkPolicyDependencies(_ context.Context, sync model.ComponentNetworkPolicyDependencySync) (model.ComponentNetworkPolicy, error) {
+	s.sync = sync
+	return model.ComponentNetworkPolicy{
+		TeamName:      sync.Query.TeamName,
+		RegionName:    sync.Query.RegionName,
+		ServiceAlias:  sync.Query.ServiceAlias,
+		ServiceID:     sync.Query.ServiceID,
+		Enabled:       true,
+		InboundRules:  sync.InboundRules,
+		OutboundRules: sync.OutboundRules,
+	}, nil
+}
+
+func TestComponentNetworkPolicyDependencySync(t *testing.T) {
+	securitySvc := &networkPolicySyncCaptureService{SecurityService: service.NewMockSecurityService()}
+	handler := New(securitySvc)
+
+	body := `{"inbound_rules":[{"peer":"gr-client","port":8080}],"outbound_rules":[{"peer":"gr-redis","port":6379}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/security-reports/component/network-policy/sync-dependencies?team_name=oyql35ju&region_name=rainbond&service_alias=gr614a46&service_id=svc-1", bytes.NewBufferString(body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if securitySvc.sync.Query.TeamName != "oyql35ju" ||
+		securitySvc.sync.Query.RegionName != "rainbond" ||
+		securitySvc.sync.Query.ServiceAlias != "gr614a46" ||
+		securitySvc.sync.Query.ServiceID != "svc-1" {
+		t.Fatalf("unexpected sync query: %+v", securitySvc.sync.Query)
+	}
+	if len(securitySvc.sync.InboundRules) != 1 || securitySvc.sync.InboundRules[0].Peer != "gr-client" || securitySvc.sync.InboundRules[0].Port != 8080 {
+		t.Fatalf("unexpected inbound sync rules: %+v", securitySvc.sync.InboundRules)
+	}
+	if len(securitySvc.sync.OutboundRules) != 1 || securitySvc.sync.OutboundRules[0].Peer != "gr-redis" || securitySvc.sync.OutboundRules[0].Port != 6379 {
+		t.Fatalf("unexpected outbound sync rules: %+v", securitySvc.sync.OutboundRules)
 	}
 }
 
@@ -399,6 +562,10 @@ func (s *pagedExportSecurityService) GetComponentNetworkPolicy(context.Context, 
 
 func (s *pagedExportSecurityService) UpdateComponentNetworkPolicy(_ context.Context, update model.ComponentNetworkPolicyUpdate) (model.ComponentNetworkPolicy, error) {
 	return model.ComponentNetworkPolicy{Enabled: update.Enabled}, nil
+}
+
+func (s *pagedExportSecurityService) SyncComponentNetworkPolicyDependencies(_ context.Context, sync model.ComponentNetworkPolicyDependencySync) (model.ComponentNetworkPolicy, error) {
+	return model.ComponentNetworkPolicy{Enabled: true, InboundRules: sync.InboundRules, OutboundRules: sync.OutboundRules}, nil
 }
 
 func (s *pagedExportSecurityService) StartScan(context.Context, model.ScanRequest) (model.ScanTask, error) {

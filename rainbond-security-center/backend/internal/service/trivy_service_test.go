@@ -183,11 +183,51 @@ func TestTrivySecurityServiceShowsRuntimeDomainRiskComponents(t *testing.T) {
 	if runtimeDomain == nil {
 		t.Fatalf("expected runtime domain in %+v", report.Domains)
 	}
-	if runtimeDomain.Primary.Value != "2" || runtimeDomain.Secondary.Value != "1" {
-		t.Fatalf("expected runtime domain to show 2 covered resources and 1 risk resource, got %+v", *runtimeDomain)
+	if runtimeDomain.Primary.Label != "总问题数" || runtimeDomain.Primary.Value != "0" || runtimeDomain.Secondary.Label != "严重+高危问题" || runtimeDomain.Secondary.Value != "0" {
+		t.Fatalf("expected runtime domain to show total issues and high priority issues, got %+v", *runtimeDomain)
 	}
-	if runtimeDomain.Footer != "风险资源 1 / 中危 0 / 影响团队 1" {
+	if runtimeDomain.Footer != "覆盖资源 2 / 严重 0 / 高危 0 / 中危 0 / 影响团队 0" {
 		t.Fatalf("expected runtime footer to show real affected teams, got %q", runtimeDomain.Footer)
+	}
+}
+
+func TestTrivySecurityServiceSplitsImageAndRuntimeDomainSummaries(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH"},
+			{"id": "CVE-2026-0002", "pkg": "curl", "severity": "LOW"},
+		}),
+		trivyRBACAssessmentReport("team-a", "gateway-rbac", "gateway", "svc-gateway", []map[string]string{
+			{"id": "AVD-KSV-0041", "title": "Manage secrets are not allowed", "severity": "CRITICAL"},
+		}),
+	)
+
+	report, err := svc.GetPlatformReport(context.Background())
+	if err != nil {
+		t.Fatalf("get platform report: %v", err)
+	}
+	if report.ImageSummary.High != 1 || report.ImageSummary.Low != 1 || report.ImageSummary.Critical != 0 {
+		t.Fatalf("expected image summary to contain only image risks, got %+v", report.ImageSummary)
+	}
+	if report.RuntimeSummary.Critical != 1 || report.RuntimeSummary.High != 0 {
+		t.Fatalf("expected runtime summary to contain only runtime risks, got %+v", report.RuntimeSummary)
+	}
+	if report.ScoreDetail.Formula == "" || report.ScoreDetail.AssetCount != report.CoveredImages+report.CoveredServices {
+		t.Fatalf("expected score detail to explain scoring inputs, got %+v", report.ScoreDetail)
+	}
+
+	domains := map[string]model.SecurityDomain{}
+	for _, domain := range report.Domains {
+		domains[domain.Key] = domain
+	}
+	if domains["image"].Primary.Label != "总问题数" || domains["image"].Primary.Value != "2" || domains["image"].Secondary.Label != "严重+高危问题" || domains["image"].Secondary.Value != "1" {
+		t.Fatalf("expected image domain to use image total and high priority risks only, got %+v", domains["image"])
+	}
+	if domains["runtime"].Primary.Label != "总问题数" || domains["runtime"].Primary.Value != "1" || domains["runtime"].Secondary.Label != "严重+高危问题" || domains["runtime"].Secondary.Value != "1" {
+		t.Fatalf("expected runtime domain to use runtime total and high priority risks only, got %+v", domains["runtime"])
+	}
+	if domains["runtime"].Status != "存在严重风险" {
+		t.Fatalf("expected runtime domain to surface critical runtime risk, got %+v", domains["runtime"])
 	}
 }
 
@@ -197,7 +237,7 @@ func TestTrivySecurityServiceIncludesConfigAuditAndExposedSecretReports(t *testi
 			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "HIGH"},
 		}),
 		trivyConfigAuditReport("team-a", "gateway-config", "gateway", "svc-gateway", []map[string]string{
-			{"id": "KSV001", "severity": "CRITICAL", "title": "容器以特权模式运行", "remediation": "关闭 privileged 配置"},
+			{"id": "KSV001", "severity": "CRITICAL", "title": "容器以特权模式运行", "description": "容器开启 privileged 后会获得宿主机级别权限", "remediation": "关闭 privileged 配置"},
 			{"id": "KSV002", "severity": "LOW", "title": "未配置资源限制"},
 		}),
 		trivyExposedSecretReport("team-a", "gateway-secret", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
@@ -231,7 +271,7 @@ func TestTrivySecurityServiceIncludesConfigAuditAndExposedSecretReports(t *testi
 	foundConfigAudit := false
 	foundSecret := false
 	for _, issue := range issues.Items {
-		if issue.CVE == "KSV001" && issue.PackageName == "配置审计" && issue.Suggestion == "关闭 privileged 配置" {
+		if issue.CVE == "KSV001" && issue.PackageName == "配置审计" && issue.Suggestion == "关闭 privileged 配置" && strings.Contains(issue.Description, "宿主机级别权限") {
 			foundConfigAudit = true
 		}
 		if issue.CVE == "aws-access-key" && issue.PackageName == "敏感信息" && strings.Contains(issue.Suggestion, "/app/.env") {
@@ -351,7 +391,7 @@ func TestTrivySecurityServiceIgnoresMissingOptionalReportTypes(t *testing.T) {
 	}
 }
 
-func TestTrivySecurityServicePersistsScanHistorySnapshots(t *testing.T) {
+func TestTrivySecurityServiceDoesNotPersistHistoryWhenLoadingDashboard(t *testing.T) {
 	store := NewMemoryScanHistoryStore(20)
 	svc := newTestTrivySecurityServiceWithStore(store,
 		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
@@ -367,19 +407,39 @@ func TestTrivySecurityServicePersistsScanHistorySnapshots(t *testing.T) {
 		t.Fatalf("get platform report again: %v", err)
 	}
 
-	history, err := svc.ListScanHistory(context.Background())
+	items, err := store.List(context.Background())
 	if err != nil {
-		t.Fatalf("list scan history: %v", err)
+		t.Fatalf("list raw scan history: %v", err)
 	}
-	if len(history.Items) != 1 {
-		t.Fatalf("expected one persisted snapshot after duplicate polling, got %+v", history.Items)
+	if len(items) != 0 {
+		t.Fatalf("expected dashboard GET not to persist scan history, got %+v", items)
 	}
-	item := history.Items[0]
-	if item.ScanID == "" || item.FinishedAt == "" || item.Status != "已完成" {
-		t.Fatalf("expected persisted scan metadata, got %+v", item)
+}
+
+func TestTrivySecurityServiceCachesTrivyReportsAcrossDashboardRequests(t *testing.T) {
+	client := newTestTrivyDynamicClient(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	listCalls := 0
+	client.PrependReactor("list", vulnerabilityReportGVR.Resource, func(action ktesting.Action) (bool, runtime.Object, error) {
+		listCalls++
+		return false, nil, nil
+	})
+	svc := NewTrivySecurityService(client, TrivyServiceOptions{})
+
+	if _, err := svc.GetPlatformReport(context.Background()); err != nil {
+		t.Fatalf("get platform report: %v", err)
 	}
-	if item.Summary.Total != 2 || item.Summary.Critical != 1 || item.Summary.High != 1 {
-		t.Fatalf("expected persisted summary from platform report, got %+v", item.Summary)
+	if _, err := svc.ListTeamSummaries(context.Background()); err != nil {
+		t.Fatalf("list team summaries: %v", err)
+	}
+	if _, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20}); err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	if listCalls != 1 {
+		t.Fatalf("expected dashboard requests to reuse cached Trivy reports, list calls=%d", listCalls)
 	}
 }
 
@@ -425,28 +485,91 @@ func TestTrivySecurityServiceDoesNotPersistHistoryWithoutReports(t *testing.T) {
 	}
 }
 
-func TestTrivySecurityServiceStartScanRecordsCurrentSnapshot(t *testing.T) {
+func TestTrivySecurityServiceHoldsStableSnapshotUntilGlobalScanReportsSettle(t *testing.T) {
 	store := NewMemoryScanHistoryStore(20)
 	svc := newTestTrivySecurityServiceWithStore(store,
 		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
 			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
 		}),
+		trivyVulnerabilityReport("team-a", "payment-report", "payment", "registry.example.com/app/payment", "2026.07", "svc-payment", []map[string]string{
+			{"id": "CVE-2026-0002", "pkg": "glibc", "severity": "HIGH"},
+		}),
 	)
 
+	beforeScan, err := svc.GetPlatformReport(context.Background())
+	if err != nil {
+		t.Fatalf("get platform report before scan: %v", err)
+	}
 	task, err := svc.StartScan(context.Background(), model.ScanRequest{Scope: "global"})
 	if err != nil {
 		t.Fatalf("start scan: %v", err)
 	}
 	if task.ScanID == "" || task.Scope != "global" || task.Status != "triggered" {
-		t.Fatalf("expected scan to record a snapshot and trigger rescan, got %+v", task)
+		t.Fatalf("expected scan to trigger rescan, got %+v", task)
 	}
 
-	history, err := svc.ListScanHistory(context.Background())
+	rawHistory, err := store.List(context.Background())
+	if err != nil {
+		t.Fatalf("list raw scan history: %v", err)
+	}
+	if len(rawHistory) != 0 {
+		t.Fatalf("expected scan start not to persist an old completed snapshot, got %+v", rawHistory)
+	}
+
+	waitForReportNameAbsent(t, svc, vulnerabilityReportGVR, "team-a", "gateway-report")
+	waitForReportNameAbsent(t, svc, vulnerabilityReportGVR, "team-a", "payment-report")
+
+	emptyDuringScan, err := svc.GetPlatformReport(WithReportRefresh(context.Background()))
+	if err != nil {
+		t.Fatalf("get platform report during empty rescan window: %v", err)
+	}
+	if emptyDuringScan.Score != beforeScan.Score ||
+		emptyDuringScan.Summary.Total != beforeScan.Summary.Total ||
+		emptyDuringScan.ScanTrust.Status != "扫描中" {
+		t.Fatalf("expected scan window to hold previous stable report, before=%+v during=%+v", beforeScan, emptyDuringScan)
+	}
+
+	createTrivyObject(t, svc, vulnerabilityReportGVR, "team-a", withReportUpdateTimestamp(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+			{"id": "CVE-2026-0003", "pkg": "curl", "severity": "HIGH"},
+		}),
+		time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC),
+	))
+
+	partialDuringScan, err := svc.GetPlatformReport(WithReportRefresh(context.Background()))
+	if err != nil {
+		t.Fatalf("get platform report during partial rescan window: %v", err)
+	}
+	if partialDuringScan.Summary.Total != beforeScan.Summary.Total || partialDuringScan.ScanTrust.Status != "扫描中" {
+		t.Fatalf("expected partial scan report to be hidden, before=%+v partial=%+v", beforeScan, partialDuringScan)
+	}
+
+	createTrivyObject(t, svc, vulnerabilityReportGVR, "team-a", withReportUpdateTimestamp(
+		trivyVulnerabilityReport("team-a", "payment-report", "payment", "registry.example.com/app/payment", "2026.07", "svc-payment", []map[string]string{
+			{"id": "CVE-2026-0002", "pkg": "glibc", "severity": "HIGH"},
+			{"id": "CVE-2026-0004", "pkg": "zlib", "severity": "HIGH"},
+		}),
+		time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC),
+	))
+
+	var settled model.PlatformReport
+	for i := 0; i < trivyReportStableHits; i++ {
+		settled, err = svc.GetPlatformReport(WithReportRefresh(context.Background()))
+		if err != nil {
+			t.Fatalf("get settled platform report attempt %d: %v", i+1, err)
+		}
+	}
+	if settled.ScanTrust.Status != "已完成" || settled.Summary.Total != 4 || settled.Score >= beforeScan.Score {
+		t.Fatalf("expected settled scan to switch to new completed report, before=%+v settled=%+v", beforeScan, settled)
+	}
+
+	scanHistory, err := svc.ListScanHistory(context.Background())
 	if err != nil {
 		t.Fatalf("list scan history: %v", err)
 	}
-	if len(history.Items) != 1 || history.Items[0].Summary.Critical != 1 {
-		t.Fatalf("expected scan snapshot persisted in history, got %+v", history.Items)
+	if len(scanHistory.Items) != 1 || scanHistory.Items[0].Summary.Total != 4 {
+		t.Fatalf("expected only settled scan snapshot persisted in history, got %+v", scanHistory.Items)
 	}
 }
 
@@ -510,6 +633,65 @@ func TestTrivySecurityServiceStartScanDeletesExistingTrivyReports(t *testing.T) 
 	}
 
 	waitForTrivyReportsDeleted(t, svc)
+}
+
+func TestTrivySecurityServiceStartScanWithTeamScopeIgnoresNonRainbondNamespaces(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		trivyConfigAuditReport("team-a", "gateway-config", "gateway", "svc-gateway", []map[string]string{
+			{"id": "KSV001", "severity": "HIGH", "title": "未配置只读根文件系统"},
+		}),
+		trivyVulnerabilityReport("kube-system", "kube-proxy-report", "kube-proxy", "registry.k8s.io/kube-proxy", "v1.30.0", "svc-kube-proxy", []map[string]string{
+			{"id": "CVE-2026-9999", "pkg": "glibc", "severity": "HIGH"},
+		}),
+		trivyClusterVulnerabilityReport("cluster-kube-apiserver-report", "registry.k8s.io/kube-apiserver", "v1.30.0", []map[string]string{
+			{"id": "CVE-2026-CLUSTER-1", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	ctx := WithTeamScope(context.Background(), model.TeamScope{Teams: []model.TeamIdentity{{
+		TeamName:        "team-a",
+		TeamAlias:       "team-a",
+		TeamDisplayName: "研发团队",
+		Namespace:       "team-a",
+	}}})
+
+	task, err := svc.StartScan(ctx, model.ScanRequest{Scope: "global"})
+	if err != nil {
+		t.Fatalf("start scoped scan: %v", err)
+	}
+	if task.Status != "triggered" {
+		t.Fatalf("expected scan task to be triggered, got %+v", task)
+	}
+
+	waitForReportNameAbsent(t, svc, vulnerabilityReportGVR, "team-a", "gateway-report")
+	waitForReportNameAbsent(t, svc, configAuditReportGVR, "team-a", "gateway-config")
+	assertReportNames(t, svc, vulnerabilityReportGVR, "kube-system", []string{"kube-proxy-report"})
+	assertReportNames(t, svc, clusterVulnerabilityReportGVR, "", []string{"cluster-kube-apiserver-report"})
+}
+
+func TestTrivySecurityServiceStrictEmptyTeamScopeDoesNotResetAllReports(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		trivyVulnerabilityReport("kube-system", "kube-proxy-report", "kube-proxy", "registry.k8s.io/kube-proxy", "v1.30.0", "svc-kube-proxy", []map[string]string{
+			{"id": "CVE-2026-9999", "pkg": "glibc", "severity": "HIGH"},
+		}),
+		trivyClusterVulnerabilityReport("cluster-kube-apiserver-report", "registry.k8s.io/kube-apiserver", "v1.30.0", []map[string]string{
+			{"id": "CVE-2026-CLUSTER-1", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	ctx := WithTeamScope(context.Background(), model.TeamScope{Strict: true})
+
+	if err := svc.resetTrivyReports(ctx); err != nil {
+		t.Fatalf("reset reports with strict empty scope: %v", err)
+	}
+
+	assertReportNames(t, svc, vulnerabilityReportGVR, "team-a", []string{"gateway-report"})
+	assertReportNames(t, svc, vulnerabilityReportGVR, "kube-system", []string{"kube-proxy-report"})
+	assertReportNames(t, svc, clusterVulnerabilityReportGVR, "", []string{"cluster-kube-apiserver-report"})
 }
 
 func TestTrivySecurityServiceStartComponentScanDeletesOnlyMatchingReports(t *testing.T) {
@@ -676,6 +858,25 @@ func containsString(values []string, target string) bool {
 	return false
 }
 
+func createTrivyObject(t *testing.T, svc *TrivySecurityService, gvr schema.GroupVersionResource, namespace string, object *unstructured.Unstructured) {
+	t.Helper()
+
+	var err error
+	if namespace != "" {
+		_, err = svc.client.Resource(gvr).Namespace(namespace).Create(context.Background(), object, metav1.CreateOptions{})
+	} else {
+		_, err = svc.client.Resource(gvr).Create(context.Background(), object, metav1.CreateOptions{})
+	}
+	if err != nil {
+		t.Fatalf("create %s %s/%s: %v", gvr.Resource, namespace, object.GetName(), err)
+	}
+}
+
+func withReportUpdateTimestamp(object *unstructured.Unstructured, value time.Time) *unstructured.Unstructured {
+	_ = unstructured.SetNestedField(object.Object, value.Format(time.RFC3339), "report", "updateTimestamp")
+	return object
+}
+
 func waitForResourceDeleted(t *testing.T, count func() (int, error), resource string) {
 	t.Helper()
 
@@ -792,6 +993,133 @@ func TestTrivySecurityServiceIncludesScannedTeamsWithoutIssues(t *testing.T) {
 	}
 }
 
+func TestTrivySecurityServiceAppliesTeamScopeAndDisplayNames(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		trivyVulnerabilityReport("kube-system", "kube-proxy-report", "kube-proxy", "registry.k8s.io/kube-proxy", "v1.30.0", "svc-kube-proxy", []map[string]string{
+			{"id": "CVE-2026-9999", "pkg": "glibc", "severity": "HIGH"},
+		}),
+		trivyClusterVulnerabilityReport("cluster-kube-apiserver-report", "registry.k8s.io/kube-apiserver", "v1.30.0", []map[string]string{
+			{"id": "CVE-2026-CLUSTER-1", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	ctx := WithTeamScope(context.Background(), model.TeamScope{Teams: []model.TeamIdentity{{
+		TeamName:        "team-a",
+		TeamAlias:       "team-a",
+		TeamDisplayName: "研发团队",
+		Namespace:       "team-a",
+	}}})
+
+	report, err := svc.GetPlatformReport(ctx)
+	if err != nil {
+		t.Fatalf("get scoped platform report: %v", err)
+	}
+	if report.Summary.Total != 1 || report.AffectedTeams != 1 {
+		t.Fatalf("expected scoped report to ignore non-Rainbond namespaces and cluster reports, got %+v", report)
+	}
+
+	summaries, err := svc.ListTeamSummaries(ctx)
+	if err != nil {
+		t.Fatalf("list scoped team summaries: %v", err)
+	}
+	if len(summaries.Items) != 1 || summaries.Items[0].TeamName != "team-a" || summaries.Items[0].TeamDisplayName != "研发团队" {
+		t.Fatalf("expected scoped team summary with Chinese display name, got %+v", summaries.Items)
+	}
+
+	issues, err := svc.ListIssues(ctx, model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list scoped issues: %v", err)
+	}
+	if issues.Total != 1 || len(issues.Items) != 1 {
+		t.Fatalf("expected one scoped issue, got %+v", issues)
+	}
+	issue := issues.Items[0]
+	if issue.TeamName != "team-a" || issue.TeamDisplayName != "研发团队" || issue.CVE != "CVE-2026-0001" {
+		t.Fatalf("expected issue to preserve internal team and display Chinese alias, got %+v", issue)
+	}
+	if len(issue.Resources) != 1 || issue.Resources[0].TeamDisplayName != "研发团队" {
+		t.Fatalf("expected resource details to carry Chinese team display name, got %+v", issue.Resources)
+	}
+}
+
+func TestTrivySecurityServiceUsesChineseNamesForBuiltinTeams(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("rbd-system", "system-report", "system-api", "registry.example.com/system/api", "2026.07", "svc-system", []map[string]string{
+			{"id": "CVE-2026-1001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		trivyVulnerabilityReport("rbd-plugins", "plugins-report", "plugin-api", "registry.example.com/plugins/api", "2026.07", "svc-plugin", []map[string]string{
+			{"id": "CVE-2026-1002", "pkg": "curl", "severity": "HIGH"},
+		}),
+		trivyVulnerabilityReport("default", "default-report", "default-api", "registry.example.com/default/api", "2026.07", "svc-default", []map[string]string{
+			{"id": "CVE-2026-1003", "pkg": "zlib", "severity": "MEDIUM"},
+		}),
+	)
+
+	summaries, err := svc.ListTeamSummaries(context.Background())
+	if err != nil {
+		t.Fatalf("list builtin team summaries: %v", err)
+	}
+	displayByTeam := map[string]string{}
+	for _, item := range summaries.Items {
+		displayByTeam[item.TeamName] = item.TeamDisplayName
+	}
+	expected := map[string]string{
+		"rbd-system":  "系统工作空间",
+		"rbd-plugins": "平台插件",
+		"default":     "默认团队",
+	}
+	for teamName, displayName := range expected {
+		if displayByTeam[teamName] != displayName {
+			t.Fatalf("expected %s to display as %s, got summaries=%+v", teamName, displayName, summaries.Items)
+		}
+	}
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list builtin team issues: %v", err)
+	}
+	for _, issue := range issues.Items {
+		if expected[issue.TeamName] != "" && issue.TeamDisplayName != expected[issue.TeamName] {
+			t.Fatalf("expected issue team %s to display as %s, got %+v", issue.TeamName, expected[issue.TeamName], issue)
+		}
+	}
+}
+
+func TestTrivySecurityServiceStrictEmptyTeamScopeHidesAllTeams(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	ctx := WithTeamScope(context.Background(), model.TeamScope{Strict: true})
+
+	report, err := svc.GetPlatformReport(ctx)
+	if err != nil {
+		t.Fatalf("get strict empty scoped platform report: %v", err)
+	}
+	if report.Summary.Total != 0 || report.CoveredImages != 0 || report.CoveredServices != 0 {
+		t.Fatalf("expected strict empty team scope to hide all reports, got %+v", report)
+	}
+
+	summaries, err := svc.ListTeamSummaries(ctx)
+	if err != nil {
+		t.Fatalf("list strict empty scoped team summaries: %v", err)
+	}
+	if len(summaries.Items) != 0 {
+		t.Fatalf("expected strict empty team scope to hide team summaries, got %+v", summaries.Items)
+	}
+
+	issues, err := svc.ListIssues(ctx, model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list strict empty scoped issues: %v", err)
+	}
+	if issues.Total != 0 || len(issues.Items) != 0 {
+		t.Fatalf("expected strict empty team scope to hide issues, got %+v", issues)
+	}
+}
+
 func TestTrivySecurityServiceListsIssuesWithFilters(t *testing.T) {
 	svc := newTestTrivySecurityService(
 		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
@@ -824,6 +1152,25 @@ func TestTrivySecurityServiceListsIssuesWithFilters(t *testing.T) {
 		if issue.CVE == "" || issue.PackageName == "" || issue.Image == "" || issue.Suggestion == "" {
 			t.Fatalf("expected issue fields to be populated, got %+v", issue)
 		}
+	}
+
+	keywordIssues, err := svc.ListIssues(context.Background(), model.IssueQuery{TeamName: "team-a", Keyword: "glib", Severity: "high", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list keyword issues: %v", err)
+	}
+	if keywordIssues.Total != 1 || len(keywordIssues.Items) != 1 {
+		t.Fatalf("expected 1 fuzzy keyword issue, got %+v", keywordIssues)
+	}
+	if keywordIssues.Items[0].PackageName != "glibc" || keywordIssues.Items[0].CVE != "CVE-2026-0002" {
+		t.Fatalf("expected keyword to match package/CVE fields, got %+v", keywordIssues.Items[0])
+	}
+
+	resourceNameIssues, err := svc.ListIssues(context.Background(), model.IssueQuery{TeamName: "team-a", Keyword: "gateway", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list resource-name keyword issues: %v", err)
+	}
+	if resourceNameIssues.Total != 0 {
+		t.Fatalf("expected keyword search not to match resource/component names, got %+v", resourceNameIssues)
 	}
 }
 
@@ -907,6 +1254,87 @@ func TestTrivySecurityServiceGroupsCheckIssuesDespiteRemediationDrift(t *testing
 	}
 	if issue.CVE != "AVD-KSV-0041" || issue.PackageName != "权限评估" {
 		t.Fatalf("expected rbac check identity to be preserved, got %+v", issue)
+	}
+}
+
+func TestTrivySecurityServiceKeepsRuntimeResourceKind(t *testing.T) {
+	report := trivyRBACAssessmentReport("team-a", "rolebinding-read-secrets", "", "", []map[string]string{
+		{"id": "AVD-KSV-0041", "title": "Manage secrets are not allowed", "severity": "HIGH"},
+	})
+	labels := report.GetLabels()
+	labels["trivy-operator.resource.kind"] = "RoleBinding"
+	labels["trivy-operator.resource.name"] = "read-secrets"
+	report.SetLabels(labels)
+
+	svc := newTestTrivySecurityService(report)
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{IssueType: "runtime", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list runtime issues: %v", err)
+	}
+	if issues.Total != 1 || len(issues.Items[0].Resources) != 1 {
+		t.Fatalf("expected one runtime resource, got %+v", issues)
+	}
+
+	issue := issues.Items[0]
+	resource := issue.Resources[0]
+	if issue.ResourceKind != "RoleBinding" || resource.ResourceKind != "RoleBinding" {
+		t.Fatalf("expected RoleBinding resource kind on issue and resource, got issue=%+v resource=%+v", issue, resource)
+	}
+	if resource.ResourceName != "read-secrets" {
+		t.Fatalf("expected concrete RBAC resource name to be kept, got %+v", resource)
+	}
+}
+
+func TestTrivySecurityServiceInfersMissingRuntimeResourceKind(t *testing.T) {
+	jobReport := trivyConfigAuditReport("admin", "job-mysql-backup", "", "", []map[string]string{
+		{"id": "AVD-KSV-JOB", "title": "Job runs as root", "severity": "HIGH"},
+	})
+	jobLabels := jobReport.GetLabels()
+	jobLabels["trivy-operator.resource.name"] = "247ca484-aaa-9a33-mysql-backup-xtrabackup"
+	jobReport.SetLabels(jobLabels)
+
+	serviceReport := trivyConfigAuditReport("rbd-plugins", "service-curl-collector", "", "", []map[string]string{
+		{"id": "AVD-KSV-SVC", "title": "Service exposes plain port", "severity": "MEDIUM"},
+	})
+	serviceLabels := serviceReport.GetLabels()
+	serviceLabels["trivy-operator.resource.name"] = "curl-collector-clusterip"
+	serviceReport.SetLabels(serviceLabels)
+
+	clusterRoleReport := trivyClusterRBACAssessmentReport("clusterrole-admin", []map[string]string{
+		{"id": "AVD-KSV-ROLE", "title": "ClusterRole wildcard permissions", "severity": "HIGH"},
+	})
+	clusterRoleLabels := clusterRoleReport.GetLabels()
+	clusterRoleLabels["trivy-operator.resource.name"] = "admin-wildcard"
+	clusterRoleReport.SetLabels(clusterRoleLabels)
+
+	svc := newTestTrivySecurityService(
+		jobReport,
+		serviceReport,
+		clusterRoleReport,
+		kubernetesResource("batch/v1", "Job", "admin", "247ca484-aaa-9a33-mysql-backup-xtrabackup", nil),
+		kubernetesResource("v1", "Service", "rbd-plugins", "curl-collector-clusterip", nil),
+		kubernetesResource("rbac.authorization.k8s.io/v1", "ClusterRole", "", "admin-wildcard", nil),
+	)
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{IssueType: "runtime", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list runtime issues: %v", err)
+	}
+	kindsByName := map[string]string{}
+	for _, issue := range issues.Items {
+		for _, resource := range issue.Resources {
+			kindsByName[resource.ResourceName] = resource.ResourceKind
+		}
+	}
+	expected := map[string]string{
+		"247ca484-aaa-9a33-mysql-backup-xtrabackup": "Job",
+		"curl-collector-clusterip":                  "Service",
+		"admin-wildcard":                            "ClusterRole",
+	}
+	for name, kind := range expected {
+		if kindsByName[name] != kind {
+			t.Fatalf("expected %s to be inferred as %s, got %q from %+v", name, kind, kindsByName[name], issues.Items)
+		}
 	}
 }
 
@@ -1219,6 +1647,109 @@ func TestTrivySecurityServiceEnrichesRainbondIdentityFromMatchingPod(t *testing.
 	}
 }
 
+func TestTrivySecurityServiceUsesPodComponentDisplayNameAndAppID(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "replicaset-nginx-jar-security", "gr171dbc", "registry.example.com/base/nginx", "1.21", "", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		rainbondPod("team-a", "nginx-jar-75b674678d", "registry.example.com/base/nginx:1.21", map[string]string{
+			"service_id":    "db9ef504d80b60fde97002f719171dbc",
+			"service_alias": "gr171dbc",
+			"service_cname": "网关服务",
+			"group_id":      "app-171",
+			"tenant_name":   "zq",
+		}),
+	)
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{TeamName: "zq", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	if issues.Total != 1 || len(issues.Items[0].Resources) != 1 {
+		t.Fatalf("expected one enriched resource, got %+v", issues)
+	}
+	resource := issues.Items[0].Resources[0]
+	if resource.Component != "gr171dbc" || resource.ComponentDisplayName != "网关服务" || resource.AppID != "app-171" {
+		t.Fatalf("expected resource to keep route alias, Chinese display name and app id, got %+v", resource)
+	}
+}
+
+func TestTrivySecurityServicePrefersPodAnnotationComponentDisplayName(t *testing.T) {
+	svc := newTestTrivySecurityService(
+		trivyVulnerabilityReport("team-a", "replicaset-nginx-jar-75b674678d", "", "registry.example.com/base/nginx", "1.21", "", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+		rainbondPodWithAnnotations("team-a", "nginx-jar-75b674678d-l9m2p", "registry.example.com/base/nginx:1.21", map[string]string{
+			"service_id":    "db9ef504d80b60fde97002f719171dbc",
+			"service_alias": "gr171dbc",
+			"app_id":        "app-171",
+			"tenant_name":   "zq",
+		}, map[string]string{
+			"service_cname": "网关服务",
+		}),
+	)
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{TeamName: "zq", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	if issues.Total != 1 || len(issues.Items[0].Resources) != 1 {
+		t.Fatalf("expected one enriched resource, got %+v", issues)
+	}
+	issue := issues.Items[0]
+	resource := issue.Resources[0]
+	if issue.ComponentDisplayName != "网关服务" || resource.ComponentDisplayName != "网关服务" {
+		t.Fatalf("expected generated workload name to be replaced by Chinese component name, got issue=%+v resource=%+v", issue, resource)
+	}
+	if resource.Component != "gr171dbc" || resource.AppID != "app-171" {
+		t.Fatalf("expected route identity to stay on service alias/app id, got %+v", resource)
+	}
+}
+
+func TestTrivySecurityServiceUsesWorkloadComponentDisplayName(t *testing.T) {
+	report := trivyVulnerabilityReport("team-a", "job-247ca484-aaa-9a33-mysql-backup-xtrabackup", "", "apecloud/kubeblocks-tools", "1.0.1", "", []map[string]string{
+		{"id": "CVE-2025-68121", "pkg": "stdlib", "severity": "CRITICAL"},
+	})
+	labels := report.GetLabels()
+	labels["trivy-operator.resource.kind"] = "Job"
+	labels["trivy-operator.resource.name"] = "247ca484-aaa-9a33-mysql-backup-xtrabackup"
+	report.SetLabels(labels)
+
+	svc := newTestTrivySecurityService(
+		report,
+		rainbondPod("team-a", "unrelated-6c46f", "apecloud/kubeblocks-tools:1.0.1", map[string]string{
+			"service_id":    "svc-unrelated",
+			"service_alias": "wrong",
+			"service_cname": "错误组件",
+			"group_id":      "app-wrong",
+			"tenant_name":   "admin",
+		}),
+		rainbondJob("team-a", "247ca484-aaa-9a33-mysql-backup-xtrabackup", "registry.example.com/other/image:2026", map[string]string{
+			"service_id":    "svc-security-ui",
+			"service_alias": "amc64",
+			"service_cname": "security-ui",
+			"group_id":      "app-security",
+			"tenant_name":   "admin",
+		}),
+	)
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{TeamName: "admin", Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	if issues.Total != 1 || len(issues.Items[0].Resources) != 1 {
+		t.Fatalf("expected one issue enriched from workload labels, got %+v", issues)
+	}
+	issue := issues.Items[0]
+	resource := issue.Resources[0]
+	if issue.ComponentDisplayName != "security-ui" || resource.ComponentDisplayName != "security-ui" {
+		t.Fatalf("expected workload service_cname as display name, got issue=%+v resource=%+v", issue, resource)
+	}
+	if resource.Component != "amc64" || resource.ServiceID != "svc-security-ui" || resource.AppID != "app-security" {
+		t.Fatalf("expected workload route identity to use Rainbond labels, got %+v", resource)
+	}
+}
+
 func newTestTrivySecurityService(objects ...runtime.Object) *TrivySecurityService {
 	return newTestTrivySecurityServiceWithStore(nil, objects...)
 }
@@ -1245,7 +1776,24 @@ func newTestTrivyDynamicClient(objects ...runtime.Object) *fake.FakeDynamicClien
 		clusterRBACAssessmentReportGVR:  "ClusterRbacAssessmentReportList",
 		clusterInfraAssessmentReportGVR: "ClusterInfraAssessmentReportList",
 		podGVR:                          "PodList",
+		serviceGVR:                      "ServiceList",
+		serviceAccountGVR:               "ServiceAccountList",
+		limitRangeGVR:                   "LimitRangeList",
+		resourceQuotaGVR:                "ResourceQuotaList",
+		persistentVolumeGVR:             "PersistentVolumeList",
+		persistentVolumeClaimGVR:        "PersistentVolumeClaimList",
+		deploymentGVR:                   "DeploymentList",
+		replicaSetGVR:                   "ReplicaSetList",
+		statefulSetGVR:                  "StatefulSetList",
+		daemonSetGVR:                    "DaemonSetList",
+		jobGVR:                          "JobList",
+		cronJobGVR:                      "CronJobList",
+		ingressGVR:                      "IngressList",
 		networkPolicyGVR:                "NetworkPolicyList",
+		roleGVR:                         "RoleList",
+		roleBindingGVR:                  "RoleBindingList",
+		clusterRoleGVR:                  "ClusterRoleList",
+		clusterRoleBindingGVR:           "ClusterRoleBindingList",
 	}, objects...)
 }
 
@@ -1313,7 +1861,7 @@ func trivyConfigAuditReport(namespace, name, component, serviceID string, checks
 			"severity":    check["severity"],
 			"success":     false,
 			"title":       check["title"],
-			"description": check["title"],
+			"description": firstNonEmpty(check["description"], check["title"]),
 		}
 		if check["remediation"] != "" {
 			item["remediation"] = check["remediation"]
@@ -1375,7 +1923,7 @@ func trivyCheckAssessmentReport(kind, namespace, name, component, serviceID stri
 			"severity":    check["severity"],
 			"success":     false,
 			"title":       check["title"],
-			"description": check["title"],
+			"description": firstNonEmpty(check["description"], check["title"]),
 		}
 		if check["remediation"] != "" {
 			item["remediation"] = check["remediation"]
@@ -1463,19 +2011,25 @@ func countSeverity(items []map[string]string, severity string) int64 {
 }
 
 func rainbondPod(namespace, name, image string, labels map[string]string) *unstructured.Unstructured {
-	labelMap := make(map[string]any, len(labels))
-	for key, value := range labels {
-		labelMap[key] = value
+	return rainbondPodWithAnnotations(namespace, name, image, labels, nil)
+}
+
+func rainbondPodWithAnnotations(namespace, name, image string, labels, annotations map[string]string) *unstructured.Unstructured {
+	labelMap := stringMapToAny(labels)
+	annotationMap := stringMapToAny(annotations)
+	metadata := map[string]any{
+		"name":      name,
+		"namespace": namespace,
+		"labels":    labelMap,
+	}
+	if len(annotationMap) > 0 {
+		metadata["annotations"] = annotationMap
 	}
 	return &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Pod",
-			"metadata": map[string]any{
-				"name":      name,
-				"namespace": namespace,
-				"labels":    labelMap,
-			},
+			"metadata":   metadata,
 			"spec": map[string]any{
 				"containers": []any{
 					map[string]any{"name": "main", "image": image},
@@ -1483,6 +2037,54 @@ func rainbondPod(namespace, name, image string, labels map[string]string) *unstr
 			},
 		},
 	}
+}
+
+func rainbondJob(namespace, name, image string, labels map[string]string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "batch/v1",
+			"kind":       "Job",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": namespace,
+				"labels":    stringMapToAny(labels),
+			},
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"containers": []any{
+							map[string]any{"name": "main", "image": image},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func kubernetesResource(apiVersion, kind, namespace, name string, labels map[string]string) *unstructured.Unstructured {
+	metadata := map[string]any{
+		"name":   name,
+		"labels": stringMapToAny(labels),
+	}
+	if namespace != "" {
+		metadata["namespace"] = namespace
+	}
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": apiVersion,
+			"kind":       kind,
+			"metadata":   metadata,
+		},
+	}
+}
+
+func stringMapToAny(source map[string]string) map[string]any {
+	result := make(map[string]any, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
 }
 
 func networkPolicy(namespace, name string) *unstructured.Unstructured {
