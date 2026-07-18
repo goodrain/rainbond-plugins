@@ -1,5 +1,8 @@
 # Build stage
-FROM golang:1.24-alpine AS builder
+ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.24-alpine
+ARG ALPINE_IMAGE=public.ecr.aws/docker/library/alpine:3.19
+
+FROM ${GOLANG_IMAGE} AS builder
 
 WORKDIR /app
 
@@ -17,7 +20,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /bin/plugin ./cmd/plugin
 
 # Final stage
-FROM alpine:3.19
+FROM ${ALPINE_IMAGE}
 
 RUN apk add --no-cache ca-certificates tzdata
 

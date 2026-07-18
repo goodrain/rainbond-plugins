@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_ROOT="${PROJECT_ROOT:-${ROOT_DIR}}"
 BACKEND_DIR="${BACKEND_DIR:-${PROJECT_ROOT}/backend}"
 IMAGE_TAG="${IMAGE_TAG:-registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.0}"
+GOLANG_IMAGE="${GOLANG_IMAGE:-public.ecr.aws/docker/library/golang:1.24-alpine}"
+ALPINE_IMAGE="${ALPINE_IMAGE:-public.ecr.aws/docker/library/alpine:3.19}"
 ARCH_MODE="${1:-amd}"
 
 if [[ "${IMAGE_TAG}" == *:* ]]; then
@@ -67,11 +69,14 @@ fi
 require_command docker
 
 log "Building backend image ${IMAGE_TAG} (${ARCH_MODE})"
+log "Using base images: ${GOLANG_IMAGE}, ${ALPINE_IMAGE}"
 (
   cd "${BACKEND_DIR}"
   docker buildx build \
     --platform "${PLATFORM}" \
     --build-arg VERSION="${VERSION}" \
+    --build-arg GOLANG_IMAGE="${GOLANG_IMAGE}" \
+    --build-arg ALPINE_IMAGE="${ALPINE_IMAGE}" \
     -t "${IMAGE_TAG}" \
     "${OUTPUT_FLAG}" \
     .

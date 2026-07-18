@@ -48,4 +48,12 @@ make check
 IMAGE_TAG=registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vm1.1 ./scripts/build-image.sh amd
 ```
 
+默认使用 `public.ecr.aws/docker/library` 下的 Docker Official Images 副本作为基础镜像，避免本地 Docker Hub mirror 不稳定时拉取失败。也可以临时覆盖基础镜像：
+
+```bash
+GOLANG_IMAGE=docker.1ms.run/library/golang:1.24-alpine \
+ALPINE_IMAGE=docker.1ms.run/library/alpine:3.19 \
+./scripts/build-image.sh amd
+```
+
 脚本只负责构建后端镜像，不再处理前端产物。
