@@ -21,6 +21,13 @@ const (
 	CDIPodCPULimit             = "4"
 	CDIPodMemoryLimit          = "4Gi"
 
+	RainbondSystemNamespace    = "rbd-system"
+	RegistryGatewayPodSelector = "name=rbd-gateway"
+
+	CoreDNSNamespace     = "kube-system"
+	CoreDNSConfigMapName = "coredns"
+	CoreDNSCorefileKey   = "Corefile"
+
 	PrometheusNamespace     = "rbd-system"
 	PrometheusConfigMapName = "prometheus-config"
 	PrometheusPodSelector   = "name=rbd-monitor"
@@ -45,6 +52,12 @@ var (
 
 	DeprecatedKubeVirtFeatureGates = []string{
 		"HotplugVolumes",
+	}
+
+	RegistryDNSHostnames = []string{
+		CDIDefaultInsecureRegistry,
+		"maven.goodrain.me",
+		"lang.goodrain.me",
 	}
 
 	KubeVirtGVR = schema.GroupVersionResource{

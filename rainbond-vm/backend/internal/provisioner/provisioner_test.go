@@ -3,14 +3,17 @@ package provisioner
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/goodrain/rainbond-vm/backend/internal/config"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 func TestEnsureKubeVirtCreatesMinimalBaseResource(t *testing.T) {
@@ -315,6 +318,98 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	assertCDIPodResourceRequirements(t, obj)
 }
 
+func TestEnsureRegistryDNSAddsGoodrainHostsToCoreDNS(t *testing.T) {
+	t.Setenv("RBD_NAMESPACE", "")
+	ctx := context.Background()
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
+			Status: corev1.NodeStatus{
+				Addresses: []corev1.NodeAddress{
+					{Type: corev1.NodeInternalIP, Address: "192.168.109.24"},
+				},
+			},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "rbd-gateway-a",
+				Namespace: config.RainbondSystemNamespace,
+				Labels:    map[string]string{"name": "rbd-gateway"},
+			},
+			Spec: corev1.PodSpec{NodeName: "node-a"},
+			Status: corev1.PodStatus{
+				HostIP: "10.0.0.7",
+			},
+		},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      config.CoreDNSConfigMapName,
+				Namespace: config.CoreDNSNamespace,
+			},
+			Data: map[string]string{
+				config.CoreDNSCorefileKey: ".:53 {\n    errors\n    kubernetes cluster.local in-addr.arpa ip6.arpa {\n        fallthrough in-addr.arpa ip6.arpa\n    }\n    forward . /etc/resolv.conf\n}\n",
+			},
+		},
+	)
+
+	p := New(newFakeDynamicClient(), kubeClient)
+	if err := p.EnsureRegistryDNS(ctx); err != nil {
+		t.Fatalf("ensure registry dns: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get coredns configmap: %v", err)
+	}
+	corefile := cm.Data[config.CoreDNSCorefileKey]
+	assertContains(t, corefile, "# BEGIN rainbond-vm registry dns")
+	assertContains(t, corefile, "192.168.109.24 goodrain.me maven.goodrain.me lang.goodrain.me")
+	assertContains(t, corefile, "# END rainbond-vm registry dns")
+	assertContains(t, corefile, "fallthrough")
+}
+
+func TestEnsureRegistryDNSUpdatesManagedGoodrainHosts(t *testing.T) {
+	t.Setenv("RBD_NAMESPACE", "")
+	ctx := context.Background()
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "rbd-gateway-a",
+				Namespace: config.RainbondSystemNamespace,
+				Labels:    map[string]string{"name": "rbd-gateway"},
+			},
+			Status: corev1.PodStatus{HostIP: "192.168.109.25"},
+		},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      config.CoreDNSConfigMapName,
+				Namespace: config.CoreDNSNamespace,
+			},
+			Data: map[string]string{
+				config.CoreDNSCorefileKey: ".:53 {\n    hosts {\n        # BEGIN rainbond-vm registry dns\n        192.168.109.24 goodrain.me maven.goodrain.me lang.goodrain.me\n        # END rainbond-vm registry dns\n        fallthrough\n    }\n    forward . /etc/resolv.conf\n}\n",
+			},
+		},
+	)
+
+	p := New(newFakeDynamicClient(), kubeClient)
+	if err := p.EnsureRegistryDNS(ctx); err != nil {
+		t.Fatalf("ensure registry dns: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get coredns configmap: %v", err)
+	}
+	corefile := cm.Data[config.CoreDNSCorefileKey]
+	assertContains(t, corefile, "192.168.109.25 goodrain.me maven.goodrain.me lang.goodrain.me")
+	if strings.Contains(corefile, "192.168.109.24 goodrain.me") {
+		t.Fatalf("expected old managed registry dns entry to be replaced, got:\n%s", corefile)
+	}
+	if strings.Count(corefile, "# BEGIN rainbond-vm registry dns") != 1 {
+		t.Fatalf("expected one managed registry dns block, got:\n%s", corefile)
+	}
+}
+
 func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	scheme := runtime.NewScheme()
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
@@ -325,6 +420,13 @@ func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicCli
 		},
 		objects...,
 	)
+}
+
+func assertContains(t *testing.T, value, expected string) {
+	t.Helper()
+	if !strings.Contains(value, expected) {
+		t.Fatalf("expected value to contain %q, got:\n%s", expected, value)
+	}
 }
 
 func assertVMExportSupportContainerResources(t *testing.T, obj *unstructured.Unstructured) {

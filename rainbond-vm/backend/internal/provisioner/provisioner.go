@@ -3,23 +3,34 @@ package provisioner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
 	"reflect"
+	"strings"
 
 	"github.com/goodrain/rainbond-vm/backend/internal/config"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 )
 
 // Provisioner bootstraps cluster-scoped KubeVirt resources once their CRDs exist.
 type Provisioner struct {
 	dynamicClient dynamic.Interface
+	kubeClient    kubernetes.Interface
 }
 
 // New creates a provisioner backed by a Kubernetes dynamic client.
-func New(dynamicClient dynamic.Interface) *Provisioner {
-	return &Provisioner{dynamicClient: dynamicClient}
+func New(dynamicClient dynamic.Interface, kubeClients ...kubernetes.Interface) *Provisioner {
+	var kubeClient kubernetes.Interface
+	if len(kubeClients) > 0 {
+		kubeClient = kubeClients[0]
+	}
+	return &Provisioner{dynamicClient: dynamicClient, kubeClient: kubeClient}
 }
 
 // EnsureKubeVirt creates the base KubeVirt CR when missing and reconciles managed defaults when it already exists.
@@ -64,20 +75,241 @@ func (p *Provisioner) EnsureCDI(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !changed {
-			return nil
+		if changed {
+			if _, err = resource.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+				return err
+			}
 		}
-		_, err = resource.Update(ctx, obj, metav1.UpdateOptions{})
-		return err
+		return p.EnsureRegistryDNS(ctx)
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
 
 	_, err = resource.Create(ctx, baseCDI(), metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
+		return p.EnsureRegistryDNS(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return p.EnsureRegistryDNS(ctx)
+}
+
+// EnsureRegistryDNS maps Rainbond's default registry domains to the rbd-gateway node address in CoreDNS.
+func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
+	if p == nil || p.kubeClient == nil {
 		return nil
 	}
+
+	gatewayIP, err := p.registryGatewayHostIP(ctx)
+	if err != nil {
+		return err
+	}
+
+	configMap, err := p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+
+	current := configMap.Data[config.CoreDNSCorefileKey]
+	desired := upsertCoreDNSRegistryHosts(current, gatewayIP, config.RegistryDNSHostnames)
+	if desired == current {
+		return nil
+	}
+
+	if configMap.Data == nil {
+		configMap.Data = map[string]string{}
+	}
+	configMap.Data[config.CoreDNSCorefileKey] = desired
+	_, err = p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Update(ctx, configMap, metav1.UpdateOptions{})
 	return err
+}
+
+func (p *Provisioner) registryGatewayHostIP(ctx context.Context) (string, error) {
+	pods, err := p.kubeClient.CoreV1().Pods(rainbondSystemNamespace()).List(ctx, metav1.ListOptions{
+		LabelSelector: config.RegistryGatewayPodSelector,
+	})
+	if err != nil {
+		return "", err
+	}
+	for i := range pods.Items {
+		if ip := p.preferredGatewayHostIPv4(ctx, &pods.Items[i]); ip != "" {
+			return ip, nil
+		}
+	}
+	return "", fmt.Errorf("no usable IPv4 host address found for pods matching %q in namespace %q", config.RegistryGatewayPodSelector, rainbondSystemNamespace())
+}
+
+func (p *Provisioner) preferredGatewayHostIPv4(ctx context.Context, pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	if pod.Spec.NodeName != "" {
+		node, err := p.kubeClient.CoreV1().Nodes().Get(ctx, pod.Spec.NodeName, metav1.GetOptions{})
+		if err == nil {
+			if ip := firstIPv4NodeAddress(node.Status.Addresses, corev1.NodeInternalIP); ip != "" {
+				return ip
+			}
+			if ip := firstIPv4NodeAddress(node.Status.Addresses, corev1.NodeExternalIP); ip != "" {
+				return ip
+			}
+		}
+	}
+	return normalizeIPv4(pod.Status.HostIP)
+}
+
+func firstIPv4NodeAddress(addresses []corev1.NodeAddress, addressType corev1.NodeAddressType) string {
+	for _, address := range addresses {
+		if address.Type != addressType {
+			continue
+		}
+		if ip := normalizeIPv4(address.Address); ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
+func normalizeIPv4(raw string) string {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil || ip.To4() == nil {
+		return ""
+	}
+	return ip.To4().String()
+}
+
+func rainbondSystemNamespace() string {
+	namespace := strings.TrimSpace(os.Getenv("RBD_NAMESPACE"))
+	if namespace == "" {
+		return config.RainbondSystemNamespace
+	}
+	return namespace
+}
+
+func upsertCoreDNSRegistryHosts(corefile, gatewayIP string, hostnames []string) string {
+	trimmed := strings.TrimRight(corefile, "\n")
+	if trimmed == "" {
+		return strings.Join(renderCoreDNSServerBlock(gatewayIP, hostnames), "\n") + "\n"
+	}
+
+	lines := strings.Split(trimmed, "\n")
+	if start, end, indent, ok := findManagedRegistryDNSBlock(lines); ok {
+		return replaceLines(lines, start, end, renderManagedRegistryDNSBlock(indent, gatewayIP, hostnames))
+	}
+
+	if start, end, entryIndent, hasFallthrough, ok := findCoreDNSHostsBlock(lines); ok {
+		result := make([]string, 0, len(lines)+4)
+		result = append(result, lines[:start+1]...)
+		result = append(result, renderManagedRegistryDNSBlock(entryIndent, gatewayIP, hostnames)...)
+		result = append(result, lines[start+1:end]...)
+		if !hasFallthrough {
+			result = append(result, entryIndent+"fallthrough")
+		}
+		result = append(result, lines[end:]...)
+		return strings.Join(result, "\n") + "\n"
+	}
+
+	insertAt := findCoreDNSServerOpen(lines)
+	if insertAt == -1 {
+		return strings.Join(renderCoreDNSServerBlock(gatewayIP, hostnames), "\n") + "\n"
+	}
+
+	serverIndent := leadingWhitespace(lines[insertAt]) + "    "
+	result := make([]string, 0, len(lines)+6)
+	result = append(result, lines[:insertAt+1]...)
+	result = append(result, renderCoreDNSHostsPluginBlock(serverIndent, gatewayIP, hostnames)...)
+	result = append(result, lines[insertAt+1:]...)
+	return strings.Join(result, "\n") + "\n"
+}
+
+func renderCoreDNSServerBlock(gatewayIP string, hostnames []string) []string {
+	return append([]string{".:53 {"}, append(renderCoreDNSHostsPluginBlock("    ", gatewayIP, hostnames), "}")...)
+}
+
+func renderCoreDNSHostsPluginBlock(indent, gatewayIP string, hostnames []string) []string {
+	entryIndent := indent + "    "
+	lines := []string{indent + "hosts {"}
+	lines = append(lines, renderManagedRegistryDNSBlock(entryIndent, gatewayIP, hostnames)...)
+	lines = append(lines, entryIndent+"fallthrough", indent+"}")
+	return lines
+}
+
+func renderManagedRegistryDNSBlock(indent, gatewayIP string, hostnames []string) []string {
+	return []string{
+		indent + "# BEGIN rainbond-vm registry dns",
+		indent + normalizeIPv4(gatewayIP) + " " + strings.Join(hostnames, " "),
+		indent + "# END rainbond-vm registry dns",
+	}
+}
+
+func findManagedRegistryDNSBlock(lines []string) (int, int, string, bool) {
+	for i, line := range lines {
+		if !strings.Contains(line, "# BEGIN rainbond-vm registry dns") {
+			continue
+		}
+		for j := i + 1; j < len(lines); j++ {
+			if strings.Contains(lines[j], "# END rainbond-vm registry dns") {
+				return i, j, leadingWhitespace(line), true
+			}
+		}
+		return i, i, leadingWhitespace(line), true
+	}
+	return 0, 0, "", false
+}
+
+func findCoreDNSHostsBlock(lines []string) (int, int, string, bool, bool) {
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "hosts") || !strings.Contains(trimmed, "{") {
+			continue
+		}
+		depth := braceDelta(line)
+		hasFallthrough := false
+		for j := i + 1; j < len(lines); j++ {
+			next := strings.TrimSpace(lines[j])
+			if next == "fallthrough" || strings.HasPrefix(next, "fallthrough ") {
+				hasFallthrough = true
+			}
+			depth += braceDelta(lines[j])
+			if depth <= 0 {
+				return i, j, leadingWhitespace(line) + "    ", hasFallthrough, true
+			}
+		}
+	}
+	return 0, 0, "", false, false
+}
+
+func findCoreDNSServerOpen(lines []string) int {
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasSuffix(trimmed, "{") && strings.Contains(trimmed, ".:53") {
+			return i
+		}
+	}
+	for i, line := range lines {
+		if strings.Contains(line, "{") {
+			return i
+		}
+	}
+	return -1
+}
+
+func replaceLines(lines []string, start, end int, replacement []string) string {
+	result := make([]string, 0, len(lines)-end+start+len(replacement))
+	result = append(result, lines[:start]...)
+	result = append(result, replacement...)
+	if end+1 < len(lines) {
+		result = append(result, lines[end+1:]...)
+	}
+	return strings.Join(result, "\n") + "\n"
+}
+
+func leadingWhitespace(line string) string {
+	return line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+}
+
+func braceDelta(line string) int {
+	return strings.Count(line, "{") - strings.Count(line, "}")
 }
 
 func baseKubeVirt() *unstructured.Unstructured {

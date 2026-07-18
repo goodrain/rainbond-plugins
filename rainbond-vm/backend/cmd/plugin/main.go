@@ -51,7 +51,7 @@ func main() {
 		logger.WithError(err).Fatal("Failed to create Kubernetes clients")
 	}
 
-	provisionerSvc := provisioner.New(clients.Dynamic)
+	provisionerSvc := provisioner.New(clients.Dynamic, clients.Kube)
 	statusSvc := service.NewInstallStatusService(clients.CRD, clients.Dynamic)
 	kubeVirtConfigSvc := service.NewKubeVirtConfigService(clients.Dynamic)
 	vmMonitorSvc := service.NewVMMonitorService(service.VMMonitorServiceConfig{
@@ -65,6 +65,7 @@ func main() {
 		KubeVirtConfigGetter: kubeVirtConfigSvc,
 		Logger:               logger,
 	})
+	registryDNSReconciler := reconciler.NewRegistryDNSReconciler(provisionerSvc, logger)
 
 	go func() {
 		if err := crdWatcher.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -75,6 +76,12 @@ func main() {
 	go func() {
 		if err := prometheusReconciler.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.WithError(err).Fatal("Prometheus reconciler failed")
+		}
+	}()
+
+	go func() {
+		if err := registryDNSReconciler.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			logger.WithError(err).Fatal("Registry DNS reconciler failed")
 		}
 	}()
 
