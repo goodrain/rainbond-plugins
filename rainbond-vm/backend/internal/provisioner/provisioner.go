@@ -31,6 +31,11 @@ type registryImportSettings struct {
 	gatewayIPs       []string
 }
 
+var coreDNSConfigMapCandidates = []string{
+	config.CoreDNSConfigMapName,
+	"rke2-coredns-rke2-coredns",
+}
+
 // New creates a provisioner backed by a Kubernetes dynamic client.
 func New(dynamicClient dynamic.Interface, kubeClients ...kubernetes.Interface) *Provisioner {
 	var kubeClient kubernetes.Interface
@@ -124,7 +129,7 @@ func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 		}
 	}
 
-	configMap, err := p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
+	configMap, err := p.coreDNSConfigMap(ctx)
 	if err != nil {
 		return err
 	}
@@ -141,6 +146,49 @@ func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 	configMap.Data[config.CoreDNSCorefileKey] = desired
 	_, err = p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Update(ctx, configMap, metav1.UpdateOptions{})
 	return err
+}
+
+func (p *Provisioner) coreDNSConfigMap(ctx context.Context) (*corev1.ConfigMap, error) {
+	var defaultErr error
+	for index, name := range coreDNSConfigMapCandidates {
+		configMap, err := p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, name, metav1.GetOptions{})
+		if err == nil {
+			if index == 0 || configMap.Data[config.CoreDNSCorefileKey] != "" {
+				return configMap, nil
+			}
+			continue
+		}
+		if index == 0 {
+			defaultErr = err
+		}
+		if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+	}
+
+	configMaps, err := p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range configMaps.Items {
+		item := &configMaps.Items[i]
+		if _, found := item.Data[config.CoreDNSCorefileKey]; !found {
+			continue
+		}
+		if strings.Contains(strings.ToLower(item.Name), "coredns") {
+			return item, nil
+		}
+	}
+
+	for i := range configMaps.Items {
+		item := &configMaps.Items[i]
+		if _, found := item.Data[config.CoreDNSCorefileKey]; found {
+			return item, nil
+		}
+	}
+
+	return nil, defaultErr
 }
 
 func (p *Provisioner) registryImportSettings(ctx context.Context) (registryImportSettings, error) {

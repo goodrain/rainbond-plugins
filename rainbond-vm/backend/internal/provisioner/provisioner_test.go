@@ -353,6 +353,34 @@ func TestEnsureRegistryDNSAddsRainbondClusterImageHubToCoreDNS(t *testing.T) {
 	}
 }
 
+func TestEnsureRegistryDNSDiscoversCoreDNSConfigMapByCorefile(t *testing.T) {
+	t.Setenv("RBD_NAMESPACE", "")
+	ctx := context.Background()
+	const coreDNSConfigMapName = "rke2-coredns-rke2-coredns"
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      coreDNSConfigMapName,
+				Namespace: config.CoreDNSNamespace,
+			},
+			Data: map[string]string{
+				config.CoreDNSCorefileKey: ".:53 {\n    errors\n    forward . /etc/resolv.conf\n}\n",
+			},
+		},
+	)
+
+	p := New(newFakeDynamicClient(rainbondCluster("registry.internal", []string{"192.168.109.24"}, nil)), kubeClient)
+	if err := p.EnsureRegistryDNS(ctx); err != nil {
+		t.Fatalf("ensure registry dns: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, coreDNSConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get discovered coredns configmap: %v", err)
+	}
+	assertContains(t, cm.Data[config.CoreDNSCorefileKey], "192.168.109.24 registry.internal")
+}
+
 func TestEnsureRegistryDNSUsesGatewayNodesWhenIngressIPsAreEmpty(t *testing.T) {
 	t.Setenv("RBD_NAMESPACE", "")
 	ctx := context.Background()
