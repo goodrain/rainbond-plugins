@@ -22,6 +22,7 @@ const (
 	CDIPodMemoryLimit          = "4Gi"
 
 	RainbondSystemNamespace    = "rbd-system"
+	RainbondClusterName        = "rainbondcluster"
 	RegistryGatewayPodSelector = "name=rbd-gateway"
 
 	CoreDNSNamespace     = "kube-system"
@@ -54,12 +55,6 @@ var (
 		"HotplugVolumes",
 	}
 
-	RegistryDNSHostnames = []string{
-		CDIDefaultInsecureRegistry,
-		"maven.goodrain.me",
-		"lang.goodrain.me",
-	}
-
 	KubeVirtGVR = schema.GroupVersionResource{
 		Group:    "kubevirt.io",
 		Version:  "v1",
@@ -70,6 +65,12 @@ var (
 		Group:    "cdi.kubevirt.io",
 		Version:  "v1beta1",
 		Resource: "cdis",
+	}
+
+	RainbondClusterGVR = schema.GroupVersionResource{
+		Group:    "rainbond.io",
+		Version:  "v1alpha1",
+		Resource: "rainbondclusters",
 	}
 )
 

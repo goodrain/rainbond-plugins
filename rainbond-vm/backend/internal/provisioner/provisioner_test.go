@@ -227,7 +227,7 @@ func TestEnsureKubeVirtMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 
 func TestEnsureCDICreatesBaseResource(t *testing.T) {
 	ctx := context.Background()
-	client := newFakeDynamicClient()
+	client := newFakeDynamicClient(rainbondCluster("registry.internal:5000", []string{"192.168.109.24"}, nil))
 
 	p := New(client)
 	if err := p.EnsureCDI(ctx); err != nil {
@@ -258,8 +258,8 @@ func TestEnsureCDICreatesBaseResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read cdi insecure registries: %v", err)
 	}
-	if !found || !reflect.DeepEqual(insecureRegistries, []string{"goodrain.me"}) {
-		t.Fatalf("expected cdi insecure registries [goodrain.me], got %#v", insecureRegistries)
+	if !found || !reflect.DeepEqual(insecureRegistries, []string{"registry.internal:5000"}) {
+		t.Fatalf("expected cdi insecure registries [registry.internal:5000], got %#v", insecureRegistries)
 	}
 
 	assertCDIPodResourceRequirements(t, obj)
@@ -295,7 +295,7 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 		},
 	}
 
-	client := newFakeDynamicClient(existing)
+	client := newFakeDynamicClient(existing, rainbondCluster("registry.internal:5000", []string{"192.168.109.24"}, nil))
 	p := New(client)
 
 	if err := p.EnsureCDI(ctx); err != nil {
@@ -310,7 +310,7 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read cdi insecure registries: %v", err)
 	}
-	expected := []string{"registry.local", "goodrain.me"}
+	expected := []string{"registry.local", "registry.internal:5000"}
 	if !found || !reflect.DeepEqual(insecureRegistries, expected) {
 		t.Fatalf("expected cdi insecure registries %#v, got %#v", expected, insecureRegistries)
 	}
@@ -318,29 +318,10 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	assertCDIPodResourceRequirements(t, obj)
 }
 
-func TestEnsureRegistryDNSAddsGoodrainHostsToCoreDNS(t *testing.T) {
+func TestEnsureRegistryDNSAddsRainbondClusterImageHubToCoreDNS(t *testing.T) {
 	t.Setenv("RBD_NAMESPACE", "")
 	ctx := context.Background()
 	kubeClient := kubefake.NewSimpleClientset(
-		&corev1.Node{
-			ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
-			Status: corev1.NodeStatus{
-				Addresses: []corev1.NodeAddress{
-					{Type: corev1.NodeInternalIP, Address: "192.168.109.24"},
-				},
-			},
-		},
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "rbd-gateway-a",
-				Namespace: config.RainbondSystemNamespace,
-				Labels:    map[string]string{"name": "rbd-gateway"},
-			},
-			Spec: corev1.PodSpec{NodeName: "node-a"},
-			Status: corev1.PodStatus{
-				HostIP: "10.0.0.7",
-			},
-		},
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      config.CoreDNSConfigMapName,
@@ -352,7 +333,7 @@ func TestEnsureRegistryDNSAddsGoodrainHostsToCoreDNS(t *testing.T) {
 		},
 	)
 
-	p := New(newFakeDynamicClient(), kubeClient)
+	p := New(newFakeDynamicClient(rainbondCluster("registry.internal:5000", []string{"192.168.109.24", "192.168.109.25"}, nil)), kubeClient)
 	if err := p.EnsureRegistryDNS(ctx); err != nil {
 		t.Fatalf("ensure registry dns: %v", err)
 	}
@@ -363,23 +344,19 @@ func TestEnsureRegistryDNSAddsGoodrainHostsToCoreDNS(t *testing.T) {
 	}
 	corefile := cm.Data[config.CoreDNSCorefileKey]
 	assertContains(t, corefile, "# BEGIN rainbond-vm registry dns")
-	assertContains(t, corefile, "192.168.109.24 goodrain.me maven.goodrain.me lang.goodrain.me")
+	assertContains(t, corefile, "192.168.109.24 registry.internal")
+	assertContains(t, corefile, "192.168.109.25 registry.internal")
 	assertContains(t, corefile, "# END rainbond-vm registry dns")
 	assertContains(t, corefile, "fallthrough")
+	if strings.Contains(corefile, "goodrain.me") {
+		t.Fatalf("expected registry dns to use RainbondCluster imageHub domain only, got:\n%s", corefile)
+	}
 }
 
-func TestEnsureRegistryDNSUpdatesManagedGoodrainHosts(t *testing.T) {
+func TestEnsureRegistryDNSUsesGatewayNodesWhenIngressIPsAreEmpty(t *testing.T) {
 	t.Setenv("RBD_NAMESPACE", "")
 	ctx := context.Background()
 	kubeClient := kubefake.NewSimpleClientset(
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "rbd-gateway-a",
-				Namespace: config.RainbondSystemNamespace,
-				Labels:    map[string]string{"name": "rbd-gateway"},
-			},
-			Status: corev1.PodStatus{HostIP: "192.168.109.25"},
-		},
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      config.CoreDNSConfigMapName,
@@ -391,7 +368,9 @@ func TestEnsureRegistryDNSUpdatesManagedGoodrainHosts(t *testing.T) {
 		},
 	)
 
-	p := New(newFakeDynamicClient(), kubeClient)
+	p := New(newFakeDynamicClient(rainbondCluster("registry.internal", nil, []map[string]string{
+		{"internalIP": "192.168.109.25", "externalIP": "10.10.10.25"},
+	})), kubeClient)
 	if err := p.EnsureRegistryDNS(ctx); err != nil {
 		t.Fatalf("ensure registry dns: %v", err)
 	}
@@ -401,7 +380,7 @@ func TestEnsureRegistryDNSUpdatesManagedGoodrainHosts(t *testing.T) {
 		t.Fatalf("get coredns configmap: %v", err)
 	}
 	corefile := cm.Data[config.CoreDNSCorefileKey]
-	assertContains(t, corefile, "192.168.109.25 goodrain.me maven.goodrain.me lang.goodrain.me")
+	assertContains(t, corefile, "192.168.109.25 registry.internal")
 	if strings.Contains(corefile, "192.168.109.24 goodrain.me") {
 		t.Fatalf("expected old managed registry dns entry to be replaced, got:\n%s", corefile)
 	}
@@ -415,11 +394,41 @@ func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicCli
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		scheme,
 		map[schema.GroupVersionResource]string{
-			config.KubeVirtGVR: "KubeVirtList",
-			config.CDIGVR:      "CDIList",
+			config.KubeVirtGVR:        "KubeVirtList",
+			config.CDIGVR:             "CDIList",
+			config.RainbondClusterGVR: "RainbondClusterList",
 		},
 		objects...,
 	)
+}
+
+func rainbondCluster(domain string, gatewayIngressIPs []string, gatewayNodes []map[string]string) *unstructured.Unstructured {
+	nodes := make([]any, 0, len(gatewayNodes))
+	for _, node := range gatewayNodes {
+		entry := map[string]any{}
+		for key, value := range node {
+			entry[key] = value
+		}
+		nodes = append(nodes, entry)
+	}
+
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "rainbond.io/v1alpha1",
+			"kind":       "RainbondCluster",
+			"metadata": map[string]any{
+				"name":      config.RainbondClusterName,
+				"namespace": config.RainbondSystemNamespace,
+			},
+			"spec": map[string]any{
+				"imageHub": map[string]any{
+					"domain": domain,
+				},
+				"gatewayIngressIPs": stringSliceToAny(gatewayIngressIPs),
+				"nodesForGateway":   nodes,
+			},
+		},
+	}
 }
 
 func assertContains(t *testing.T, value, expected string) {

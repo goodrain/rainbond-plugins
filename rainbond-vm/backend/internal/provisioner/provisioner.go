@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -22,6 +23,12 @@ import (
 type Provisioner struct {
 	dynamicClient dynamic.Interface
 	kubeClient    kubernetes.Interface
+}
+
+type registryImportSettings struct {
+	insecureRegistry string
+	dnsHostname      string
+	gatewayIPs       []string
 }
 
 // New creates a provisioner backed by a Kubernetes dynamic client.
@@ -67,11 +74,15 @@ func (p *Provisioner) EnsureCDI(ctx context.Context) error {
 	if p == nil || p.dynamicClient == nil {
 		return errors.New("dynamic client is required")
 	}
+	registrySettings, err := p.registryImportSettings(ctx)
+	if err != nil {
+		return err
+	}
 
 	resource := p.dynamicClient.Resource(config.CDIGVR)
 	obj, err := resource.Get(ctx, config.CDIName, metav1.GetOptions{})
 	if err == nil {
-		changed, err := reconcileCDIDefaults(obj)
+		changed, err := reconcileCDIDefaults(obj, registrySettings.insecureRegistry)
 		if err != nil {
 			return err
 		}
@@ -85,7 +96,7 @@ func (p *Provisioner) EnsureCDI(ctx context.Context) error {
 		return err
 	}
 
-	_, err = resource.Create(ctx, baseCDI(), metav1.CreateOptions{})
+	_, err = resource.Create(ctx, baseCDI(registrySettings.insecureRegistry), metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return p.EnsureRegistryDNS(ctx)
 	}
@@ -95,15 +106,22 @@ func (p *Provisioner) EnsureCDI(ctx context.Context) error {
 	return p.EnsureRegistryDNS(ctx)
 }
 
-// EnsureRegistryDNS maps Rainbond's default registry domains to the rbd-gateway node address in CoreDNS.
+// EnsureRegistryDNS maps the Rainbond image registry domain to gateway ingress addresses in CoreDNS.
 func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 	if p == nil || p.kubeClient == nil {
 		return nil
 	}
 
-	gatewayIP, err := p.registryGatewayHostIP(ctx)
+	registrySettings, err := p.registryImportSettings(ctx)
 	if err != nil {
 		return err
+	}
+	gatewayIPs := registrySettings.gatewayIPs
+	if len(gatewayIPs) == 0 {
+		gatewayIPs, err = p.registryGatewayHostIPs(ctx)
+		if err != nil {
+			return err
+		}
 	}
 
 	configMap, err := p.kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
@@ -112,7 +130,7 @@ func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 	}
 
 	current := configMap.Data[config.CoreDNSCorefileKey]
-	desired := upsertCoreDNSRegistryHosts(current, gatewayIP, config.RegistryDNSHostnames)
+	desired := upsertCoreDNSRegistryHosts(current, gatewayIPs, []string{registrySettings.dnsHostname})
 	if desired == current {
 		return nil
 	}
@@ -125,19 +143,87 @@ func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 	return err
 }
 
-func (p *Provisioner) registryGatewayHostIP(ctx context.Context) (string, error) {
+func (p *Provisioner) registryImportSettings(ctx context.Context) (registryImportSettings, error) {
+	settings := registryImportSettings{
+		insecureRegistry: config.CDIDefaultInsecureRegistry,
+		dnsHostname:      registryDNSHostname(config.CDIDefaultInsecureRegistry),
+	}
+	if p == nil || p.dynamicClient == nil {
+		return settings, nil
+	}
+
+	obj, err := p.dynamicClient.Resource(config.RainbondClusterGVR).Namespace(rainbondSystemNamespace()).Get(ctx, config.RainbondClusterName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return settings, nil
+		}
+		return settings, err
+	}
+
+	if domain, found, err := unstructured.NestedString(obj.Object, "spec", "imageHub", "domain"); err != nil {
+		return settings, err
+	} else if found {
+		if normalized := normalizeRegistryDomain(domain); normalized != "" {
+			settings.insecureRegistry = normalized
+			settings.dnsHostname = registryDNSHostname(normalized)
+		}
+	}
+
+	gatewayIPs, err := rainbondClusterGatewayIPs(obj)
+	if err != nil {
+		return settings, err
+	}
+	settings.gatewayIPs = gatewayIPs
+	return settings, nil
+}
+
+func rainbondClusterGatewayIPs(obj *unstructured.Unstructured) ([]string, error) {
+	gatewayIngressIPs, _, err := unstructured.NestedStringSlice(obj.Object, "spec", "gatewayIngressIPs")
+	if err != nil {
+		return nil, err
+	}
+	if ips := normalizeIPv4List(gatewayIngressIPs); len(ips) > 0 {
+		return ips, nil
+	}
+
+	nodes, _, err := unstructured.NestedSlice(obj.Object, "spec", "nodesForGateway")
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]string, 0, len(nodes))
+	for _, item := range nodes {
+		node, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ip := normalizeIPv4(fmt.Sprint(node["internalIP"])); ip != "" {
+			ips = appendUniqueString(ips, ip)
+			continue
+		}
+		if ip := normalizeIPv4(fmt.Sprint(node["externalIP"])); ip != "" {
+			ips = appendUniqueString(ips, ip)
+		}
+	}
+	return ips, nil
+}
+
+func (p *Provisioner) registryGatewayHostIPs(ctx context.Context) ([]string, error) {
 	pods, err := p.kubeClient.CoreV1().Pods(rainbondSystemNamespace()).List(ctx, metav1.ListOptions{
 		LabelSelector: config.RegistryGatewayPodSelector,
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	ips := make([]string, 0, len(pods.Items))
 	for i := range pods.Items {
 		if ip := p.preferredGatewayHostIPv4(ctx, &pods.Items[i]); ip != "" {
-			return ip, nil
+			ips = appendUniqueString(ips, ip)
 		}
 	}
-	return "", fmt.Errorf("no usable IPv4 host address found for pods matching %q in namespace %q", config.RegistryGatewayPodSelector, rainbondSystemNamespace())
+	if len(ips) > 0 {
+		return ips, nil
+	}
+	return nil, fmt.Errorf("no usable IPv4 host address found for pods matching %q in namespace %q", config.RegistryGatewayPodSelector, rainbondSystemNamespace())
 }
 
 func (p *Provisioner) preferredGatewayHostIPv4(ctx context.Context, pod *corev1.Pod) string {
@@ -178,6 +264,53 @@ func normalizeIPv4(raw string) string {
 	return ip.To4().String()
 }
 
+func normalizeIPv4List(raw []string) []string {
+	ips := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if ip := normalizeIPv4(item); ip != "" {
+			ips = appendUniqueString(ips, ip)
+		}
+	}
+	return ips
+}
+
+func appendUniqueString(items []string, item string) []string {
+	if item == "" {
+		return items
+	}
+	for _, existing := range items {
+		if existing == item {
+			return items
+		}
+	}
+	return append(items, item)
+}
+
+func normalizeRegistryDomain(raw string) string {
+	domain := strings.TrimSpace(raw)
+	if domain == "" {
+		return ""
+	}
+	if strings.Contains(domain, "://") {
+		if parsed, err := url.Parse(domain); err == nil && parsed.Host != "" {
+			domain = parsed.Host
+		}
+	}
+	domain = strings.Trim(domain, "/")
+	if index := strings.Index(domain, "/"); index >= 0 {
+		domain = domain[:index]
+	}
+	return domain
+}
+
+func registryDNSHostname(registryDomain string) string {
+	host := normalizeRegistryDomain(registryDomain)
+	if splitHost, _, err := net.SplitHostPort(host); err == nil {
+		return strings.Trim(splitHost, "[]")
+	}
+	return strings.Trim(host, "[]")
+}
+
 func rainbondSystemNamespace() string {
 	namespace := strings.TrimSpace(os.Getenv("RBD_NAMESPACE"))
 	if namespace == "" {
@@ -186,21 +319,21 @@ func rainbondSystemNamespace() string {
 	return namespace
 }
 
-func upsertCoreDNSRegistryHosts(corefile, gatewayIP string, hostnames []string) string {
+func upsertCoreDNSRegistryHosts(corefile string, gatewayIPs, hostnames []string) string {
 	trimmed := strings.TrimRight(corefile, "\n")
 	if trimmed == "" {
-		return strings.Join(renderCoreDNSServerBlock(gatewayIP, hostnames), "\n") + "\n"
+		return strings.Join(renderCoreDNSServerBlock(gatewayIPs, hostnames), "\n") + "\n"
 	}
 
 	lines := strings.Split(trimmed, "\n")
 	if start, end, indent, ok := findManagedRegistryDNSBlock(lines); ok {
-		return replaceLines(lines, start, end, renderManagedRegistryDNSBlock(indent, gatewayIP, hostnames))
+		return replaceLines(lines, start, end, renderManagedRegistryDNSBlock(indent, gatewayIPs, hostnames))
 	}
 
 	if start, end, entryIndent, hasFallthrough, ok := findCoreDNSHostsBlock(lines); ok {
 		result := make([]string, 0, len(lines)+4)
 		result = append(result, lines[:start+1]...)
-		result = append(result, renderManagedRegistryDNSBlock(entryIndent, gatewayIP, hostnames)...)
+		result = append(result, renderManagedRegistryDNSBlock(entryIndent, gatewayIPs, hostnames)...)
 		result = append(result, lines[start+1:end]...)
 		if !hasFallthrough {
 			result = append(result, entryIndent+"fallthrough")
@@ -211,35 +344,40 @@ func upsertCoreDNSRegistryHosts(corefile, gatewayIP string, hostnames []string) 
 
 	insertAt := findCoreDNSServerOpen(lines)
 	if insertAt == -1 {
-		return strings.Join(renderCoreDNSServerBlock(gatewayIP, hostnames), "\n") + "\n"
+		return strings.Join(renderCoreDNSServerBlock(gatewayIPs, hostnames), "\n") + "\n"
 	}
 
 	serverIndent := leadingWhitespace(lines[insertAt]) + "    "
 	result := make([]string, 0, len(lines)+6)
 	result = append(result, lines[:insertAt+1]...)
-	result = append(result, renderCoreDNSHostsPluginBlock(serverIndent, gatewayIP, hostnames)...)
+	result = append(result, renderCoreDNSHostsPluginBlock(serverIndent, gatewayIPs, hostnames)...)
 	result = append(result, lines[insertAt+1:]...)
 	return strings.Join(result, "\n") + "\n"
 }
 
-func renderCoreDNSServerBlock(gatewayIP string, hostnames []string) []string {
-	return append([]string{".:53 {"}, append(renderCoreDNSHostsPluginBlock("    ", gatewayIP, hostnames), "}")...)
+func renderCoreDNSServerBlock(gatewayIPs, hostnames []string) []string {
+	return append([]string{".:53 {"}, append(renderCoreDNSHostsPluginBlock("    ", gatewayIPs, hostnames), "}")...)
 }
 
-func renderCoreDNSHostsPluginBlock(indent, gatewayIP string, hostnames []string) []string {
+func renderCoreDNSHostsPluginBlock(indent string, gatewayIPs, hostnames []string) []string {
 	entryIndent := indent + "    "
 	lines := []string{indent + "hosts {"}
-	lines = append(lines, renderManagedRegistryDNSBlock(entryIndent, gatewayIP, hostnames)...)
+	lines = append(lines, renderManagedRegistryDNSBlock(entryIndent, gatewayIPs, hostnames)...)
 	lines = append(lines, entryIndent+"fallthrough", indent+"}")
 	return lines
 }
 
-func renderManagedRegistryDNSBlock(indent, gatewayIP string, hostnames []string) []string {
-	return []string{
-		indent + "# BEGIN rainbond-vm registry dns",
-		indent + normalizeIPv4(gatewayIP) + " " + strings.Join(hostnames, " "),
-		indent + "# END rainbond-vm registry dns",
+func renderManagedRegistryDNSBlock(indent string, gatewayIPs, hostnames []string) []string {
+	lines := []string{indent + "# BEGIN rainbond-vm registry dns"}
+	for _, gatewayIP := range gatewayIPs {
+		ip := normalizeIPv4(gatewayIP)
+		if ip == "" {
+			continue
+		}
+		lines = append(lines, indent+ip+" "+strings.Join(hostnames, " "))
 	}
+	lines = append(lines, indent+"# END rainbond-vm registry dns")
+	return lines
 }
 
 func findManagedRegistryDNSBlock(lines []string) (int, int, string, bool) {
@@ -414,14 +552,14 @@ func reconcileKubeVirtDefaults(obj *unstructured.Unstructured) (bool, error) {
 	return changed, nil
 }
 
-func reconcileCDIDefaults(obj *unstructured.Unstructured) (bool, error) {
+func reconcileCDIDefaults(obj *unstructured.Unstructured, registryDomain string) (bool, error) {
 	changed := false
 
 	insecureRegistries, _, err := unstructured.NestedStringSlice(obj.Object, "spec", "config", "insecureRegistries")
 	if err != nil {
 		return false, err
 	}
-	mergedInsecureRegistries := mergeUniqueStrings(insecureRegistries, []string{config.CDIDefaultInsecureRegistry})
+	mergedInsecureRegistries := mergeUniqueStrings(insecureRegistries, []string{registryDomain})
 	if !reflect.DeepEqual(insecureRegistries, mergedInsecureRegistries) {
 		if err := unstructured.SetNestedStringSlice(obj.Object, mergedInsecureRegistries, "spec", "config", "insecureRegistries"); err != nil {
 			return false, err
@@ -538,7 +676,7 @@ func mergeSupportContainerResources(existing []any, managed map[string]any, mana
 	return result
 }
 
-func baseCDI() *unstructured.Unstructured {
+func baseCDI(registryDomain string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "cdi.kubevirt.io/v1beta1",
@@ -553,7 +691,7 @@ func baseCDI() *unstructured.Unstructured {
 						"WebhookPvcRendering",
 					},
 					"insecureRegistries": []any{
-						config.CDIDefaultInsecureRegistry,
+						registryDomain,
 					},
 					"podResourceRequirements": cdiPodResourceRequirements(),
 				},
