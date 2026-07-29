@@ -25,9 +25,15 @@ if [[ "${SKIP_UI_BUILD}" != "true" ]]; then
   "${ROOT_DIR}/scripts/build-ui.sh"
 fi
 
-if [[ ! -f "${BACKEND_DIR}/cmd/plugin/static/main.js" ]]; then
-  echo "missing frontend bundle: ${BACKEND_DIR}/cmd/plugin/static/main.js" >&2
+FRONTEND_BUNDLE_COUNT="$(find "${BACKEND_DIR}/cmd/plugin/static" -maxdepth 1 -name '*.js' -print | wc -l | tr -d ' ')"
+if [[ "${FRONTEND_BUNDLE_COUNT}" -eq 0 ]]; then
+  echo "missing frontend bundle in ${BACKEND_DIR}/cmd/plugin/static" >&2
   echo "run scripts/build-ui.sh first or set SKIP_UI_BUILD=false" >&2
+  exit 1
+fi
+if [[ "${FRONTEND_BUNDLE_COUNT}" -ne 1 ]]; then
+  printf 'expected exactly one frontend bundle, got %s:\n' "${FRONTEND_BUNDLE_COUNT}" >&2
+  find "${BACKEND_DIR}/cmd/plugin/static" -maxdepth 1 -name '*.js' -print | sort >&2
   exit 1
 fi
 

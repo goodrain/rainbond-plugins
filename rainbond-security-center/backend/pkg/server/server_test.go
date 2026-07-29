@@ -78,6 +78,25 @@ func TestStaticJSServesEmbeddedFileWhenAllowed(t *testing.T) {
 	}
 }
 
+func TestStaticJSServesHashedEmbeddedFileWhenAllowed(t *testing.T) {
+	srv := New(Config{
+		Addr:     ":0",
+		Gate:     stubGate{allowed: true, message: "ok"},
+		StaticFS: fstest.MapFS{"static/a1b2c3d4.js": {Data: []byte("console.log('hashed')")}},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/static/a1b2c3d4.js", nil)
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Body.String() != "console.log('hashed')" {
+		t.Fatalf("unexpected body %q", rec.Body.String())
+	}
+}
+
 func TestStaticJSServesPrecompressedGzipWhenAvailable(t *testing.T) {
 	const content = "console.log('ok')"
 	gzipContent := gzipBytes(t, content)
@@ -91,6 +110,34 @@ func TestStaticJSServesPrecompressedGzipWhenAvailable(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/static/main.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip response, got %q", rec.Header().Get("Content-Encoding"))
+	}
+	if !bytes.Equal(rec.Body.Bytes(), gzipContent) {
+		t.Fatalf("expected precompressed gzip body")
+	}
+}
+
+func TestStaticJSServesHashedPrecompressedGzipWhenAvailable(t *testing.T) {
+	const content = "console.log('hashed gzip')"
+	gzipContent := gzipBytes(t, content)
+	srv := New(Config{
+		Addr: ":0",
+		Gate: stubGate{allowed: true, message: "ok"},
+		StaticFS: fstest.MapFS{
+			"static/a1b2c3d4.js":    {Data: []byte(content)},
+			"static/a1b2c3d4.js.gz": {Data: gzipContent},
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/static/a1b2c3d4.js", nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()
 	srv.httpServer.Handler.ServeHTTP(rec, req)

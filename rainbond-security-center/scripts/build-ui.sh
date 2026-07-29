@@ -26,6 +26,23 @@ if [[ "${MAIN_JS_COUNT}" -ne 1 ]]; then
 fi
 
 MAIN_JS="$(find "${UI_DIR}/dist" -maxdepth 1 -name 'main*.js' -print | sort)"
-cp "${MAIN_JS}" "${BACKEND_STATIC}/main.js"
-gzip -n -9 -c "${MAIN_JS}" > "${BACKEND_STATIC}/main.js.gz"
-echo "copied ${MAIN_JS} to ${BACKEND_STATIC}/main.js and ${BACKEND_STATIC}/main.js.gz"
+MAIN_JS_FILE="$(basename "${MAIN_JS}")"
+if [[ "${MAIN_JS_FILE}" =~ ^main\.([[:alnum:]]+)\.js$ ]]; then
+  STATIC_JS_FILE="${BASH_REMATCH[1]}.js"
+else
+  STATIC_JS_FILE="${MAIN_JS_FILE}"
+fi
+
+rm -f "${BACKEND_STATIC}"/*.js "${BACKEND_STATIC}"/*.js.gz
+cp "${MAIN_JS}" "${BACKEND_STATIC}/${STATIC_JS_FILE}"
+gzip -n -9 -c "${MAIN_JS}" > "${BACKEND_STATIC}/${STATIC_JS_FILE}.gz"
+
+for manifest in \
+  "${ROOT_DIR}/backend/deploy/rbdplugin.yaml" \
+  "${ROOT_DIR}/backend/deploy/rbdplugin-free.yaml" \
+  "${ROOT_DIR}/backend/deploy/rbdplugin-enterprise.yaml"
+do
+  perl -0pi -e "s#/static/[A-Za-z0-9._-]+\\.js#/static/${STATIC_JS_FILE}#g" "${manifest}"
+done
+
+echo "copied ${MAIN_JS} to ${BACKEND_STATIC}/${STATIC_JS_FILE} and ${BACKEND_STATIC}/${STATIC_JS_FILE}.gz"

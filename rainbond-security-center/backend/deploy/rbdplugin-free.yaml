@@ -1,7 +1,7 @@
 # RBDPlugin CRD resource for the free edition.
 # Apply this after the plugin is deployed.
 #
-# The fronted_path tells rbd-api where to fetch main.js from.
+# The fronted_path tells rbd-api where to fetch the frontend bundle from.
 # The backend_service tells rbd-api where to proxy plugin backend APIs.
 # Default plugin runtime namespace is rbd-plugins. If the backend service runs in
 # a Rainbond team namespace, replace every rbd-plugins namespace below with the
@@ -17,7 +17,7 @@ spec:
   description: "平台级安全中心插件，提供全局扫描报告、团队安全汇总和组件安全报告"
   plugin_type: JSInject
   version: "1.0.0"
-  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/main.js"
+  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/cb74dce84c8e7936121f.js"
   backend_service: "http://rainbond-security-center.rbd-plugins.svc:8080"
 ---
 apiVersion: v1

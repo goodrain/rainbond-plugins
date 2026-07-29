@@ -42,7 +42,7 @@ func New(cfg Config) *Server {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/static/main.js", s.handleStaticJS)
+	mux.HandleFunc("/static/", s.handleStaticJS)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	if cfg.APIHandler != nil {
 		mux.Handle("/api/", s.gateMiddleware(cfg.APIHandler))
@@ -70,7 +70,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// handleStaticJS serves the embedded main.js file.
+// handleStaticJS serves the embedded frontend JavaScript file.
 // It checks the active gate before serving.
 func (s *Server) handleStaticJS(w http.ResponseWriter, r *http.Request) {
 	if s.gate == nil || !s.gate.Allowed() {
@@ -78,9 +78,18 @@ func (s *Server) handleStaticJS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	content, err := fs.ReadFile(s.staticFS, "static/main.js")
+	assetPath := strings.TrimPrefix(r.URL.Path, "/")
+	if !strings.HasPrefix(assetPath, "static/") ||
+		strings.Contains(assetPath, "..") ||
+		!strings.HasSuffix(assetPath, ".js") ||
+		strings.HasSuffix(assetPath, ".js.gz") {
+		http.NotFound(w, r)
+		return
+	}
+
+	content, err := fs.ReadFile(s.staticFS, assetPath)
 	if err != nil {
-		http.Error(w, "main.js not found", http.StatusNotFound)
+		http.Error(w, "frontend bundle not found", http.StatusNotFound)
 		return
 	}
 
@@ -89,7 +98,7 @@ func (s *Server) handleStaticJS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Accept-Encoding")
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		w.Header().Set("Content-Encoding", "gzip")
-		if gzipContent, err := fs.ReadFile(s.staticFS, "static/main.js.gz"); err == nil {
+		if gzipContent, err := fs.ReadFile(s.staticFS, assetPath+".gz"); err == nil {
 			_, _ = w.Write(gzipContent)
 			return
 		}
