@@ -228,6 +228,8 @@ type TrivySecurityService struct {
 	store       ScanHistoryStore
 	config      SecurityConfigStore
 	reportCache trivyReportCache
+	reportLoad  *trivyReportLoad
+	cacheEpoch  uint64
 	cacheMu     sync.Mutex
 	scanMu      sync.Mutex
 	activeScan  *trivyScanState
@@ -283,6 +285,13 @@ type resourceIdentitySource struct {
 type trivyReportCache struct {
 	reports   []trivyReport
 	expiresAt time.Time
+}
+
+type trivyReportLoad struct {
+	done       chan struct{}
+	reports    []trivyReport
+	err        error
+	cacheEpoch uint64
 }
 
 type trivyScanState struct {
@@ -1483,17 +1492,80 @@ func (s *TrivySecurityService) listVulnerabilityReports(ctx context.Context) ([]
 	if reports, handled, err := s.reportsForActiveScan(ctx); handled || err != nil {
 		return reports, err
 	}
-	if !reportRefreshFromContext(ctx) {
-		if reports, ok := s.cachedReports(); ok {
-			return reports, nil
+	if reportRefreshFromContext(ctx) {
+		return s.loadFreshReports(ctx, true)
+	}
+	if reports, ok, fresh := s.cachedReports(); ok {
+		if !fresh {
+			s.refreshReportsAsync(ctx)
+		}
+		return reports, nil
+	}
+	return s.loadFreshReports(ctx, false)
+}
+
+func (s *TrivySecurityService) loadFreshReports(ctx context.Context, force bool) ([]trivyReport, error) {
+	s.cacheMu.Lock()
+	if !force && !s.reportCache.expiresAt.IsZero() && time.Now().Before(s.reportCache.expiresAt) {
+		reports := cloneTrivyReports(s.reportCache.reports)
+		s.cacheMu.Unlock()
+		return reports, nil
+	}
+	if load := s.reportLoad; load != nil {
+		s.cacheMu.Unlock()
+		select {
+		case <-load.done:
+			return cloneTrivyReports(load.reports), load.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	reports, err := s.listVulnerabilityReportsFresh(ctx)
-	if err != nil {
-		return nil, err
+	load := &trivyReportLoad{
+		done:       make(chan struct{}),
+		cacheEpoch: s.cacheEpoch,
 	}
-	s.storeCachedReports(reports)
-	return cloneTrivyReports(reports), nil
+	s.reportLoad = load
+	s.cacheMu.Unlock()
+
+	loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	go func() {
+		defer cancel()
+		reports, err := s.listVulnerabilityReportsFresh(loadCtx)
+		s.finishReportLoad(load, reports, err)
+	}()
+	select {
+	case <-load.done:
+		return cloneTrivyReports(load.reports), load.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *TrivySecurityService) finishReportLoad(load *trivyReportLoad, reports []trivyReport, err error) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	load.err = err
+	if err == nil {
+		load.reports = cloneTrivyReports(reports)
+	}
+	if err == nil && load.cacheEpoch == s.cacheEpoch {
+		s.reportCache = trivyReportCache{
+			reports:   cloneTrivyReports(reports),
+			expiresAt: time.Now().Add(trivyReportCacheTTL),
+		}
+	}
+	if s.reportLoad == load {
+		s.reportLoad = nil
+	}
+	close(load.done)
+}
+
+func (s *TrivySecurityService) refreshReportsAsync(ctx context.Context) {
+	go func() {
+		if _, err := s.loadFreshReports(context.WithoutCancel(ctx), false); err != nil {
+			log.Printf("refresh cached Trivy reports: %v", err)
+		}
+	}()
 }
 
 func (s *TrivySecurityService) beginGlobalScan(scanID string, previousReports []trivyReport) {
@@ -1617,60 +1689,46 @@ func (s *TrivySecurityService) recordStableScanHistory(ctx context.Context, repo
 
 func (s *TrivySecurityService) listVulnerabilityReportsFresh(ctx context.Context) ([]trivyReport, error) {
 	identitiesByNamespace := s.listReportIdentities(ctx)
-	reports, err := s.listTypedReports(ctx, vulnerabilityReportGVR, parseVulnerabilityReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
+	parsers := []namespacedTrivyReportParser{
+		{gvr: vulnerabilityReportGVR, parse: parseVulnerabilityReport},
+		{gvr: configAuditReportGVR, parse: parseConfigAuditReport},
+		{gvr: exposedSecretReportGVR, parse: parseExposedSecretReport},
+		{gvr: rbacAssessmentReportGVR, parse: parseRBACAssessmentReport},
+		{gvr: infraAssessmentReportGVR, parse: parseInfraAssessmentReport},
+		{gvr: clusterVulnerabilityReportGVR, parse: parseClusterVulnerabilityReport},
+		{gvr: clusterConfigAuditReportGVR, parse: parseClusterConfigAuditReport},
+		{gvr: clusterRBACAssessmentReportGVR, parse: parseClusterRBACAssessmentReport},
+		{gvr: clusterInfraAssessmentReportGVR, parse: parseClusterInfraAssessmentReport},
 	}
-	configReports, err := s.listTypedReports(ctx, configAuditReportGVR, parseConfigAuditReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
+	results := make([][]trivyReport, len(parsers))
+	errs := make([]error, len(parsers))
+	var waitGroup sync.WaitGroup
+	for index, parser := range parsers {
+		waitGroup.Add(1)
+		go func(index int, parser namespacedTrivyReportParser) {
+			defer waitGroup.Done()
+			results[index], errs[index] = s.listTypedReports(ctx, parser.gvr, parser.parse, identitiesByNamespace)
+		}(index, parser)
 	}
-	secretReports, err := s.listTypedReports(ctx, exposedSecretReportGVR, parseExposedSecretReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
+	waitGroup.Wait()
+
+	reports := make([]trivyReport, 0)
+	for index := range parsers {
+		if errs[index] != nil {
+			return nil, errs[index]
+		}
+		reports = append(reports, results[index]...)
 	}
-	rbacReports, err := s.listTypedReports(ctx, rbacAssessmentReportGVR, parseRBACAssessmentReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
-	}
-	infraReports, err := s.listTypedReports(ctx, infraAssessmentReportGVR, parseInfraAssessmentReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
-	}
-	clusterVulnerabilityReports, err := s.listTypedReports(ctx, clusterVulnerabilityReportGVR, parseClusterVulnerabilityReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
-	}
-	clusterConfigReports, err := s.listTypedReports(ctx, clusterConfigAuditReportGVR, parseClusterConfigAuditReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
-	}
-	clusterRBACReports, err := s.listTypedReports(ctx, clusterRBACAssessmentReportGVR, parseClusterRBACAssessmentReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
-	}
-	clusterInfraReports, err := s.listTypedReports(ctx, clusterInfraAssessmentReportGVR, parseClusterInfraAssessmentReport, identitiesByNamespace)
-	if err != nil {
-		return nil, err
-	}
-	reports = append(reports, configReports...)
-	reports = append(reports, secretReports...)
-	reports = append(reports, rbacReports...)
-	reports = append(reports, infraReports...)
-	reports = append(reports, clusterVulnerabilityReports...)
-	reports = append(reports, clusterConfigReports...)
-	reports = append(reports, clusterRBACReports...)
-	reports = append(reports, clusterInfraReports...)
 	return reports, nil
 }
 
-func (s *TrivySecurityService) cachedReports() ([]trivyReport, bool) {
+func (s *TrivySecurityService) cachedReports() ([]trivyReport, bool, bool) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	if len(s.reportCache.reports) == 0 || time.Now().After(s.reportCache.expiresAt) {
-		return nil, false
+	if s.reportCache.expiresAt.IsZero() {
+		return nil, false, false
 	}
-	return cloneTrivyReports(s.reportCache.reports), true
+	return cloneTrivyReports(s.reportCache.reports), true, time.Now().Before(s.reportCache.expiresAt)
 }
 
 func (s *TrivySecurityService) storeCachedReports(reports []trivyReport) {
@@ -1685,7 +1743,9 @@ func (s *TrivySecurityService) storeCachedReports(reports []trivyReport) {
 func (s *TrivySecurityService) clearReportCache() {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+	s.cacheEpoch++
 	s.reportCache = trivyReportCache{}
+	s.reportLoad = nil
 }
 
 func cloneTrivyReports(reports []trivyReport) []trivyReport {
@@ -1742,9 +1802,24 @@ func (s *TrivySecurityService) listTypedReports(ctx context.Context, gvr schema.
 }
 
 func (s *TrivySecurityService) listReportIdentities(ctx context.Context) map[string][]podIdentity {
-	podsByNamespace, _ := s.listPodIdentities(ctx)
-	workloadsByNamespace, _ := s.listWorkloadIdentities(ctx)
-	resourcesByNamespace, _ := s.listResourceIdentities(ctx)
+	var podsByNamespace map[string][]podIdentity
+	var workloadsByNamespace map[string][]podIdentity
+	var resourcesByNamespace map[string][]podIdentity
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(3)
+	go func() {
+		defer waitGroup.Done()
+		podsByNamespace, _ = s.listPodIdentities(ctx)
+	}()
+	go func() {
+		defer waitGroup.Done()
+		workloadsByNamespace, _ = s.listWorkloadIdentities(ctx)
+	}()
+	go func() {
+		defer waitGroup.Done()
+		resourcesByNamespace, _ = s.listResourceIdentities(ctx)
+	}()
+	waitGroup.Wait()
 	return mergePodIdentities(podsByNamespace, workloadsByNamespace, resourcesByNamespace)
 }
 
@@ -1766,49 +1841,54 @@ func (s *TrivySecurityService) listPodIdentities(ctx context.Context) (map[strin
 }
 
 func (s *TrivySecurityService) listWorkloadIdentities(ctx context.Context) (map[string][]podIdentity, error) {
-	result := make(map[string][]podIdentity)
-	var firstErr error
-	for _, source := range workloadIdentitySources {
-		list, err := s.client.Resource(source.gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("list %s for rainbond metadata: %w", source.gvr.Resource, err)
-			}
-			continue
-		}
-		for i := range list.Items {
-			item := parseWorkloadIdentity(&list.Items[i], source.kind)
-			if item.name == "" {
-				continue
-			}
-			result[item.namespace] = append(result[item.namespace], item)
-		}
-	}
-	return result, firstErr
+	return s.listIdentitiesFromSources(ctx, workloadIdentitySources, parseWorkloadIdentity)
 }
 
 func (s *TrivySecurityService) listResourceIdentities(ctx context.Context) (map[string][]podIdentity, error) {
+	return s.listIdentitiesFromSources(ctx, resourceIdentitySources, parseResourceIdentity)
+}
+
+func (s *TrivySecurityService) listIdentitiesFromSources(ctx context.Context, sources []resourceIdentitySource, parser func(*unstructured.Unstructured, string) podIdentity) (map[string][]podIdentity, error) {
 	result := make(map[string][]podIdentity)
+	type identityResult struct {
+		items []podIdentity
+		err   error
+	}
+	results := make([]identityResult, len(sources))
+	var waitGroup sync.WaitGroup
+	for index, source := range sources {
+		waitGroup.Add(1)
+		go func(index int, source resourceIdentitySource) {
+			defer waitGroup.Done()
+			list, err := s.client.Resource(source.gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+			if apierrors.IsNotFound(err) {
+				return
+			}
+			if err != nil {
+				results[index].err = fmt.Errorf("list %s for rainbond metadata: %w", source.gvr.Resource, err)
+				return
+			}
+			items := make([]podIdentity, 0, len(list.Items))
+			for itemIndex := range list.Items {
+				item := parser(&list.Items[itemIndex], source.kind)
+				if item.name != "" {
+					items = append(items, item)
+				}
+			}
+			results[index].items = items
+		}(index, source)
+	}
+	waitGroup.Wait()
+
 	var firstErr error
-	for _, source := range resourceIdentitySources {
-		list, err := s.client.Resource(source.gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
+	for _, sourceResult := range results {
+		if sourceResult.err != nil {
 			if firstErr == nil {
-				firstErr = fmt.Errorf("list %s for rainbond metadata: %w", source.gvr.Resource, err)
+				firstErr = sourceResult.err
 			}
 			continue
 		}
-		for i := range list.Items {
-			item := parseResourceIdentity(&list.Items[i], source.kind)
-			if item.name == "" {
-				continue
-			}
+		for _, item := range sourceResult.items {
 			result[item.namespace] = append(result[item.namespace], item)
 		}
 	}

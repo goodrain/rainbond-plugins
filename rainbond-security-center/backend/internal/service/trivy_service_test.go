@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -440,6 +442,209 @@ func TestTrivySecurityServiceCachesTrivyReportsAcrossDashboardRequests(t *testin
 	}
 	if listCalls != 1 {
 		t.Fatalf("expected dashboard requests to reuse cached Trivy reports, list calls=%d", listCalls)
+	}
+}
+
+func TestTrivySecurityServiceCoalescesConcurrentDashboardCacheMisses(t *testing.T) {
+	client := newTestTrivyDynamicClient(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	var listCalls atomic.Int32
+	firstListStarted := make(chan struct{})
+	releaseFirstList := make(chan struct{})
+	client.PrependReactor("list", vulnerabilityReportGVR.Resource, func(action ktesting.Action) (bool, runtime.Object, error) {
+		if listCalls.Add(1) == 1 {
+			close(firstListStarted)
+			<-releaseFirstList
+		}
+		return false, nil, nil
+	})
+	svc := NewTrivySecurityService(client, TrivyServiceOptions{})
+
+	start := make(chan struct{})
+	errors := make(chan error, 3)
+	go func() {
+		<-start
+		_, err := svc.GetPlatformReport(context.Background())
+		errors <- err
+	}()
+	go func() {
+		<-start
+		_, err := svc.ListTeamSummaries(context.Background())
+		errors <- err
+	}()
+	go func() {
+		<-start
+		_, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+		errors <- err
+	}()
+	close(start)
+	<-firstListStarted
+	time.Sleep(100 * time.Millisecond)
+	close(releaseFirstList)
+
+	for range 3 {
+		if err := <-errors; err != nil {
+			t.Fatalf("load dashboard data: %v", err)
+		}
+	}
+	if calls := listCalls.Load(); calls != 1 {
+		t.Fatalf("expected concurrent dashboard requests to share one Trivy load, list calls=%d", calls)
+	}
+}
+
+func TestTrivySecurityServiceReturnsExpiredCacheWhileRefreshing(t *testing.T) {
+	client := newTestTrivyDynamicClient(
+		trivyVulnerabilityReport("team-a", "fresh-report", "gateway", "registry.example.com/base/nginx", "1.22", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0002", "pkg": "glibc", "severity": "HIGH"},
+		}),
+	)
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	client.PrependReactor("list", vulnerabilityReportGVR.Resource, func(action ktesting.Action) (bool, runtime.Object, error) {
+		close(refreshStarted)
+		<-releaseRefresh
+		return false, nil, nil
+	})
+	svc := NewTrivySecurityService(client, TrivyServiceOptions{})
+	svc.reportCache = trivyReportCache{
+		reports: []trivyReport{{
+			namespace: "team-a",
+			teamName:  "team-a",
+			name:      "cached-report",
+			findings: []trivyFinding{{
+				id:       "CVE-2026-0001",
+				category: "openssl",
+				severity: "CRITICAL",
+			}},
+		}},
+		expiresAt: time.Now().Add(-time.Minute),
+	}
+
+	result := make(chan model.IssueList, 1)
+	errors := make(chan error, 1)
+	go func() {
+		issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+		result <- issues
+		errors <- err
+	}()
+
+	select {
+	case issues := <-result:
+		if issues.Total != 1 || issues.Items[0].CVE != "CVE-2026-0001" {
+			t.Fatalf("expected expired cached report while refresh runs, got %+v", issues)
+		}
+	case <-time.After(250 * time.Millisecond):
+		close(releaseRefresh)
+		t.Fatal("expected expired cache to return without waiting for Kubernetes")
+	}
+	if err := <-errors; err != nil {
+		t.Fatalf("list cached issues: %v", err)
+	}
+	<-refreshStarted
+	close(releaseRefresh)
+	waitForCachedReport(t, svc, "fresh-report")
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil {
+		t.Fatalf("list refreshed issues: %v", err)
+	}
+	if issues.Total != 1 || issues.Items[0].CVE != "CVE-2026-0002" {
+		t.Fatalf("expected refreshed report after background load, got %+v", issues)
+	}
+}
+
+func TestTrivySecurityServiceKeepsSharedLoadRunningAfterRequestCancellation(t *testing.T) {
+	client := newTestTrivyDynamicClient(
+		trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	loadStarted := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var listCalls atomic.Int32
+	client.PrependReactor("list", vulnerabilityReportGVR.Resource, func(action ktesting.Action) (bool, runtime.Object, error) {
+		if listCalls.Add(1) == 1 {
+			close(loadStarted)
+			<-releaseLoad
+		}
+		return false, nil, nil
+	})
+	svc := NewTrivySecurityService(client, TrivyServiceOptions{})
+	ctx, cancel := context.WithCancel(context.Background())
+	requestDone := make(chan error, 1)
+	go func() {
+		_, err := svc.ListIssues(ctx, model.IssueQuery{Page: 1, PageSize: 20})
+		requestDone <- err
+	}()
+
+	<-loadStarted
+	cancel()
+	if err := <-requestDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled request, got %v", err)
+	}
+	close(releaseLoad)
+	waitForCachedReport(t, svc, "gateway-report")
+
+	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+	if err != nil || issues.Total != 1 {
+		t.Fatalf("expected canceled load to finish warming the shared cache, issues=%+v err=%v", issues, err)
+	}
+	if calls := listCalls.Load(); calls != 1 {
+		t.Fatalf("expected warmed cache after request cancellation, list calls=%d", calls)
+	}
+}
+
+func TestTrivySecurityServiceDiscardsInFlightLoadAfterCacheClear(t *testing.T) {
+	client := newTestTrivyDynamicClient(
+		trivyVulnerabilityReport("team-a", "old-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", []map[string]string{
+			{"id": "CVE-2026-0001", "pkg": "openssl", "severity": "CRITICAL"},
+		}),
+	)
+	loadStarted := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	client.PrependReactor("list", vulnerabilityReportGVR.Resource, func(action ktesting.Action) (bool, runtime.Object, error) {
+		close(loadStarted)
+		<-releaseLoad
+		return false, nil, nil
+	})
+	svc := NewTrivySecurityService(client, TrivyServiceOptions{})
+	requestDone := make(chan error, 1)
+	go func() {
+		_, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
+		requestDone <- err
+	}()
+
+	<-loadStarted
+	svc.clearReportCache()
+	close(releaseLoad)
+	if err := <-requestDone; err != nil {
+		t.Fatalf("finish invalidated request: %v", err)
+	}
+	svc.cacheMu.Lock()
+	cacheWasRestored := !svc.reportCache.expiresAt.IsZero()
+	svc.cacheMu.Unlock()
+	if cacheWasRestored {
+		t.Fatal("expected cache clear to reject the older in-flight load")
+	}
+}
+
+func waitForCachedReport(t *testing.T, svc *TrivySecurityService, reportName string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		svc.cacheMu.Lock()
+		refreshing := svc.reportLoad != nil
+		cached := len(svc.reportCache.reports) == 1 && svc.reportCache.reports[0].name == reportName
+		svc.cacheMu.Unlock()
+		if !refreshing && cached {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected report %q to be stored in cache", reportName)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
