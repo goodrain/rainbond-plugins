@@ -1376,7 +1376,6 @@ export default class PlatformSecurityCenter extends Component {
                 <span className={styles.emptyResourceMeta}>未识别资源</span>
               )}
               {resourceObject.alias && <span>{resourceObject.alias}</span>}
-              {!resourceObject.alias && row.service_id && <span>{row.service_id}</span>}
             </div>
           )
         }

@@ -122,6 +122,8 @@ assert.strictEqual(inboundOptions[0].displayLabel, '调用方（来源应用）'
 const snapshot = buildNetworkDependencySnapshot(
   {
     list: [{
+      group_name: '业务应用',
+      group_id: 'app-nginx',
       service_cname: 'nginx',
       service_alias: 'nginx',
       service_id: 'svc-nginx',
@@ -133,6 +135,8 @@ const snapshot = buildNetworkDependencySnapshot(
   },
   {
     list: [{
+      group_name: 'nginx',
+      group_id: 'app-demo',
       service_cname: 'demo-2048',
       service_alias: 'demo-2048',
       service_id: 'svc-demo-2048',
@@ -157,26 +161,45 @@ assert.deepStrictEqual(plain(snapshot.componentLabels), {
   'svc-nginx': 'nginx',
   'svc-demo-2048': 'demo-2048'
 })
+assert.deepStrictEqual(plain(snapshot.componentRoutes), {
+  'svc-nginx': {
+    appID: 'app-nginx',
+    componentID: 'nginx'
+  },
+  'svc-demo-2048': {
+    appID: 'app-demo',
+    componentID: 'demo-2048'
+  }
+})
 assert.deepStrictEqual(plain(snapshot.inboundRules.map(item => ({
   peer: item.peer,
   port: item.port,
   origin: item.origin,
   removable: item.removable,
-  displayName: item.displayName
+  displayName: item.displayName,
+  routeInfo: item.routeInfo
 }))), [
   {
     peer: 'svc-demo-2048',
     port: '8080',
     origin: '依赖自动生成',
     removable: false,
-    displayName: 'demo-2048'
+    displayName: 'demo-2048',
+    routeInfo: {
+      appID: 'app-demo',
+      componentID: 'demo-2048'
+    }
   },
   {
     peer: 'svc-demo-2048',
     port: '8081',
     origin: '依赖自动生成',
     removable: false,
-    displayName: 'demo-2048'
+    displayName: 'demo-2048',
+    routeInfo: {
+      appID: 'app-demo',
+      componentID: 'demo-2048'
+    }
   }
 ])
 assert.deepStrictEqual(plain(snapshot.outboundRules.map(item => ({
@@ -184,20 +207,29 @@ assert.deepStrictEqual(plain(snapshot.outboundRules.map(item => ({
   port: item.port,
   origin: item.origin,
   removable: item.removable,
-  displayName: item.displayName
+  displayName: item.displayName,
+  routeInfo: item.routeInfo
 }))), [
   {
     peer: 'svc-nginx',
     port: '80',
     origin: '依赖自动生成',
     removable: false,
-    displayName: 'nginx'
+    displayName: 'nginx',
+    routeInfo: {
+      appID: 'app-nginx',
+      componentID: 'nginx'
+    }
   },
   {
     peer: 'svc-nginx',
     port: '8080',
     origin: '依赖自动生成',
     removable: false,
-    displayName: 'nginx'
+    displayName: 'nginx',
+    routeInfo: {
+      appID: 'app-nginx',
+      componentID: 'nginx'
+    }
   }
 ])

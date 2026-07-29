@@ -48,6 +48,7 @@ import {
   buildAddRuleOptions as buildNetworkPolicyAddRuleOptions,
   buildAutomaticRules as buildAutomaticDependencyRules,
   buildComponentLabelMap as buildDependencyComponentLabelMap,
+  buildComponentRouteMap as buildDependencyComponentRouteMap,
   buildNetworkDependencySnapshot,
   getBeanPorts as getDependencyBeanPorts,
   getComponentDisplayName as getDependencyComponentDisplayName,
@@ -174,6 +175,7 @@ export default class ComponentSecurityReport extends Component {
     dependencyOutboundRules: [],
     currentPortOptions: [],
     componentLabels: {},
+    componentRoutes: {},
     addRuleDirection: '',
     addRulePeer: '',
     addRulePeerInfo: null,
@@ -315,7 +317,8 @@ export default class ComponentSecurityReport extends Component {
     inboundRules: [],
     outboundRules: [],
     currentPortOptions: [],
-    componentLabels: {}
+    componentLabels: {},
+    componentRoutes: {}
   })
 
   loadNetworkDependencies = (required = false) => {
@@ -334,6 +337,10 @@ export default class ComponentSecurityReport extends Component {
           componentLabels: {
             ...prev.componentLabels,
             ...snapshot.componentLabels
+          },
+          componentRoutes: {
+            ...prev.componentRoutes,
+            ...snapshot.componentRoutes
           }
         }))
         return snapshot
@@ -359,6 +366,8 @@ export default class ComponentSecurityReport extends Component {
 
   buildComponentLabelMap = items => buildDependencyComponentLabelMap(items)
 
+  buildComponentRouteMap = items => buildDependencyComponentRouteMap(items)
+
   buildAutomaticRules = (items, direction, fixedPorts) =>
     buildAutomaticDependencyRules(items, direction, fixedPorts)
 
@@ -370,30 +379,43 @@ export default class ComponentSecurityReport extends Component {
         ...dependencySnapshot.componentLabels
       }
       : this.state.componentLabels
+    const componentRoutes = dependencySnapshot
+      ? {
+        ...this.state.componentRoutes,
+        ...dependencySnapshot.componentRoutes
+      }
+      : this.state.componentRoutes
     const dependencyInboundRules = dependencySnapshot
       ? dependencySnapshot.inboundRules
       : this.state.dependencyInboundRules
     const dependencyOutboundRules = dependencySnapshot
       ? dependencySnapshot.outboundRules
       : this.state.dependencyOutboundRules
-    const inboundRules = this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels)
-    const outboundRules = this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels)
+    const inboundRules = this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels, componentRoutes)
+    const outboundRules = this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels, componentRoutes)
     this.setState({
       componentLabels,
+      componentRoutes,
       networkMode: enabled ? 'strict' : 'open',
       inboundRules: enabled ? this.mergeDependencyRules(inboundRules, dependencyInboundRules, 'in') : [],
       outboundRules: enabled ? this.mergeDependencyRules(outboundRules, dependencyOutboundRules, 'out') : []
     })
   }
 
-  normalizeNetworkRules = (rules = [], direction, componentLabels = this.state.componentLabels) => {
+  normalizeNetworkRules = (
+    rules = [],
+    direction,
+    componentLabels = this.state.componentLabels,
+    componentRoutes = this.state.componentRoutes
+  ) => {
     return (Array.isArray(rules) ? rules : []).map((rule, index) => ({
       key: rule.id || this.getRuleIdentity(direction, rule.peer, rule.port) || `${direction}-${index}`,
       peer: rule.peer,
       port: String(rule.port || ''),
       origin: rule.origin || manualRuleOrigin,
       removable: rule.removable !== false,
-      displayName: rule.display_name || rule.displayName || componentLabels[rule.peer] || ''
+      displayName: rule.display_name || rule.displayName || componentLabels[rule.peer] || '',
+      routeInfo: rule.route_info || rule.routeInfo || componentRoutes[rule.peer] || null
     }))
   }
 
@@ -471,8 +493,12 @@ export default class ComponentSecurityReport extends Component {
       ...this.state.componentLabels,
       ...dependencySnapshot.componentLabels
     }
-    const inboundRules = this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels)
-    const outboundRules = this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels)
+    const componentRoutes = {
+      ...this.state.componentRoutes,
+      ...dependencySnapshot.componentRoutes
+    }
+    const inboundRules = this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels, componentRoutes)
+    const outboundRules = this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels, componentRoutes)
     const desiredInboundRules = this.mergeDependencyRules(inboundRules, dependencySnapshot.inboundRules, 'in')
     const desiredOutboundRules = this.mergeDependencyRules(outboundRules, dependencySnapshot.outboundRules, 'out')
     return this.serializeRuleSet(inboundRules) !== this.serializeRuleSet(desiredInboundRules) ||
@@ -489,13 +515,17 @@ export default class ComponentSecurityReport extends Component {
       ...this.state.componentLabels,
       ...dependencySnapshot.componentLabels
     }
+    const componentRoutes = {
+      ...this.state.componentRoutes,
+      ...dependencySnapshot.componentRoutes
+    }
     const inboundRules = this.mergeDependencyRules(
-      this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels),
+      this.normalizeNetworkRules(policy && policy.inbound_rules, 'in', componentLabels, componentRoutes),
       dependencySnapshot.inboundRules,
       'in'
     )
     const outboundRules = this.mergeDependencyRules(
-      this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels),
+      this.normalizeNetworkRules(policy && policy.outbound_rules, 'out', componentLabels, componentRoutes),
       dependencySnapshot.outboundRules,
       'out'
     )
@@ -598,6 +628,20 @@ export default class ComponentSecurityReport extends Component {
       message.warning('无法定位组件配置页面，请从组件视图进入对应配置')
       return
     }
+    this.navigateRoute(route)
+  }
+
+  getRouteHref = route => {
+    if (!route) {
+      return undefined
+    }
+    if (typeof window !== 'undefined' && window.location && (window.location.hash || '').indexOf('#/') === 0) {
+      return `#${route}`
+    }
+    return route
+  }
+
+  navigateRoute = route => {
     if (typeof this.props.jumpRouter === 'function') {
       this.props.jumpRouter(route)
       return
@@ -609,6 +653,43 @@ export default class ComponentSecurityReport extends Component {
       }
       window.location.href = route
     }
+  }
+
+  buildPolicyRuleRoute = item => {
+    const routeInfo = item && item.routeInfo ? item.routeInfo : {}
+    const query = this.getQuery()
+    const appID = firstQueryValue([
+      routeInfo.appID,
+      routeInfo.app_id,
+      routeInfo.groupID,
+      routeInfo.group_id
+    ])
+    const componentID = firstQueryValue([
+      routeInfo.componentID,
+      routeInfo.component_id,
+      routeInfo.serviceAlias,
+      routeInfo.service_alias
+    ])
+    if (!appID || !componentID) {
+      return ''
+    }
+    return buildComponentViewRoute({
+      teamName: query.team_name,
+      regionName: query.region_name,
+      appID,
+      componentID,
+      tab: 'overview'
+    })
+  }
+
+  openPolicyRuleRoute = (event, route) => {
+    if (!route) {
+      return
+    }
+    if (event && event.preventDefault) {
+      event.preventDefault()
+    }
+    this.navigateRoute(route)
   }
 
   handleRuntimeFix = record => {
@@ -885,6 +966,7 @@ export default class ComponentSecurityReport extends Component {
           : this.state.currentPortOptions
         const addRuleOptions = this.buildAddRuleOptions(response, direction, currentPortOptions)
         const componentLabels = this.buildComponentLabelMap(response)
+        const componentRoutes = this.buildComponentRouteMap(response)
         this.setState(prev => ({
           addRuleOptions,
           addRuleOptionsLoading: false,
@@ -892,6 +974,10 @@ export default class ComponentSecurityReport extends Component {
           componentLabels: {
             ...prev.componentLabels,
             ...componentLabels
+          },
+          componentRoutes: {
+            ...prev.componentRoutes,
+            ...componentRoutes
           }
         }))
       })
@@ -951,7 +1037,10 @@ export default class ComponentSecurityReport extends Component {
       port: String(port),
       origin: manualRuleOrigin,
       removable: true,
-      displayName: addRulePeerInfo ? addRulePeerInfo.label : this.state.componentLabels[peer]
+      displayName: addRulePeerInfo ? addRulePeerInfo.label : this.state.componentLabels[peer],
+      routeInfo: addRulePeerInfo && addRulePeerInfo.routeInfo
+        ? addRulePeerInfo.routeInfo
+        : this.state.componentRoutes[peer]
     }
     let nextInboundRules = inboundRules
     let nextOutboundRules = outboundRules
@@ -1195,27 +1284,42 @@ export default class ComponentSecurityReport extends Component {
     )
   }
 
-  renderPolicyRule = (item, direction) => (
-    <div className={styles.policyRule} key={item.key}>
-      <div>
-        <strong>{item.displayName || item.peer}</strong>
-        <span>
-          {direction === 'in' ? '访问当前组件' : '当前组件访问'}
-          {item.displayName && item.displayName !== item.peer ? ` · ${item.peer}` : ''}
-          {' · '}端口 {item.port}
-        </span>
+  renderPolicyRule = (item, direction) => {
+    const displayName = item.displayName || item.peer
+    const route = this.buildPolicyRuleRoute(item)
+    return (
+      <div className={styles.policyRule} key={item.key}>
+        <div>
+          <strong>
+            {route ? (
+              <a
+                className={styles.policyRuleLink}
+                href={this.getRouteHref(route)}
+                title={`进入组件 ${displayName}`}
+                onClick={event => this.openPolicyRuleRoute(event, route)}
+              >
+                {displayName}
+              </a>
+            ) : displayName}
+          </strong>
+          <span>
+            {direction === 'in' ? '访问当前组件' : '当前组件访问'}
+            {item.displayName && item.displayName !== item.peer ? ` · ${item.peer}` : ''}
+            {' · '}端口 {item.port}
+          </span>
+        </div>
+        <Tag color={item.removable ? 'blue' : 'green'}>{item.origin}</Tag>
+        <Button
+          size="small"
+          disabled={!item.removable || this.state.networkPolicySaving}
+          loading={item.removable && this.state.networkPolicySaving}
+          onClick={item.removable ? () => this.deletePolicyRule(direction, item.key) : undefined}
+        >
+          {item.removable ? '删除' : '不可删除'}
+        </Button>
       </div>
-      <Tag color={item.removable ? 'blue' : 'green'}>{item.origin}</Tag>
-      <Button
-        size="small"
-        disabled={!item.removable || this.state.networkPolicySaving}
-        loading={item.removable && this.state.networkPolicySaving}
-        onClick={item.removable ? () => this.deletePolicyRule(direction, item.key) : undefined}
-      >
-        {item.removable ? '删除' : '不可删除'}
-      </Button>
-    </div>
-  )
+    )
+  }
 
   renderRuntimeConfig = () => {
     const {

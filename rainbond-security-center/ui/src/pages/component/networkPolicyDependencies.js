@@ -195,14 +195,48 @@ const getComponentQualifiedDisplayName = item => {
   return displayName || appName
 }
 
+const getComponentRuleDisplayName = item => {
+  return getComponentDisplayName(item) || getComponentApplicationName(item)
+}
+
+const getComponentRouteInfo = item => {
+  if (!item) {
+    return {}
+  }
+  const appID = String(firstValue([
+    item.group_id,
+    item.groupID,
+    item.app_id,
+    item.appID,
+    item.application_id,
+    item.applicationID
+  ]) || '').trim()
+  const componentID = getComponentAlias(item)
+  if (!appID || !componentID) {
+    return {}
+  }
+  return { appID, componentID }
+}
+
 const buildComponentLabelMap = items => {
   return getResponseList(items).reduce((labels, item) => {
     const peer = getComponentPeer(item)
-    const label = getComponentQualifiedDisplayName(item)
+    const label = getComponentRuleDisplayName(item)
     if (peer && label) {
       labels[peer] = label
     }
     return labels
+  }, {})
+}
+
+const buildComponentRouteMap = items => {
+  return getResponseList(items).reduce((routes, item) => {
+    const peer = getComponentPeer(item)
+    const routeInfo = getComponentRouteInfo(item)
+    if (peer && routeInfo.appID && routeInfo.componentID) {
+      routes[peer] = routeInfo
+    }
+    return routes
   }, {})
 }
 
@@ -218,7 +252,8 @@ const buildAutomaticRules = (items, direction, fixedPorts) => {
   const sourceItems = getResponseList(items)
   sourceItems.forEach(item => {
     const peer = getComponentPeer(item)
-    const displayName = getComponentQualifiedDisplayName(item)
+    const displayName = getComponentRuleDisplayName(item)
+    const routeInfo = getComponentRouteInfo(item)
     const ports = direction === 'in'
       ? (normalizePortList(fixedPorts).length > 0 ? normalizePortList(fixedPorts) : getInboundFallbackPorts(item))
       : getComponentPorts(item)
@@ -232,7 +267,8 @@ const buildAutomaticRules = (items, direction, fixedPorts) => {
         port: String(port),
         origin: automaticRuleOrigin,
         removable: false,
-        displayName
+        displayName,
+        ...(routeInfo.appID && routeInfo.componentID ? { routeInfo } : {})
       })
     })
   })
@@ -252,6 +288,7 @@ const buildAddRuleOptions = (items, direction, currentPortOptions) => {
       const appName = getComponentApplicationName(item)
       const serviceAlias = getComponentAlias(item)
       const displayLabel = getComponentQualifiedDisplayName(item) || value
+      const routeInfo = getComponentRouteInfo(item)
       const secondaryLabel = [
         appName ? `应用：${appName}` : '',
         serviceAlias && serviceAlias !== label && serviceAlias !== value ? `组件：${serviceAlias}` : '',
@@ -266,6 +303,7 @@ const buildAddRuleOptions = (items, direction, currentPortOptions) => {
         appName,
         groupName: appName,
         serviceAlias,
+        ...(routeInfo.appID && routeInfo.componentID ? { routeInfo } : {}),
         secondaryLabel,
         ports,
         searchText: [label, displayLabel, appName, serviceAlias, value, ports.join(' ')]
@@ -295,12 +333,17 @@ const buildNetworkDependencySnapshot = (dependencies = {}, reverseDependencies =
     ...buildComponentLabelMap(dependencyList),
     ...buildComponentLabelMap(reverseDependencyList)
   }
+  const componentRoutes = {
+    ...buildComponentRouteMap(dependencyList),
+    ...buildComponentRouteMap(reverseDependencyList)
+  }
   return {
     loaded: true,
     inboundRules: buildAutomaticRules(reverseDependencyList, 'in', currentPorts),
     outboundRules: buildAutomaticRules(dependencyList, 'out'),
     currentPortOptions: currentPorts,
-    componentLabels
+    componentLabels,
+    componentRoutes
   }
 }
 
@@ -308,6 +351,7 @@ export {
   buildAddRuleOptions,
   buildAutomaticRules,
   buildComponentLabelMap,
+  buildComponentRouteMap,
   buildNetworkDependencySnapshot,
   getBeanPorts,
   getComponentAlias,
@@ -316,6 +360,8 @@ export {
   getComponentPeer,
   getComponentPorts,
   getComponentQualifiedDisplayName,
+  getComponentRuleDisplayName,
+  getComponentRouteInfo,
   getResponseList,
   normalizePortList
 }

@@ -73,7 +73,7 @@ const rainbondObject = getResourceObject({
   hasComponentRoute: true
 })
 assert.strictEqual(rainbondObject.name, 'security')
-assert.strictEqual(rainbondObject.alias, 'gr55fd5f')
+assert.strictEqual(rainbondObject.alias, '')
 assert.strictEqual(rainbondObject.linkable, true)
 
 assert.strictEqual(getResourceTypeLabel({

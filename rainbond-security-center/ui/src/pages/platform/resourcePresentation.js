@@ -99,10 +99,9 @@ const getResourceObject = (row, issue, options = {}) => {
   if (options.hasComponentRoute) {
     const component = getAssociatedComponent(row)
     const name = firstValue([component.name, getRawComponentName(row), getResourceName(row)])
-    const alias = firstValue([component.alias, getComponentAlias(row)])
     return {
       name,
-      alias: alias && alias !== name ? alias : '',
+      alias: '',
       linkable: !!name
     }
   }
