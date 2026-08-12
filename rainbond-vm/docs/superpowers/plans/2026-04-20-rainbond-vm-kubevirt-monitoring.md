@@ -1,5 +1,9 @@
 # Rainbond VM KubeVirt Monitoring Implementation Plan
 
+> **Superseded on 2026-08-12.** The `rainbond-operator` owns monitor
+> configuration and lifecycle. This plan must not be used to restore the VM
+> Prometheus reconciler or delete `rbd-monitor` Pods.
+
 > **For agentic workers:** REQUIRED: Use superpowers:subagent-driven-development (if subagents available) or superpowers:executing-plans to implement this plan. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Automatically add KubeVirt VM scraping to the platform Prometheus configuration and restart `rbd-monitor` only when the managed scrape block changes.

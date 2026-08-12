@@ -29,10 +29,6 @@ const (
 	CoreDNSConfigMapName = "coredns"
 	CoreDNSCorefileKey   = "Corefile"
 
-	PrometheusNamespace     = "rbd-system"
-	PrometheusConfigMapName = "prometheus-config"
-	PrometheusPodSelector   = "name=rbd-monitor"
-
 	KubeVirtDefaultWorkloadUpdateMethod = "LiveMigrate"
 	KubeVirtDefaultVMRolloutStrategy    = "LiveUpdate"
 	KubeVirtDefaultMaxHotplugRatio      = int64(4)

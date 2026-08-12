@@ -1,5 +1,10 @@
 # Rainbond VM KubeVirt Monitoring Integration Design
 
+> **Superseded on 2026-08-12.** The `rainbond-operator` is now the only owner
+> of `rbd-system/prometheus-config` and `rbd-monitor`. Do not restore the VM
+> reconciler, ConfigMap mutation, or Pod deletion described below. KubeVirt
+> metrics are discovered by the operator-managed static Prometheus config.
+
 ## 1. Background
 
 `rainbond-vm` currently bootstraps and configures KubeVirt, but it does not connect KubeVirt VM metrics into the Rainbond monitoring stack.

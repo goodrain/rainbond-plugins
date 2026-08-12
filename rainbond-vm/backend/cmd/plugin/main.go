@@ -59,23 +59,11 @@ func main() {
 	})
 	apiHandler := httpapi.New(statusSvc, kubeVirtConfigSvc, vmMonitorSvc)
 	crdWatcher := watcher.NewCRDWatcher(clients.CRD, provisionerSvc, logger)
-	prometheusReconciler := reconciler.NewPrometheusConfigReconciler(reconciler.Config{
-		KubeClient:           clients.Kube,
-		InstallStatusGetter:  statusSvc,
-		KubeVirtConfigGetter: kubeVirtConfigSvc,
-		Logger:               logger,
-	})
 	registryDNSReconciler := reconciler.NewRegistryDNSReconciler(provisionerSvc, logger)
 
 	go func() {
 		if err := crdWatcher.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.WithError(err).Fatal("CRD watcher failed")
-		}
-	}()
-
-	go func() {
-		if err := prometheusReconciler.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			logger.WithError(err).Fatal("Prometheus reconciler failed")
 		}
 	}()
 
