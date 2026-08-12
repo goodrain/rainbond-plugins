@@ -17,5 +17,13 @@ assert.ok(source.includes('placeholder="搜索问题"'), 'issue list search shou
 assert.ok(source.includes('keyword: state.issueSearch'), 'initial issue query should pass the issue keyword')
 assert.ok(source.includes('keyword: nextState.issueSearch'), 'issue reload should pass the issue keyword')
 assert.ok(!source.includes('placeholder="搜索资源名称"'), 'issue list search should not target resource names')
+assert.ok(
+  !source.includes('fetchEnterpriseAppComponents'),
+  'platform issue loading should not bulk request enterprise app component lists'
+)
+assert.ok(
+  !source.includes('fetchConsoleComponentInfo'),
+  'platform issue loading should not request component detail for each affected resource'
+)
 assert.ok(stylesheet.includes('.issueDetailBody'), 'issue detail modal should have platform detail styles')
 assert.ok(stylesheet.includes('.issueSuggestionText'), 'issue detail modal should style remediation text')

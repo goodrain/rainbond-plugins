@@ -114,6 +114,8 @@ const getConsoleComponentQuery = (baseInfo = {}, params = {}) => {
 
 const encodePathPart = value => encodeURIComponent(value || '')
 
+const isConsoleNumericID = value => /^\d+$/.test(firstValue([value]))
+
 const getConsoleComponentPath = (baseInfo, params) => {
   const query = getConsoleComponentQuery(baseInfo, params)
   return `/console/teams/${encodePathPart(query.team_name)}/apps/${encodePathPart(query.service_alias)}`
@@ -265,10 +267,14 @@ const normalizeEnterpriseAppComponentsResponse = response => {
 
 export async function fetchEnterpriseAppComponents(baseInfo, appID, query = {}) {
   const enterpriseId = extractEnterpriseId(baseInfo)
-  if (!enterpriseId || !appID) {
+  const normalizedAppID = firstValue([appID])
+  if (!enterpriseId || !normalizedAppID) {
     return { list: [], total: 0 }
   }
-  return request(`/console/enterprise/${encodePathPart(enterpriseId)}/app/${encodePathPart(appID)}/components`, {
+  if (!isConsoleNumericID(normalizedAppID)) {
+    return { list: [], total: 0, skipped_invalid_app_id: true }
+  }
+  return request(`/console/enterprise/${encodePathPart(enterpriseId)}/app/${encodePathPart(normalizedAppID)}/components`, {
     method: 'get',
     params: {
       page: 1,

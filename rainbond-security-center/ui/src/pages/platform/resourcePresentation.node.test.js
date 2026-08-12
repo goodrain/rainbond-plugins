@@ -44,6 +44,15 @@ const rbacComponent = getAssociatedComponent({
 assert.strictEqual(rbacComponent.name, '')
 assert.strictEqual(rbacComponent.alias, '')
 
+const rbacWithAliasAppID = getAssociatedComponent({
+  resource_kind: 'RoleBinding',
+  resource_name: 'read-secrets',
+  component: 'read-secrets',
+  app_id: '12ad50f2f5e047ab9efa1002ad89119d'
+})
+assert.strictEqual(rbacWithAliasAppID.name, '')
+assert.strictEqual(rbacWithAliasAppID.alias, '')
+
 const rainbondComponent = getAssociatedComponent({
   resource_kind: 'ReplicaSet',
   resource_name: 'aqzx-security-86c4bdc7d4',
@@ -75,6 +84,31 @@ const rainbondObject = getResourceObject({
 assert.strictEqual(rainbondObject.name, 'security')
 assert.strictEqual(rainbondObject.alias, '')
 assert.strictEqual(rainbondObject.linkable, true)
+
+const inheritedRainbondObject = getResourceObject({
+  resource_kind: 'ReplicaSet',
+  resource_name: 'aqzx-security-86c4bdc7d4',
+  component: 'gr55fd5f'
+}, {
+  component_display_name: 'security'
+}, {
+  hasComponentRoute: true
+})
+assert.strictEqual(inheritedRainbondObject.name, 'security')
+assert.strictEqual(inheritedRainbondObject.alias, '')
+assert.strictEqual(inheritedRainbondObject.linkable, true)
+
+const plainRainbondObject = getResourceObject({
+  resource_kind: 'ReplicaSet',
+  resource_name: 'aqzx-security-86c4bdc7d4',
+  component: 'gr55fd5f',
+  component_display_name: 'security'
+}, {
+  package_name: '配置审计'
+})
+assert.strictEqual(plainRainbondObject.name, 'security')
+assert.strictEqual(plainRainbondObject.alias, '')
+assert.strictEqual(plainRainbondObject.linkable, false)
 
 assert.strictEqual(getResourceTypeLabel({
   resource_kind: 'RoleBinding',

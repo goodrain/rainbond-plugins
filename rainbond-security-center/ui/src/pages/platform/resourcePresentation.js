@@ -16,6 +16,8 @@ const firstValue = values => {
   return ''
 }
 
+const isConsoleRouteAppID = value => /^[1-9]\d*$/.test(trimValue(value))
+
 const getResourceKind = row => {
   const data = row && typeof row === 'object' ? row : {}
   return firstValue([
@@ -34,7 +36,7 @@ const getResourceName = row => {
 
 const getRouteIdentity = row => {
   const data = row && typeof row === 'object' ? row : {}
-  return firstValue([
+  const value = firstValue([
     data.service_id,
     data.route_app_id,
     data.console_app_id,
@@ -43,6 +45,10 @@ const getRouteIdentity = row => {
     data.appID,
     data.app_id
   ])
+  if (value === trimValue(data.service_id)) {
+    return value
+  }
+  return isConsoleRouteAppID(value) ? value : ''
 }
 
 const getRawComponentName = row => {
@@ -98,7 +104,15 @@ const getResourceTypeLabel = (row, options = {}) => {
 const getResourceObject = (row, issue, options = {}) => {
   if (options.hasComponentRoute) {
     const component = getAssociatedComponent(row)
-    const name = firstValue([component.name, getRawComponentName(row), getResourceName(row)])
+    const name = firstValue([
+      row && row.component_display_name,
+      row && row.service_cname,
+      issue && issue.component_display_name,
+      issue && issue.service_cname,
+      component.name,
+      getRawComponentName(row),
+      getResourceName(row)
+    ])
     return {
       name,
       alias: '',
@@ -108,6 +122,10 @@ const getResourceObject = (row, issue, options = {}) => {
 
   return {
     name: firstValue([
+      row && row.component_display_name,
+      row && row.service_cname,
+      issue && issue.component_display_name,
+      issue && issue.service_cname,
       getResourceName(row),
       row && row.component,
       row && row.service_alias,

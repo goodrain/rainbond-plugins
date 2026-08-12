@@ -27,9 +27,7 @@ import {
   SyncOutlined
 } from '@ant-design/icons'
 import {
-  fetchEnterpriseAppComponents,
   fetchEnterpriseTeamContext,
-  fetchConsoleComponentInfo,
   fetchPlatformReport,
   fetchTeamSummaries,
   fetchSecurityIssues,
@@ -44,8 +42,7 @@ import scanPolling from './scanPolling'
 import { getRouteAppID } from './routeHelpers'
 import {
   getResourceObject,
-  getResourceTypeLabel,
-  isResourceOnlyRow
+  getResourceTypeLabel
 } from './resourcePresentation'
 import {
   getDomainMetrics,
@@ -118,27 +115,6 @@ const firstRouteRegionName = values => {
   return ''
 }
 
-const normalizeList = value => {
-  if (Array.isArray(value)) {
-    return value
-  }
-  if (value && Array.isArray(value.list)) {
-    return value.list
-  }
-  if (value && value.bean && Array.isArray(value.bean.list)) {
-    return value.bean.list
-  }
-  return []
-}
-
-const componentMapKey = (scope, value) => {
-  const key = firstValue([value])
-  if (!key) {
-    return ''
-  }
-  return `${firstValue([scope])}\u0000${key}`
-}
-
 const formatNumber = value => {
   const number = Number(value)
   if (!Number.isFinite(number)) {
@@ -203,14 +179,6 @@ export default class PlatformSecurityCenter extends Component {
   isExportingReport = false
 
   teamContextPromise = null
-
-  componentNameMap = {}
-
-  componentRouteAppIDMap = {}
-
-  componentNamePromises = {}
-
-  componentDetailPromises = {}
 
   componentDidMount() {
     this.loadDashboard()
@@ -403,7 +371,7 @@ export default class PlatformSecurityCenter extends Component {
   getComponentRoute = row => {
     const teamName = this.getRouteTeamName(row)
     const regionName = this.getTeamRegionName(row)
-    const appID = getRouteAppID(row) || this.lookupPlatformComponentRouteAppID(row)
+    const appID = getRouteAppID(row)
     const component = firstValue([row.component, row.service_alias])
     if (!teamName || !regionName || !appID || !component) {
       return ''
@@ -415,271 +383,39 @@ export default class PlatformSecurityCenter extends Component {
     return route
   }
 
-  getComponentDisplayName = row => firstValue([
-    row.service_cname,
-    row.component_display_name,
-    row.service_name,
-    row.component_name,
-    row.component,
-    row.service_alias,
-    row.resource_name
-  ])
-
-  rememberComponentName = (appID, item = {}) => {
-    const displayName = firstValue([
-      item.service_cname,
-      item.component_display_name,
-      item.component_cname,
-      item.service_name,
-      item.component_name
-    ])
-    const routeAppID = getRouteAppID(item)
-    const scopes = [
-      item.route_team_name,
-      item.tenant_name,
-      item.team_name,
-      item.namespace,
-      appID ? `app:${appID}` : '',
-      ''
-    ]
-    const values = [
-      item.service_id,
-      item.service_alias,
-      item.component,
-      item.component_alias,
-      item.app_alias,
-      item.service_key,
-      item.k8s_component_name
-    ]
-    scopes.forEach(scope => {
-      values.forEach(value => {
-        const key = componentMapKey(scope, value)
-        if (key && displayName) {
-          this.componentNameMap[key] = displayName
-        }
-        if (key && routeAppID) {
-          this.componentRouteAppIDMap[key] = routeAppID
-        }
-      })
-    })
-  }
-
-  fetchComponentNamesForApp = appID => {
-    const normalizedAppID = firstValue([appID])
-    if (!normalizedAppID) {
-      return Promise.resolve()
-    }
-    if (this.componentNamePromises[normalizedAppID]) {
-      return this.componentNamePromises[normalizedAppID]
-    }
-    this.componentNamePromises[normalizedAppID] = fetchEnterpriseAppComponents(this.props.baseInfo, normalizedAppID)
-      .then(response => {
-        normalizeList(response).forEach(item => this.rememberComponentName(normalizedAppID, item))
-      })
-      .catch(() => {
-        delete this.componentNamePromises[normalizedAppID]
-      })
-    return this.componentNamePromises[normalizedAppID]
-  }
-
-  collectIssueComponentQueries = issues => {
-    const queries = {}
-    normalizeList(issues).forEach(issue => {
-      const issueAppID = firstValue([issue.app_id, issue.group_id, issue.appID])
-      const rows = normalizeList(issue.resources)
-      const sources = rows.length ? rows : [issue]
-      sources.forEach(resource => {
-        const merged = {
-          ...issue,
-          ...resource,
-          app_id: firstValue([resource.app_id, issue.app_id]),
-          group_id: firstValue([resource.group_id, issue.group_id]),
-          team_name: firstValue([resource.team_name, issue.team_name]),
-          tenant_name: firstValue([resource.tenant_name, issue.tenant_name]),
-          namespace: firstValue([resource.namespace, issue.namespace])
-                }
-                const teamName = this.getRouteTeamName(merged)
-                const serviceAlias = firstValue([merged.service_alias, merged.component, merged.component_alias])
-                if (!teamName || !serviceAlias || isResourceOnlyRow(merged)) {
-                  return
-                }
-        const key = `${teamName}\u0000${serviceAlias}`
-        queries[key] = {
-          team_name: teamName,
-          route_team_name: teamName,
-          namespace: merged.namespace,
-          service_alias: serviceAlias,
-          component: serviceAlias,
-          app_id: firstValue([merged.app_id, merged.group_id, merged.appID, issueAppID])
-        }
-      })
-    })
-    return Object.keys(queries).map(key => queries[key])
-  }
-
-  fetchComponentNameForQuery = query => {
-    const teamName = firstValue([query.team_name, query.route_team_name])
-    const serviceAlias = firstValue([query.service_alias, query.component])
-    if (!teamName || !serviceAlias) {
-      return Promise.resolve()
-    }
-    const key = `${teamName}\u0000${serviceAlias}`
-    if (this.componentDetailPromises[key]) {
-      return this.componentDetailPromises[key]
-    }
-    this.componentDetailPromises[key] = fetchConsoleComponentInfo(this.props.baseInfo, {
-      team_name: teamName,
-      service_alias: serviceAlias
-    })
-      .then(component => {
-        this.rememberComponentName(firstValue([query.app_id]), {
-          ...component,
-          team_name: firstValue([component.team_name, component.tenant_name, query.team_name]),
-          tenant_name: firstValue([component.tenant_name, component.team_name, query.team_name]),
-          namespace: firstValue([component.namespace, query.namespace]),
-          route_team_name: teamName,
-          service_alias: firstValue([component.service_alias, serviceAlias]),
-          component: serviceAlias
-        })
-      })
-      .catch(() => {
-        delete this.componentDetailPromises[key]
-      })
-    return this.componentDetailPromises[key]
-  }
-
-  collectIssueAppIDs = issues => {
-    const appIDs = {}
-    normalizeList(issues).forEach(issue => {
-      const issueAppID = firstValue([issue.app_id, issue.group_id, issue.appID])
-      if (issueAppID) {
-        appIDs[issueAppID] = true
-      }
-      normalizeList(issue.resources).forEach(resource => {
-        const resourceAppID = firstValue([resource.app_id, resource.group_id, resource.appID, issueAppID])
-        if (resourceAppID) {
-          appIDs[resourceAppID] = true
-        }
-      })
-    })
-    return Object.keys(appIDs)
-  }
-
-  lookupPlatformComponentDisplayName = row => {
-    const routeTeamName = this.getRouteTeamName(row)
-    const appID = firstValue([row.app_id, row.group_id, row.appID])
-    const values = [
-      row.service_id,
-      row.component,
-      row.service_alias,
-      row.component_alias,
-      row.resource_name
-    ]
-    const scopes = [
-      routeTeamName,
-      row.team_name,
-      row.tenant_name,
-      row.namespace,
-      appID ? `app:${appID}` : '',
-      ''
-    ]
-    for (let scopeIndex = 0; scopeIndex < scopes.length; scopeIndex += 1) {
-      for (let valueIndex = 0; valueIndex < values.length; valueIndex += 1) {
-        const key = componentMapKey(scopes[scopeIndex], values[valueIndex])
-        if (key && this.componentNameMap[key]) {
-          return this.componentNameMap[key]
-        }
-      }
-    }
-    return ''
-  }
-
-  lookupPlatformComponentRouteAppID = row => {
-    const routeAppID = getRouteAppID(row)
-    if (routeAppID) {
-      return routeAppID
-    }
-    const routeTeamName = this.getRouteTeamName(row)
-    const appID = firstValue([row.app_id, row.group_id, row.appID])
-    const values = [
-      row.service_id,
-      row.component,
-      row.service_alias,
-      row.component_alias,
-      row.resource_name
-    ]
-    const scopes = [
-      routeTeamName,
-      row.team_name,
-      row.tenant_name,
-      row.namespace,
-      appID ? `app:${appID}` : '',
-      ''
-    ]
-    for (let scopeIndex = 0; scopeIndex < scopes.length; scopeIndex += 1) {
-      for (let valueIndex = 0; valueIndex < values.length; valueIndex += 1) {
-        const key = componentMapKey(scopes[scopeIndex], values[valueIndex])
-        if (key && this.componentRouteAppIDMap[key]) {
-          return this.componentRouteAppIDMap[key]
-        }
-      }
-    }
-    return ''
-  }
-
-  applyPlatformComponentDisplayNames = issues => {
-    const sourceItems = normalizeList(issues && issues.items)
-    const items = sourceItems.map(issue => {
-      const resources = normalizeList(issue.resources).map(resource => {
-        const lookupRow = {
-          ...issue,
-          ...resource,
-          app_id: firstValue([resource.app_id, issue.app_id]),
-          group_id: firstValue([resource.group_id, issue.group_id]),
-          team_name: firstValue([resource.team_name, issue.team_name])
-        }
-        const displayName = this.lookupPlatformComponentDisplayName(lookupRow)
-        const routeAppID = this.lookupPlatformComponentRouteAppID(lookupRow)
-        if (!displayName && !routeAppID) {
-          return resource
-        }
-        return {
-          ...resource,
-          ...(displayName ? { component_display_name: displayName, service_cname: displayName } : {}),
-          ...(routeAppID ? { group_id: routeAppID } : {})
-        }
-      })
-      const issueRouteAppID = this.lookupPlatformComponentRouteAppID(issue)
-      const issueDisplayName = resources.length === 1
-        ? firstValue([resources[0].component_display_name, this.lookupPlatformComponentDisplayName(issue)])
-        : this.lookupPlatformComponentDisplayName(issue)
-      return {
-        ...issue,
-        ...(resources.length ? { resources } : {}),
-        ...(issueDisplayName ? { component_display_name: issueDisplayName, service_cname: issueDisplayName } : {}),
-        ...(issueRouteAppID ? { group_id: issueRouteAppID } : {})
-      }
-    })
-    return {
-      ...(issues || {}),
-      items
-    }
-  }
-
-  decorateIssuesWithPlatformComponents = issues => {
-    const sourceItems = issues && issues.items ? issues.items : []
-    const appIDs = this.collectIssueAppIDs(sourceItems)
-    const componentQueries = this.collectIssueComponentQueries(sourceItems)
-    const loaders = [
-      ...appIDs.map(appID => this.fetchComponentNamesForApp(appID)),
-      ...componentQueries.map(query => this.fetchComponentNameForQuery(query))
-    ]
-    if (!loaders.length) {
-      return Promise.resolve(this.applyPlatformComponentDisplayNames(issues))
-    }
-    return Promise.all(loaders)
-      .then(() => this.applyPlatformComponentDisplayNames(issues))
-  }
+  mergeIssueResource = (issue = {}, resource = {}) => ({
+    ...resource,
+    team_name: firstValue([resource.team_name, issue.team_name]),
+    tenant_name: firstValue([resource.tenant_name, issue.tenant_name]),
+    namespace: firstValue([resource.namespace, issue.namespace]),
+    team_display_name: firstValue([resource.team_display_name, issue.team_display_name]),
+    region_name: firstValue([resource.region_name, issue.region_name]),
+    resource_name: firstValue([resource.resource_name, issue.resource_name, issue.component]),
+    resource_kind: firstValue([resource.resource_kind, issue.resource_kind]),
+    component: firstValue([resource.component, resource.service_alias, issue.component, issue.service_alias]),
+    service_alias: firstValue([resource.service_alias, resource.component, issue.service_alias, issue.component]),
+    component_display_name: firstValue([
+      resource.component_display_name,
+      resource.service_cname,
+      issue.component_display_name,
+      issue.service_cname
+    ]),
+    service_cname: firstValue([
+      resource.service_cname,
+      resource.component_display_name,
+      issue.service_cname,
+      issue.component_display_name
+    ]),
+    image: firstValue([resource.image, issue.image]),
+    route_app_id: firstValue([resource.route_app_id, issue.route_app_id]),
+    console_app_id: firstValue([resource.console_app_id, issue.console_app_id]),
+    app_id: firstValue([resource.app_id, issue.app_id]),
+    group_id: firstValue([resource.group_id, issue.group_id]),
+    appID: firstValue([resource.appID, issue.appID]),
+    groupID: firstValue([resource.groupID, issue.groupID]),
+    service_id: firstValue([resource.service_id, issue.service_id]),
+    count: resource.count || issue.count
+  })
 
   loadDashboard = (options = {}) => {
     const { baseInfo } = this.props
@@ -698,11 +434,6 @@ export default class PlatformSecurityCenter extends Component {
         issues,
         teamContext
       })))
-      .then(result => this.decorateIssuesWithPlatformComponents(result.issues)
-        .then(issues => ({
-          ...result,
-          issues
-        })))
       .then(({ report, teamSummary, issues, teamContext }) => {
         this.setState(
           {
@@ -790,7 +521,6 @@ export default class PlatformSecurityCenter extends Component {
         type: nextState.activeIssueType,
         keyword: nextState.issueSearch
       }, { teamContext }))
-      .then(issues => this.decorateIssuesWithPlatformComponents(issues))
       .then(issues => this.setState({ issues }))
       .catch(() => message.error('安全问题清单加载失败'))
   }
@@ -1319,9 +1049,9 @@ export default class PlatformSecurityCenter extends Component {
   renderIssueResources = issue => {
     const issueType = this.getIssueType(issue)
     const resources = issue.resources && issue.resources.length
-      ? issue.resources
+      ? issue.resources.map(resource => this.mergeIssueResource(issue, resource))
       : [
-          {
+          this.mergeIssueResource(issue, {
             team_name: issue.team_name,
             team_display_name: issue.team_display_name,
             region_name: issue.region_name,
@@ -1334,7 +1064,7 @@ export default class PlatformSecurityCenter extends Component {
             group_id: issue.group_id,
             service_id: issue.service_id,
             count: issue.count
-          }
+          })
         ].filter(item => item.resource_name)
     const issueColumnTitle = issueType === 'runtime' ? '问题类型' : '镜像'
     const columns = [

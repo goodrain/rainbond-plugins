@@ -175,11 +175,11 @@ async function testTeamNamesAreNotUsedAsStrictEnterpriseScope() {
   assert.deepStrictEqual(JSON.parse(JSON.stringify(context.teams)), [])
 }
 
-async function testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpoint() {
+async function testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpointForNumericAppID() {
   const calls = []
   const api = loadApi((url, options = {}) => {
     calls.push({ url, options })
-    if (url === '/console/enterprise/eid-demo/app/app-171/components') {
+    if (url === '/console/enterprise/eid-demo/app/171/components') {
       return ok({
         list: [
           {
@@ -194,7 +194,7 @@ async function testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpoint() {
     throw new Error(`unexpected request ${url}`)
   })
 
-  const response = await api.fetchEnterpriseAppComponents({ enterprise_id: 'eid-demo' }, 'app-171')
+  const response = await api.fetchEnterpriseAppComponents({ enterprise_id: 'eid-demo' }, '171')
 
   assert.strictEqual(calls.length, 1)
   assert.strictEqual(calls[0].options.method, 'get')
@@ -208,6 +208,26 @@ async function testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpoint() {
       }
     ],
     total: 1
+  })
+}
+
+async function testFetchEnterpriseAppComponentsSkipsAliasAppID() {
+  const calls = []
+  const api = loadApi((url, options = {}) => {
+    calls.push({ url, options })
+    throw new Error(`unexpected request ${url}`)
+  })
+
+  const response = await api.fetchEnterpriseAppComponents(
+    { enterprise_id: 'eid-demo' },
+    '12ad50f2f5e047ab9efa1002ad89119d'
+  )
+
+  assert.deepStrictEqual(calls, [])
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(response)), {
+    list: [],
+    total: 0,
+    skipped_invalid_app_id: true
   })
 }
 
@@ -248,5 +268,6 @@ Promise.resolve()
   .then(testEnterpriseTeamsFailureDoesNotFallbackToMyTeamsScope)
   .then(testMergeMyTeamsOnlyEnrichesEnterpriseTeams)
   .then(testTeamNamesAreNotUsedAsStrictEnterpriseScope)
-  .then(testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpoint)
+  .then(testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpointForNumericAppID)
+  .then(testFetchEnterpriseAppComponentsSkipsAliasAppID)
   .then(testFetchConsoleComponentInfoUsesTeamComponentDetailEndpoint)

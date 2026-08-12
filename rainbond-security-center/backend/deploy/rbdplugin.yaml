@@ -18,7 +18,7 @@ spec:
   plugin_type: JSInject
   version: "1.0.0"
   # rbd-api will fetch the frontend bundle from this address
-  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/cb74dce84c8e7936121f.js"
+  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/524e0d04712942d3167b.js"
   backend_service: "http://rainbond-security-center.rbd-plugins.svc:8080"
 ---
 apiVersion: v1

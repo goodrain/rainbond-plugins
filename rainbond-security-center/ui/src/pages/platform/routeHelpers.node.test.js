@@ -39,3 +39,14 @@ assert.strictEqual(getRouteAppID({
   group_id: '',
   appID: ''
 }), '770')
+
+assert.strictEqual(getRouteAppID({
+  route_app_id: '771',
+  app_id: '12ad50f2f5e047ab9efa1002ad89119d',
+  group_id: '769'
+}), '771')
+
+assert.strictEqual(getRouteAppID({
+  console_app_id: '772',
+  app_id: '12ad50f2f5e047ab9efa1002ad89119d'
+}), '772')

@@ -16,7 +16,7 @@ const firstValue = values => {
   return ''
 }
 
-const isRouteAppID = value => /^[1-9]\d*$/.test(trimValue(value))
+const isConsoleRouteAppID = value => /^[1-9]\d*$/.test(trimValue(value))
 
 const getRouteAppID = row => {
   const data = row && typeof row === 'object' ? row : {}
@@ -28,7 +28,7 @@ const getRouteAppID = row => {
     data.appID,
     data.app_id
   ])
-  return isRouteAppID(value) ? value : ''
+  return isConsoleRouteAppID(value) ? value : ''
 }
 
 export {
