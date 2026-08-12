@@ -318,7 +318,8 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	assertCDIPodResourceRequirements(t, obj)
 }
 
-func TestEnsureRegistryDNSAddsRainbondClusterImageHubToCoreDNS(t *testing.T) {
+// capability_id: rainbond-vm.registry-dns.gateway-opt-in
+func TestEnsureRegistryDNSKeepsBuiltInRegistryMappedToGateway(t *testing.T) {
 	t.Setenv("RBD_NAMESPACE", "")
 	ctx := context.Background()
 	kubeClient := kubefake.NewSimpleClientset(
@@ -333,7 +334,7 @@ func TestEnsureRegistryDNSAddsRainbondClusterImageHubToCoreDNS(t *testing.T) {
 		},
 	)
 
-	p := New(newFakeDynamicClient(rainbondCluster("registry.internal:5000", []string{"192.168.109.24", "192.168.109.25"}, nil)), kubeClient)
+	p := New(newFakeDynamicClient(rainbondCluster("goodrain.me", []string{"192.168.109.24", "192.168.109.25"}, nil)), kubeClient)
 	if err := p.EnsureRegistryDNS(ctx); err != nil {
 		t.Fatalf("ensure registry dns: %v", err)
 	}
@@ -344,13 +345,84 @@ func TestEnsureRegistryDNSAddsRainbondClusterImageHubToCoreDNS(t *testing.T) {
 	}
 	corefile := cm.Data[config.CoreDNSCorefileKey]
 	assertContains(t, corefile, "# BEGIN rainbond-vm registry dns")
-	assertContains(t, corefile, "192.168.109.24 registry.internal")
-	assertContains(t, corefile, "192.168.109.25 registry.internal")
+	assertContains(t, corefile, "192.168.109.24 goodrain.me")
+	assertContains(t, corefile, "192.168.109.25 goodrain.me")
 	assertContains(t, corefile, "# END rainbond-vm registry dns")
 	assertContains(t, corefile, "fallthrough")
-	if strings.Contains(corefile, "goodrain.me") {
-		t.Fatalf("expected registry dns to use RainbondCluster imageHub domain only, got:\n%s", corefile)
+}
+
+func TestRegistryImportSettingsKeepsBuiltInRegistryWithPortMappedToGateway(t *testing.T) {
+	ctx := context.Background()
+	p := New(newFakeDynamicClient(rainbondCluster("goodrain.me:5000", []string{"192.168.109.24"}, nil)))
+
+	settings, err := p.registryImportSettings(ctx)
+	if err != nil {
+		t.Fatalf("load registry import settings: %v", err)
 	}
+	if !settings.useGatewayDNS {
+		t.Fatalf("expected built-in registry with port to use gateway DNS, got %+v", settings)
+	}
+}
+
+func TestEnsureRegistryDNSRemovesManagedRecordForCustomRegistry(t *testing.T) {
+	t.Setenv("RBD_NAMESPACE", "")
+	ctx := context.Background()
+	const oldManagedRecord = "172.16.177.8 mirrors.lchuike.com"
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      config.CoreDNSConfigMapName,
+				Namespace: config.CoreDNSNamespace,
+			},
+			Data: map[string]string{
+				config.CoreDNSCorefileKey: ".:53 {\n    hosts {\n        # BEGIN rainbond-vm registry dns\n        " + oldManagedRecord + "\n        # END rainbond-vm registry dns\n        fallthrough\n    }\n    forward . /etc/resolv.conf\n}\n",
+			},
+		},
+	)
+
+	p := New(newFakeDynamicClient(rainbondCluster("mirrors.lchuike.com", []string{"172.16.177.8"}, nil)), kubeClient)
+	if err := p.EnsureRegistryDNS(ctx); err != nil {
+		t.Fatalf("ensure registry dns: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get coredns configmap: %v", err)
+	}
+	corefile := cm.Data[config.CoreDNSCorefileKey]
+	if strings.Contains(corefile, oldManagedRecord) || strings.Contains(corefile, "# BEGIN rainbond-vm registry dns") {
+		t.Fatalf("expected custom registry to use upstream DNS, got:\n%s", corefile)
+	}
+	assertContains(t, corefile, "fallthrough")
+}
+
+func TestEnsureRegistryDNSUsesExplicitGatewayModeForCustomRegistry(t *testing.T) {
+	t.Setenv("RBD_NAMESPACE", "")
+	ctx := context.Background()
+	kubeClient := kubefake.NewSimpleClientset(
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      config.CoreDNSConfigMapName,
+				Namespace: config.CoreDNSNamespace,
+			},
+			Data: map[string]string{
+				config.CoreDNSCorefileKey: ".:53 {\n    errors\n    forward . /etc/resolv.conf\n}\n",
+			},
+		},
+	)
+
+	p := New(newFakeDynamicClient(rainbondClusterWithAnnotations("registry.internal", []string{"192.168.109.24"}, nil, map[string]string{
+		config.RegistryDNSModeAnnotation: config.RegistryDNSModeGateway,
+	})), kubeClient)
+	if err := p.EnsureRegistryDNS(ctx); err != nil {
+		t.Fatalf("ensure registry dns: %v", err)
+	}
+
+	cm, err := kubeClient.CoreV1().ConfigMaps(config.CoreDNSNamespace).Get(ctx, config.CoreDNSConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get coredns configmap: %v", err)
+	}
+	assertContains(t, cm.Data[config.CoreDNSCorefileKey], "192.168.109.24 registry.internal")
 }
 
 func TestEnsureRegistryDNSDiscoversCoreDNSConfigMapByCorefile(t *testing.T) {
@@ -369,7 +441,7 @@ func TestEnsureRegistryDNSDiscoversCoreDNSConfigMapByCorefile(t *testing.T) {
 		},
 	)
 
-	p := New(newFakeDynamicClient(rainbondCluster("registry.internal", []string{"192.168.109.24"}, nil)), kubeClient)
+	p := New(newFakeDynamicClient(rainbondCluster("goodrain.me", []string{"192.168.109.24"}, nil)), kubeClient)
 	if err := p.EnsureRegistryDNS(ctx); err != nil {
 		t.Fatalf("ensure registry dns: %v", err)
 	}
@@ -378,7 +450,7 @@ func TestEnsureRegistryDNSDiscoversCoreDNSConfigMapByCorefile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get discovered coredns configmap: %v", err)
 	}
-	assertContains(t, cm.Data[config.CoreDNSCorefileKey], "192.168.109.24 registry.internal")
+	assertContains(t, cm.Data[config.CoreDNSCorefileKey], "192.168.109.24 goodrain.me")
 }
 
 func TestEnsureRegistryDNSUsesGatewayNodesWhenIngressIPsAreEmpty(t *testing.T) {
@@ -396,9 +468,9 @@ func TestEnsureRegistryDNSUsesGatewayNodesWhenIngressIPsAreEmpty(t *testing.T) {
 		},
 	)
 
-	p := New(newFakeDynamicClient(rainbondCluster("registry.internal", nil, []map[string]string{
+	p := New(newFakeDynamicClient(rainbondClusterWithAnnotations("registry.internal", nil, []map[string]string{
 		{"internalIP": "192.168.109.25", "externalIP": "10.10.10.25"},
-	})), kubeClient)
+	}, map[string]string{config.RegistryDNSModeAnnotation: config.RegistryDNSModeGateway})), kubeClient)
 	if err := p.EnsureRegistryDNS(ctx); err != nil {
 		t.Fatalf("ensure registry dns: %v", err)
 	}
@@ -431,6 +503,10 @@ func newFakeDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicCli
 }
 
 func rainbondCluster(domain string, gatewayIngressIPs []string, gatewayNodes []map[string]string) *unstructured.Unstructured {
+	return rainbondClusterWithAnnotations(domain, gatewayIngressIPs, gatewayNodes, nil)
+}
+
+func rainbondClusterWithAnnotations(domain string, gatewayIngressIPs []string, gatewayNodes []map[string]string, annotations map[string]string) *unstructured.Unstructured {
 	nodes := make([]any, 0, len(gatewayNodes))
 	for _, node := range gatewayNodes {
 		entry := map[string]any{}
@@ -447,6 +523,7 @@ func rainbondCluster(domain string, gatewayIngressIPs []string, gatewayNodes []m
 			"metadata": map[string]any{
 				"name":      config.RainbondClusterName,
 				"namespace": config.RainbondSystemNamespace,
+				"annotations": stringMapToAny(annotations),
 			},
 			"spec": map[string]any{
 				"imageHub": map[string]any{
@@ -457,6 +534,17 @@ func rainbondCluster(domain string, gatewayIngressIPs []string, gatewayNodes []m
 			},
 		},
 	}
+}
+
+func stringMapToAny(values map[string]string) map[string]any {
+	if len(values) == 0 {
+		return nil
+	}
+	result := make(map[string]any, len(values))
+	for key, value := range values {
+		result[key] = value
+	}
+	return result
 }
 
 func assertContains(t *testing.T, value, expected string) {

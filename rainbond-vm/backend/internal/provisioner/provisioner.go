@@ -29,6 +29,7 @@ type registryImportSettings struct {
 	insecureRegistry string
 	dnsHostname      string
 	gatewayIPs       []string
+	useGatewayDNS    bool
 }
 
 var coreDNSConfigMapCandidates = []string{
@@ -111,7 +112,9 @@ func (p *Provisioner) EnsureCDI(ctx context.Context) error {
 	return p.EnsureRegistryDNS(ctx)
 }
 
-// EnsureRegistryDNS maps the Rainbond image registry domain to gateway ingress addresses in CoreDNS.
+// EnsureRegistryDNS maps only gateway-backed registries to gateway ingress addresses in CoreDNS.
+// Custom image registries keep their upstream DNS records unless explicitly opted in through
+// the RainbondCluster annotation rainbond.io/vm-registry-dns-mode=gateway.
 func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 	if p == nil || p.kubeClient == nil {
 		return nil
@@ -121,21 +124,23 @@ func (p *Provisioner) EnsureRegistryDNS(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gatewayIPs := registrySettings.gatewayIPs
-	if len(gatewayIPs) == 0 {
-		gatewayIPs, err = p.registryGatewayHostIPs(ctx)
-		if err != nil {
-			return err
-		}
-	}
-
 	configMap, err := p.coreDNSConfigMap(ctx)
 	if err != nil {
 		return err
 	}
 
 	current := configMap.Data[config.CoreDNSCorefileKey]
-	desired := upsertCoreDNSRegistryHosts(current, gatewayIPs, []string{registrySettings.dnsHostname})
+	desired := removeManagedRegistryDNSBlock(current)
+	if registrySettings.useGatewayDNS {
+		gatewayIPs := registrySettings.gatewayIPs
+		if len(gatewayIPs) == 0 {
+			gatewayIPs, err = p.registryGatewayHostIPs(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		desired = upsertCoreDNSRegistryHosts(desired, gatewayIPs, []string{registrySettings.dnsHostname})
+	}
 	if desired == current {
 		return nil
 	}
@@ -195,6 +200,7 @@ func (p *Provisioner) registryImportSettings(ctx context.Context) (registryImpor
 	settings := registryImportSettings{
 		insecureRegistry: config.CDIDefaultInsecureRegistry,
 		dnsHostname:      registryDNSHostname(config.CDIDefaultInsecureRegistry),
+		useGatewayDNS:    true,
 	}
 	if p == nil || p.dynamicClient == nil {
 		return settings, nil
@@ -214,7 +220,11 @@ func (p *Provisioner) registryImportSettings(ctx context.Context) (registryImpor
 		if normalized := normalizeRegistryDomain(domain); normalized != "" {
 			settings.insecureRegistry = normalized
 			settings.dnsHostname = registryDNSHostname(normalized)
+			settings.useGatewayDNS = settings.dnsHostname == registryDNSHostname(config.CDIDefaultInsecureRegistry)
 		}
+	}
+	if obj.GetAnnotations()[config.RegistryDNSModeAnnotation] == config.RegistryDNSModeGateway {
+		settings.useGatewayDNS = true
 	}
 
 	gatewayIPs, err := rainbondClusterGatewayIPs(obj)
@@ -401,6 +411,20 @@ func upsertCoreDNSRegistryHosts(corefile string, gatewayIPs, hostnames []string)
 	result = append(result, renderCoreDNSHostsPluginBlock(serverIndent, gatewayIPs, hostnames)...)
 	result = append(result, lines[insertAt+1:]...)
 	return strings.Join(result, "\n") + "\n"
+}
+
+func removeManagedRegistryDNSBlock(corefile string) string {
+	trimmed := strings.TrimRight(corefile, "\n")
+	if trimmed == "" {
+		return ""
+	}
+
+	lines := strings.Split(trimmed, "\n")
+	start, end, _, found := findManagedRegistryDNSBlock(lines)
+	if !found {
+		return corefile
+	}
+	return replaceLines(lines, start, end, nil)
 }
 
 func renderCoreDNSServerBlock(gatewayIPs, hostnames []string) []string {

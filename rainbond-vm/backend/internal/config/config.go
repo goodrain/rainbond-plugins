@@ -29,6 +29,11 @@ const (
 	CoreDNSConfigMapName = "coredns"
 	CoreDNSCorefileKey   = "Corefile"
 
+	// RegistryDNSModeAnnotation opts a custom image registry into gateway-backed DNS.
+	// Without it, custom registries retain their upstream DNS records.
+	RegistryDNSModeAnnotation = "rainbond.io/vm-registry-dns-mode"
+	RegistryDNSModeGateway     = "gateway"
+
 	KubeVirtDefaultWorkloadUpdateMethod = "LiveMigrate"
 	KubeVirtDefaultVMRolloutStrategy    = "LiveUpdate"
 	KubeVirtDefaultMaxHotplugRatio      = int64(4)
