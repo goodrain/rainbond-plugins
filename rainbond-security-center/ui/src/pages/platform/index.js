@@ -28,6 +28,7 @@ import {
 } from '@ant-design/icons'
 import {
   fetchEnterpriseTeamContext,
+  fetchConsoleComponentInfo,
   fetchPlatformReport,
   fetchTeamSummaries,
   fetchSecurityIssues,
@@ -39,8 +40,10 @@ import {
 } from '../../api'
 import { isStrictEmptyTeamContext } from '../../api/teamContext'
 import scanPolling from './scanPolling'
-import { getRouteAppID } from './routeHelpers'
+import { buildComponentRoute, getRouteAppID } from './routeHelpers'
 import {
+  collectConsoleComponentQueries,
+  enrichIssuesWithConsoleComponents,
   getResourceObject,
   getResourceTypeLabel
 } from './resourcePresentation'
@@ -179,6 +182,10 @@ export default class PlatformSecurityCenter extends Component {
   isExportingReport = false
 
   teamContextPromise = null
+
+  consoleComponentDetails = {}
+
+  consoleComponentDetailPromises = {}
 
   componentDidMount() {
     this.loadDashboard()
@@ -376,7 +383,12 @@ export default class PlatformSecurityCenter extends Component {
     if (!teamName || !regionName || !appID || !component) {
       return ''
     }
-    const route = `/team/${encodeURIComponent(teamName)}/region/${encodeURIComponent(regionName)}/apps/${encodeURIComponent(appID)}/overview?type=components&componentID=${encodeURIComponent(component)}&tab=overview`
+    const route = buildComponentRoute({
+      teamName,
+      regionName,
+      appID,
+      componentID: component
+    })
     if (typeof window !== 'undefined' && window.location && (window.location.hash || '').indexOf('#/') === 0) {
       return `#${route}`
     }
@@ -417,6 +429,38 @@ export default class PlatformSecurityCenter extends Component {
     count: resource.count || issue.count
   })
 
+  fetchConsoleComponentDetail = query => {
+    if (this.consoleComponentDetails[query.key]) {
+      return Promise.resolve()
+    }
+    if (this.consoleComponentDetailPromises[query.key]) {
+      return this.consoleComponentDetailPromises[query.key]
+    }
+    this.consoleComponentDetailPromises[query.key] = fetchConsoleComponentInfo(this.props.baseInfo, query)
+      .then(component => {
+        this.consoleComponentDetails[query.key] = component
+      })
+      .catch(() => {
+        delete this.consoleComponentDetailPromises[query.key]
+      })
+    return this.consoleComponentDetailPromises[query.key]
+  }
+
+  enrichIssuesWithConsoleComponents = issues => {
+    const items = issues && issues.items ? issues.items : []
+    const getTeamName = row => this.getRouteTeamName(row)
+    const queries = collectConsoleComponentQueries(items, getTeamName)
+    if (!queries.length) {
+      return Promise.resolve(issues)
+    }
+    return Promise.all(queries.map(query => this.fetchConsoleComponentDetail(query)))
+      .then(() => enrichIssuesWithConsoleComponents(
+        issues,
+        this.consoleComponentDetails,
+        getTeamName
+      ))
+  }
+
   loadDashboard = (options = {}) => {
     const { baseInfo } = this.props
     const { report: knownReport, silent } = options
@@ -434,6 +478,11 @@ export default class PlatformSecurityCenter extends Component {
         issues,
         teamContext
       })))
+      .then(result => this.enrichIssuesWithConsoleComponents(result.issues)
+        .then(issues => ({
+          ...result,
+          issues
+        })))
       .then(({ report, teamSummary, issues, teamContext }) => {
         this.setState(
           {
@@ -521,6 +570,7 @@ export default class PlatformSecurityCenter extends Component {
         type: nextState.activeIssueType,
         keyword: nextState.issueSearch
       }, { teamContext }))
+      .then(issues => this.enrichIssuesWithConsoleComponents(issues))
       .then(issues => this.setState({ issues }))
       .catch(() => message.error('安全问题清单加载失败'))
   }

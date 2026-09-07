@@ -22,8 +22,8 @@ assert.ok(
   'platform issue loading should not bulk request enterprise app component lists'
 )
 assert.ok(
-  !source.includes('fetchConsoleComponentInfo'),
-  'platform issue loading should not request component detail for each affected resource'
+  source.includes('fetchConsoleComponentInfo'),
+  'platform issue loading should resolve display names and numeric app ids from component detail'
 )
 assert.ok(stylesheet.includes('.issueDetailBody'), 'issue detail modal should have platform detail styles')
 assert.ok(stylesheet.includes('.issueSuggestionText'), 'issue detail modal should style remediation text')

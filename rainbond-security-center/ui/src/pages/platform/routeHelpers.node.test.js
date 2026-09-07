@@ -14,13 +14,14 @@ const loadRouteHelpers = () => {
   }
   const script = new vm.Script(`${source}
 module.exports = {
+  buildComponentRoute,
   getRouteAppID
 }`, { filename })
   script.runInNewContext(sandbox)
   return sandbox.module.exports
 }
 
-const { getRouteAppID } = loadRouteHelpers()
+const { buildComponentRoute, getRouteAppID } = loadRouteHelpers()
 
 assert.strictEqual(getRouteAppID({
   app_id: '12ad50f2f5e047ab9efa1002ad89119d',
@@ -50,3 +51,15 @@ assert.strictEqual(getRouteAppID({
   console_app_id: '772',
   app_id: '12ad50f2f5e047ab9efa1002ad89119d'
 }), '772')
+
+assert.strictEqual(getRouteAppID({
+  group_id: 'bcdcbd64a80243bf9be22edc769d7eef',
+  app_id: '833'
+}), '833')
+
+assert.strictEqual(buildComponentRoute({
+  teamName: 'oyql35ju',
+  regionName: 'rainbond',
+  appID: '833',
+  componentID: 'grd82167'
+}), '/team/oyql35ju/region/rainbond/apps/833/overview?type=components&componentID=grd82167&tab=overview')

@@ -15,6 +15,8 @@ const loadResourcePresentation = () => {
   const script = new vm.Script(`${source}
 module.exports = {
   getAssociatedComponent,
+  collectConsoleComponentQueries,
+  enrichIssuesWithConsoleComponents,
   getResourceObject,
   getResourceTypeLabel,
   getIssueResourceObjectType,
@@ -26,6 +28,8 @@ module.exports = {
 
 const {
   getAssociatedComponent,
+  collectConsoleComponentQueries,
+  enrichIssuesWithConsoleComponents,
   getResourceObject,
   getResourceTypeLabel,
   getIssueResourceObjectType,
@@ -148,3 +152,56 @@ assert.strictEqual(getIssueResourceObjectType({
 }, {
   package_name: '配置审计'
 }), '')
+
+const unresolvedIssues = {
+  total: 1,
+  items: [
+    {
+      cve: 'CVE-2017-12424',
+      resources: [
+        {
+          tenant_name: 'zqh',
+          region_name: 'rainbond',
+          resource_kind: 'ReplicaSet',
+          resource_name: 'demo-2048-7d9c4',
+          component: 'grd82167',
+          service_id: 'bcdcbd64a80243bf9be22edc769d7eef',
+          app_id: 'bcdcbd64a80243bf9be22edc769d7eef'
+        }
+      ]
+    }
+  ]
+}
+
+const componentQueries = collectConsoleComponentQueries(unresolvedIssues.items)
+assert.deepStrictEqual(JSON.parse(JSON.stringify(componentQueries)), [
+  {
+    key: 'zqh\u0000grd82167',
+    team_name: 'zqh',
+    service_alias: 'grd82167'
+  }
+])
+
+const enrichedIssues = enrichIssuesWithConsoleComponents(unresolvedIssues, {
+  'zqh\u0000grd82167': {
+    group_id: 833,
+    service_alias: 'grd82167',
+    service_cname: '示例 2048'
+  }
+})
+const enrichedResource = enrichedIssues.items[0].resources[0]
+assert.strictEqual(enrichedResource.service_cname, '示例 2048')
+assert.strictEqual(enrichedResource.component_display_name, '示例 2048')
+assert.strictEqual(enrichedResource.route_app_id, '833')
+assert.strictEqual(enrichedResource.component, 'grd82167')
+assert.strictEqual(enrichedResource.app_id, 'bcdcbd64a80243bf9be22edc769d7eef')
+assert.strictEqual(getResourceObject(enrichedResource, {}, {
+  hasComponentRoute: true
+}).name, '示例 2048')
+
+assert.strictEqual(getResourceObject({
+  service_cname: '中文组件名',
+  component_display_name: 'generated-component-name'
+}, {}, {
+  hasComponentRoute: true
+}).name, '中文组件名')
