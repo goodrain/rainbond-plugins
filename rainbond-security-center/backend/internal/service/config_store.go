@@ -45,10 +45,5 @@ func (s *MemorySecurityConfigStore) Update(ctx context.Context, config model.Sec
 }
 
 func defaultSecurityConfig() model.SecurityConfig {
-	return model.SecurityConfig{
-		LoginCaptchaEnabled:    true,
-		RegisterCaptchaEnabled: true,
-		ResetCaptchaEnabled:    true,
-		LoginLimitEnabled:      true,
-	}
+	return model.SecurityConfig{}
 }

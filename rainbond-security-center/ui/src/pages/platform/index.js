@@ -129,18 +129,16 @@ const formatNumber = value => {
 const configGroups = [
   {
     title: '验证码',
-    description: '用于登录、注册和找回密码流程的身份校验。',
+    description: '用于账号密码登录流程的身份校验。',
     items: [
-      ['login_captcha_enabled', '登录验证码'],
-      ['register_captcha_enabled', '注册验证码'],
-      ['reset_captcha_enabled', '找回密码验证码']
+      ['login_captcha_enabled', '登录验证码']
     ]
   },
   {
     title: '访问控制',
-    description: '控制登录失败限制。',
+    description: '5 分钟内连续失败 3 次后锁定 5 分钟。',
     items: [
-      ['login_limit_enabled', '登录限制']
+      ['login_limit_enabled', '失败锁定']
     ]
   }
 ]
@@ -733,15 +731,26 @@ export default class PlatformSecurityCenter extends Component {
     this.setState({ configLoading: true })
     updateSecurityConfig(this.props.baseInfo, config)
       .then(saved => {
-        this.setState({ config: saved, configVisible: false })
+        const mirrorSyncFailed = !!saved.mirror_sync_failed
+        const effectiveConfig = { ...saved }
+        delete effectiveConfig.mirror_sync_failed
+        this.setState({ config: effectiveConfig, configVisible: false })
         fetchPlatformReport(this.props.baseInfo, { teamContext: this.state.teamContext })
           .then(report => {
             this.setState({ report, configLoading: false })
-            message.success('基础配置已保存')
+            if (mirrorSyncFailed) {
+              message.warning('配置已生效，安全态势同步失败，请稍后重试')
+            } else {
+              message.success('基础配置已保存')
+            }
           })
           .catch(() => {
             this.setState({ configLoading: false })
-            message.warning('基础配置已保存，安全态势刷新失败，请刷新页面查看最新数据')
+            message.warning(
+              mirrorSyncFailed
+                ? '配置已生效，安全态势同步失败，请稍后重试'
+                : '基础配置已保存，安全态势刷新失败，请刷新页面查看最新数据'
+            )
           })
       })
       .catch(() => {

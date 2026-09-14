@@ -242,8 +242,6 @@ type ScanHistory struct {
 }
 
 type SecurityConfig struct {
-	LoginCaptchaEnabled    bool `json:"login_captcha_enabled"`
-	RegisterCaptchaEnabled bool `json:"register_captcha_enabled"`
-	ResetCaptchaEnabled    bool `json:"reset_captcha_enabled"`
-	LoginLimitEnabled      bool `json:"login_limit_enabled"`
+	LoginCaptchaEnabled bool `json:"login_captcha_enabled"`
+	LoginLimitEnabled   bool `json:"login_limit_enabled"`
 }

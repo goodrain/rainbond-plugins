@@ -30,12 +30,7 @@ type MockSecurityService struct {
 
 func NewMockSecurityService() *MockSecurityService {
 	return &MockSecurityService{
-		config: model.SecurityConfig{
-			LoginCaptchaEnabled:    true,
-			RegisterCaptchaEnabled: true,
-			ResetCaptchaEnabled:    true,
-			LoginLimitEnabled:      true,
-		},
+		config: model.SecurityConfig{},
 	}
 }
 

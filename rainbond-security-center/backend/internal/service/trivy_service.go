@@ -2626,7 +2626,7 @@ func buildDomains(imageSummary, runtimeSummary model.SeveritySummary, images, se
 		{
 			Key:         "access",
 			Title:       "访问配置",
-			Description: "验证码与登录限制状态",
+			Description: "登录验证码与失败锁定状态",
 			Status:      accessStatus,
 			Primary:     accessPrimary,
 			Secondary:   accessSecondary,
@@ -2637,10 +2637,10 @@ func buildDomains(imageSummary, runtimeSummary model.SeveritySummary, images, se
 }
 
 func accessDomainMetrics(config model.SecurityConfig) (string, model.Metric, model.Metric, string) {
-	captchaEnabled := boolCount(config.LoginCaptchaEnabled, config.RegisterCaptchaEnabled, config.ResetCaptchaEnabled)
+	captchaEnabled := boolCount(config.LoginCaptchaEnabled)
 	loginLimitEnabled := boolCount(config.LoginLimitEnabled)
 	enabled := captchaEnabled + loginLimitEnabled
-	total := 4
+	total := 2
 	rate := enabled * 100 / total
 
 	status := "部分启用"
@@ -2653,7 +2653,7 @@ func accessDomainMetrics(config model.SecurityConfig) (string, model.Metric, mod
 	return status,
 		model.Metric{Label: "基础配置", Value: fmt.Sprintf("%d/%d", enabled, total)},
 		model.Metric{Label: "启用率", Value: fmt.Sprintf("%d%%", rate)},
-		fmt.Sprintf("验证码 %d/3 / 登录限制 %d/1", captchaEnabled, loginLimitEnabled)
+		fmt.Sprintf("登录验证码 %d/1 / 失败锁定 %d/1", captchaEnabled, loginLimitEnabled)
 }
 
 func boolCount(values ...bool) int {

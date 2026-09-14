@@ -16,15 +16,13 @@ func TestK8sSecurityConfigStoreReturnsDefaultAndPersistsUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get default config: %v", err)
 	}
-	if !defaultConfig.LoginCaptchaEnabled || !defaultConfig.LoginLimitEnabled {
-		t.Fatalf("expected default config switches enabled, got %+v", defaultConfig)
+	if defaultConfig.LoginCaptchaEnabled || defaultConfig.LoginLimitEnabled {
+		t.Fatalf("expected default config switches disabled, got %+v", defaultConfig)
 	}
 
 	updated := model.SecurityConfig{
-		LoginCaptchaEnabled:    false,
-		RegisterCaptchaEnabled: true,
-		ResetCaptchaEnabled:    false,
-		LoginLimitEnabled:      true,
+		LoginCaptchaEnabled: true,
+		LoginLimitEnabled:   true,
 	}
 	saved, err := store.Update(context.Background(), updated)
 	if err != nil {
@@ -40,5 +38,20 @@ func TestK8sSecurityConfigStoreReturnsDefaultAndPersistsUpdates(t *testing.T) {
 	}
 	if got != updated {
 		t.Fatalf("expected persisted config, got %+v", got)
+	}
+}
+
+func TestDecodeSecurityConfigIgnoresRemovedLegacySwitches(t *testing.T) {
+	config, err := decodeSecurityConfig(`{
+		"login_captcha_enabled": true,
+		"register_captcha_enabled": true,
+		"reset_captcha_enabled": true,
+		"login_limit_enabled": false
+	}`)
+	if err != nil {
+		t.Fatalf("decode legacy config: %v", err)
+	}
+	if !config.LoginCaptchaEnabled || config.LoginLimitEnabled {
+		t.Fatalf("expected only supported switches to be decoded, got %+v", config)
 	}
 }

@@ -133,6 +133,11 @@ const unwrap = response => {
 
 const unwrapConsole = unwrapConsolePayload
 
+const unwrapConsoleBean = response => {
+  const payload = unwrapConsole(response)
+  return payload && payload.bean ? payload.bean : payload
+}
+
 const withTeamContext = (options = {}) => {
   const encodedContext = encodeTeamContextHeader(options.teamContext)
   const headers = {
@@ -457,14 +462,35 @@ export async function fetchScanHistory(baseInfo) {
 }
 
 export async function fetchSecurityConfig(baseInfo) {
-  return request(`${getBasePath(baseInfo)}/api/v1/config`, {
+  const enterpriseId = extractEnterpriseId(baseInfo)
+  if (!enterpriseId) {
+    throw new Error('enterprise id is required')
+  }
+  return request(`/console/enterprise/${encodePathPart(enterpriseId)}/login-security-config`, {
     method: 'get'
-  }).then(unwrap)
+  }).then(unwrapConsoleBean)
 }
 
 export async function updateSecurityConfig(baseInfo, data) {
-  return request(`${getBasePath(baseInfo)}/api/v1/config`, {
+  const enterpriseId = extractEnterpriseId(baseInfo)
+  if (!enterpriseId) {
+    throw new Error('enterprise id is required')
+  }
+  const payload = {
+    login_captcha_enabled: !!data.login_captcha_enabled,
+    login_limit_enabled: !!data.login_limit_enabled
+  }
+  const saved = await request(`/console/enterprise/${encodePathPart(enterpriseId)}/login-security-config`, {
     method: 'put',
-    data
-  }).then(unwrap)
+    data: payload
+  }).then(unwrapConsoleBean)
+  try {
+    await request(`${getBasePath(baseInfo)}/api/v1/config`, {
+      method: 'put',
+      data: payload
+    }).then(unwrap)
+    return saved
+  } catch (error) {
+    return { ...saved, mirror_sync_failed: true }
+  }
 }

@@ -125,10 +125,8 @@ func TestTrivySecurityServiceShowsNetworkPolicyGlobalSwitchDisabled(t *testing.T
 func TestTrivySecurityServiceUsesSecurityConfigInAccessDomain(t *testing.T) {
 	configStore := NewMemorySecurityConfigStore()
 	_, err := configStore.Update(context.Background(), model.SecurityConfig{
-		LoginCaptchaEnabled:    true,
-		RegisterCaptchaEnabled: false,
-		ResetCaptchaEnabled:    true,
-		LoginLimitEnabled:      false,
+		LoginCaptchaEnabled: true,
+		LoginLimitEnabled:   false,
 	})
 	if err != nil {
 		t.Fatalf("update config: %v", err)
@@ -154,10 +152,10 @@ func TestTrivySecurityServiceUsesSecurityConfigInAccessDomain(t *testing.T) {
 	if accessDomain == nil {
 		t.Fatalf("expected access domain in %+v", report.Domains)
 	}
-	if accessDomain.Status != "部分启用" || accessDomain.Primary.Value != "2/4" || accessDomain.Secondary.Value != "50%" {
+	if accessDomain.Status != "部分启用" || accessDomain.Primary.Value != "1/2" || accessDomain.Secondary.Value != "50%" {
 		t.Fatalf("expected access domain to reflect actual config, got %+v", *accessDomain)
 	}
-	if accessDomain.Footer != "验证码 2/3 / 登录限制 0/1" {
+	if accessDomain.Footer != "登录验证码 1/1 / 失败锁定 0/1" {
 		t.Fatalf("unexpected access domain footer: %+v", accessDomain.Footer)
 	}
 }
