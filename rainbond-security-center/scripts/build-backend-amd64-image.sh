@@ -5,11 +5,17 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_DIR="${ROOT_DIR}/backend"
 
 IMAGE_TAG="${IMAGE_TAG:-registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:rainbond-security-center}"
-PLATFORM="${PLATFORM:-linux/amd64}"
+PLATFORM="${PLATFORM:-linux/amd64,linux/arm64}"
 VERSION="${VERSION:-rainbond-security-center}"
 EDITION="${EDITION:-free}"
 PUSH_FLAG="${PUSH_FLAG:---push}"
 SKIP_UI_BUILD="${SKIP_UI_BUILD:-false}"
+BASE_IMAGE_REGISTRY="${BASE_IMAGE_REGISTRY:-docker.m.daocloud.io}"
+GO_IMAGE="${GO_IMAGE:-${BASE_IMAGE_REGISTRY}/library/golang:1.23-alpine}"
+RUNTIME_IMAGE="${RUNTIME_IMAGE:-${BASE_IMAGE_REGISTRY}/library/alpine:3.19}"
+APK_REPOSITORY="${APK_REPOSITORY:-https://mirrors.aliyun.com/alpine}"
+GOPROXY="${GOPROXY:-https://goproxy.cn,direct}"
+GOSUMDB="${GOSUMDB:-sum.golang.google.cn}"
 
 require_command() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -41,6 +47,11 @@ cd "${BACKEND_DIR}"
 
 docker buildx build \
   --platform "${PLATFORM}" \
+  --build-arg "GO_IMAGE=${GO_IMAGE}" \
+  --build-arg "RUNTIME_IMAGE=${RUNTIME_IMAGE}" \
+  --build-arg "APK_REPOSITORY=${APK_REPOSITORY}" \
+  --build-arg "GOPROXY=${GOPROXY}" \
+  --build-arg "GOSUMDB=${GOSUMDB}" \
   --build-arg VERSION="${VERSION}" \
   --build-arg EDITION="${EDITION}" \
   -t "${IMAGE_TAG}" \

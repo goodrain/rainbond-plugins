@@ -41,7 +41,7 @@ cd ../backend && GO=/opt/homebrew/Cellar/go@1.23/1.23.12/bin/go make check
 ./scripts/build-ui.sh
 ```
 
-脚本会构建 `ui/dist/main.*.js`，并复制到 `backend/cmd/plugin/static/main.js`。
+脚本会构建 `ui/dist/main.*.js`，并以内容哈希文件名复制到 `backend/cmd/plugin/static/`。
 
 ## 构建后端镜像
 
@@ -59,4 +59,22 @@ registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:rainbond-security
 
 ```bash
 EDITION=enterprise ./scripts/build-backend-amd64-image.sh
+```
+
+构建脚本默认通过 DaoCloud 拉取 Docker 官方基础镜像，并使用阿里云 Alpine
+软件源和 `goproxy.cn`，避免访问 Docker Hub 或官方软件源超时。所有镜像源均可覆盖：
+
+```bash
+BASE_IMAGE_REGISTRY=docker.io \
+APK_REPOSITORY=https://dl-cdn.alpinelinux.org/alpine \
+GOPROXY=https://proxy.golang.org,direct \
+GOSUMDB=sum.golang.org \
+./scripts/build-backend-amd64-image.sh
+```
+
+仅在本机验证镜像、不推送仓库时使用：
+
+```bash
+PUSH_FLAG=--load IMAGE_TAG=rainbond-security-center:local \
+./scripts/build-backend-amd64-image.sh
 ```

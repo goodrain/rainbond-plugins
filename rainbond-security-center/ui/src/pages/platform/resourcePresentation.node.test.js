@@ -114,6 +114,19 @@ assert.strictEqual(plainRainbondObject.name, 'security')
 assert.strictEqual(plainRainbondObject.alias, '')
 assert.strictEqual(plainRainbondObject.linkable, false)
 
+const k8sWorkloadObject = getResourceObject({
+  resource_kind: 'StatefulSet',
+  resource_name: 'gr8a8482',
+  k8s_resource_name: 'demo-2048-gr8a8482',
+  component: 'gr8a8482'
+}, {
+  package_name: 'login'
+}, {
+  hasK8sRoute: true
+})
+assert.strictEqual(k8sWorkloadObject.name, 'demo-2048-gr8a8482')
+assert.strictEqual(k8sWorkloadObject.linkable, true)
+
 assert.strictEqual(getResourceTypeLabel({
   resource_kind: 'RoleBinding',
   resource_name: 'read-secrets',

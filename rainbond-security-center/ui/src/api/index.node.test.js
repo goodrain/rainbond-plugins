@@ -56,7 +56,9 @@ module.exports = {
   fetchEnterpriseTeams,
   fetchEnterpriseTeamContext,
   fetchEnterpriseAppComponents,
-  fetchConsoleComponentInfo
+  fetchConsoleComponentInfo,
+  fetchScanHistory,
+  startComponentScan
 }`, { filename })
   script.runInNewContext(sandbox)
   return sandbox.module.exports
@@ -263,6 +265,44 @@ async function testFetchConsoleComponentInfoUsesTeamComponentDetailEndpoint() {
   })
 }
 
+async function testFetchScanHistoryUsesTheSameTeamScopeAsTheDashboard() {
+  const calls = []
+  const api = loadApi((url, options = {}) => {
+    calls.push({ url, options })
+    return ok({ data: { items: [] } })
+  })
+  const teamContext = {
+    strict: true,
+    teams: [{ team_name: 'team-a', namespace: 'team-a' }]
+  }
+
+  await api.fetchScanHistory({ region_name: 'rainbond' }, { teamContext })
+
+  assert.strictEqual(calls.length, 1)
+  assert.strictEqual(calls[0].url, '/console/regions/rainbond/backend/plugins/rainbond-security-center/api/v1/scans')
+  assert.ok(calls[0].options.headers['X-Rainbond-Team-Context'])
+}
+
+async function testStartComponentScanForwardsKubernetesNamespace() {
+  const calls = []
+  const api = loadApi((url, options = {}) => {
+    calls.push({ url, options })
+    return ok({ data: { status: 'triggered' } })
+  })
+
+  await api.startComponentScan({ region_name: 'rainbond' }, {
+    team_name: 'oyql35ju',
+    namespace: 'zqh',
+    region_name: 'rainbond',
+    service_alias: 'grd82167',
+    service_id: 'bcdcbd64a80243bf9be22edc769d7eef'
+  })
+
+  assert.strictEqual(calls.length, 1)
+  assert.strictEqual(calls[0].options.method, 'post')
+  assert.strictEqual(calls[0].options.data.namespace, 'zqh')
+}
+
 Promise.resolve()
   .then(testEnterpriseTeamsEmptyDoesNotFallbackToMyTeamsScope)
   .then(testEnterpriseTeamsFailureDoesNotFallbackToMyTeamsScope)
@@ -271,3 +311,5 @@ Promise.resolve()
   .then(testFetchEnterpriseAppComponentsUsesEnterpriseAppEndpointForNumericAppID)
   .then(testFetchEnterpriseAppComponentsSkipsAliasAppID)
   .then(testFetchConsoleComponentInfoUsesTeamComponentDetailEndpoint)
+  .then(testFetchScanHistoryUsesTheSameTeamScopeAsTheDashboard)
+  .then(testStartComponentScanForwardsKubernetesNamespace)

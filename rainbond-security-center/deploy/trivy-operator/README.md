@@ -55,3 +55,7 @@ kubectl get exposedsecretreports -A
 ```
 
 安全中心当前读取漏洞、配置审计、敏感信息、RBAC、基础设施和集群级报告；不依赖 `ClusterComplianceReport`。本目录默认关闭 Trivy Operator 的合规报告，避免平台分步导入 CRD 时出现合规报告资源未注册导致的部署失败。
+
+安装清单默认排除 `rbd-plugins`、`rbd-system`、`kube-system`、`kube-public` 和
+`kube-node-lease`。这些命名空间不属于安全中心的平台团队范围，排除后可避免每次重装
+都重新扫描 Rainbond 与 Kubernetes 系统组件；普通团队命名空间仍会自动生成报告。

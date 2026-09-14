@@ -15,7 +15,7 @@ const loadScanPolling = () => {
   }
   const script = new vm.Script(
     `${source}
-module.exports = { createScanBaseline, hasFreshScanReport, isScanReportInProgress, createScanSettleState }`,
+module.exports = { createScanBaseline, hasFreshScanReport, isScanReportInProgress, createScanSettleState, getScanProgressStartText }`,
     { filename }
   )
   script.runInNewContext(sandbox)
@@ -26,7 +26,8 @@ const {
   createScanBaseline,
   hasFreshScanReport,
   isScanReportInProgress,
-  createScanSettleState
+  createScanSettleState,
+  getScanProgressStartText
 } = loadScanPolling()
 
 const report = overrides => ({
@@ -126,3 +127,62 @@ assert.strictEqual(settleState.stableCount, 2)
 
 settleState = createScanSettleState(settleState, baseline, finalReport)
 assert.strictEqual(settleState.complete, true)
+
+const backendCompletedReport = report({
+  scan_trust: {
+    status: '已完成',
+    last_finished_at: '2026-07-03 10:07:00'
+  }
+})
+const backendCompletedState = createScanSettleState(null, baseline, backendCompletedReport)
+assert.strictEqual(
+  backendCompletedState.complete,
+  true,
+  'a fresh report already settled by the backend should finish frontend polling immediately'
+)
+
+const backendScanningReport = report({
+  scan_trust: {
+    status: '扫描中',
+    last_finished_at: '2026-07-03 10:07:00'
+  }
+})
+let backendScanningState = createScanSettleState(null, baseline, backendScanningReport)
+backendScanningState = createScanSettleState(backendScanningState, baseline, backendScanningReport)
+backendScanningState = createScanSettleState(backendScanningState, baseline, backendScanningReport)
+assert.strictEqual(
+  backendScanningState.complete,
+  false,
+  'stable report data must not override an explicit backend scanning status'
+)
+
+const resumedScanningReport = report({
+  scan_trust: {
+    status: '扫描中',
+    last_finished_at: '2026-07-03 10:08:00'
+  }
+})
+const resumedBaseline = createScanBaseline(resumedScanningReport)
+const resumedCompletedReport = report({
+  scan_trust: {
+    status: '已完成',
+    last_finished_at: '2026-07-03 10:08:00'
+  }
+})
+assert.strictEqual(
+  hasFreshScanReport(resumedBaseline, resumedCompletedReport),
+  true,
+  'a resumed scan should treat scanning-to-completed as fresh even when report data is unchanged'
+)
+assert.strictEqual(
+  createScanSettleState(null, resumedBaseline, resumedCompletedReport).complete,
+  true,
+  'a resumed page should stop polling as soon as the backend clears the scan status'
+)
+
+assert.strictEqual(getScanProgressStartText('17:26:52'), '开始时间：17:26:52')
+assert.strictEqual(
+  getScanProgressStartText(''),
+  '正在跟踪已有扫描',
+  'refreshing a scanning page must not present the refresh time as a new scan start time'
+)

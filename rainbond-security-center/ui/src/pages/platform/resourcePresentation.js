@@ -131,6 +131,19 @@ const getResourceObject = (row, issue, options = {}) => {
     }
   }
 
+  if (options.hasK8sRoute) {
+    const name = firstValue([
+      row && row.k8s_resource_name,
+      row && row.k8sResourceName
+    ])
+    const displayName = getResourceName(row)
+    return {
+      name,
+      alias: displayName && displayName !== name ? displayName : '',
+      linkable: !!name
+    }
+  }
+
   return {
     name: firstValue([
       row && row.service_cname,

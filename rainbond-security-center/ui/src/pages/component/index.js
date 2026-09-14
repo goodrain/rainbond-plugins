@@ -64,6 +64,16 @@ import {
   buildComponentViewRoute,
   getRuntimeIssueFixTarget
 } from './runtimeIssueActions'
+import {
+  buildComponentQuery,
+  getComponentReportQueryKey,
+  isComponentReportQueryReady
+} from './componentQuery'
+import {
+  collectImageMismatches,
+  countIssueHits,
+  describeIssueCounts
+} from './imageVerification'
 
 const {
   SCAN_POLL_INTERVAL_MS,
@@ -79,16 +89,6 @@ const severityMeta = {
   low: { label: '低危', color: 'blue', weight: 1 },
   safe: { label: '安全', color: 'green', weight: 0 }
 }
-
-const fallbackRuntimeChecks = [
-  { id: 'run-as-non-root', name: '非 root 用户运行', status: '待检测', severity: 'medium', action: '设置 runAsNonRoot' },
-  { id: 'privileged', name: '禁止 privileged', status: '通过', severity: 'safe', action: '已满足' },
-  { id: 'host-path', name: '禁止 hostPath', status: '通过', severity: 'safe', action: '已满足' },
-  { id: 'host-network', name: '禁止 hostNetwork', status: '通过', severity: 'safe', action: '已满足' },
-  { id: 'resources', name: '资源 request / limit', status: '待完善', severity: 'medium', action: '配置资源限制' },
-  { id: 'health-check', name: '健康检查', status: '待完善', severity: 'medium', action: '添加探针' },
-  { id: 'readonly-rootfs', name: '只读根文件系统', status: '未开启', severity: 'low', action: '开启只读' }
-]
 
 const automaticRuleOrigin = '依赖自动生成'
 const manualRuleOrigin = '手动新增'
@@ -161,6 +161,10 @@ const summarizeIssues = (items = []) => {
 export default class ComponentSecurityReport extends Component {
   configSectionRef = React.createRef()
 
+  reportQueryKey = ''
+
+  reportRequestID = 0
+
   state = {
     loading: true,
     networkPolicyLoading: false,
@@ -196,89 +200,91 @@ export default class ComponentSecurityReport extends Component {
   }
 
   componentDidMount() {
-    this.loadReport()
+    this.loadReportWhenReady()
+  }
+
+  componentDidUpdate() {
+    this.loadReportWhenReady()
   }
 
   componentWillUnmount() {
+    this.reportRequestID += 1
     this.clearScanPollTimer()
   }
 
   getQuery = () => {
     const { baseInfo = {} } = this.props
     const searchParams = getRouteSearchParams()
-    const service = baseInfo.service || {}
-    const component = baseInfo.component || {}
-    return {
-      team_name: firstQueryValue([
-        baseInfo.team_name,
-        baseInfo.tenant_name,
-        searchParams.get('team_name'),
-        searchParams.get('tenant_name'),
-        getPathValue('team')
-      ]),
-      region_name: firstQueryValue([
-        baseInfo.region_name,
-        baseInfo.regionName,
-        searchParams.get('region_name'),
-        searchParams.get('regionName'),
-        getPathValue('region')
-      ]),
-      service_alias: firstQueryValue([
-        baseInfo.service_alias,
-        baseInfo.app_alias,
-        baseInfo.component_alias,
-        baseInfo.componentID,
-        baseInfo.serviceAlias,
-        service.service_alias,
-        service.app_alias,
-        component.service_alias,
-        component.app_alias,
-        component.component_alias,
-        searchParams.get('service_alias'),
-        searchParams.get('app_alias'),
-        searchParams.get('componentID'),
-        searchParams.get('component_id'),
-        searchParams.get('serviceAlias'),
-        baseInfo.component_name,
-        baseInfo.service_name,
-        baseInfo.service_id,
-        baseInfo.serviceId,
-        baseInfo.component_id,
-        baseInfo.componentId
-      ]),
-      service_id: firstQueryValue([
-        baseInfo.service_id,
-        baseInfo.serviceId,
-        baseInfo.component_id,
-        baseInfo.componentId,
-        service.service_id,
-        component.service_id,
-        searchParams.get('service_id')
-      ])
-    }
+    return buildComponentQuery({
+      baseInfo,
+      route: {
+        team_name: firstQueryValue([
+          searchParams.get('team_name'),
+          searchParams.get('tenant_name'),
+          getPathValue('team')
+        ]),
+        region_name: firstQueryValue([
+          searchParams.get('region_name'),
+          searchParams.get('regionName'),
+          getPathValue('region')
+        ]),
+        component_id: firstQueryValue([
+          searchParams.get('componentID'),
+          searchParams.get('component_id'),
+          searchParams.get('service_alias'),
+          searchParams.get('app_alias'),
+          searchParams.get('serviceAlias')
+        ])
+      }
+    })
   }
 
-  loadReport = () => {
-    this.setState({ loading: true })
+  loadReportWhenReady = () => {
+    const query = this.getQuery()
+    if (!isComponentReportQueryReady(query)) {
+      return Promise.resolve(null)
+    }
+    const queryKey = getComponentReportQueryKey(query)
+    if (queryKey === this.reportQueryKey) {
+      return Promise.resolve(this.state.report)
+    }
+    this.reportQueryKey = queryKey
+    return this.loadReport(query)
+  }
+
+  loadReport = (query = this.getQuery()) => {
+    const requestID = this.reportRequestID + 1
+    this.reportRequestID = requestID
+    this.setState({ loading: true, report: null })
     return Promise.all([
-      fetchComponentReport(this.props.baseInfo, this.getQuery()),
-      this.loadNetworkPolicy(false).catch(() => null),
-      this.loadRuntimeSecurityConfig(false).catch(() => null)
+      fetchComponentReport(this.props.baseInfo, query),
+      this.loadNetworkPolicy(false, query).catch(() => null),
+      this.loadRuntimeSecurityConfig(false, query).catch(() => null)
     ])
-      .then(([report]) => this.setState({ report, loading: false }))
+      .then(([report]) => {
+        if (requestID !== this.reportRequestID) {
+          return report
+        }
+        this.setState({ report, loading: false })
+        return report
+      })
       .catch(() => {
+        if (requestID !== this.reportRequestID) {
+          return null
+        }
         message.error('组件安全报告加载失败')
         this.setState({ loading: false })
+        return null
       })
   }
 
-  loadNetworkPolicy = (showLoading = true) => {
+  loadNetworkPolicy = (showLoading = true, query = this.getQuery()) => {
     if (showLoading) {
       this.setState({ networkPolicyLoading: true })
     }
     return Promise.all([
-      fetchComponentNetworkPolicy(this.props.baseInfo, this.getQuery()),
-      this.loadNetworkDependencies(false)
+      fetchComponentNetworkPolicy(this.props.baseInfo, query),
+      this.loadNetworkDependencies(false, query)
     ])
       .then(([policy, dependencySnapshot]) => {
         this.applyNetworkPolicy(policy, dependencySnapshot)
@@ -321,8 +327,7 @@ export default class ComponentSecurityReport extends Component {
     componentRoutes: {}
   })
 
-  loadNetworkDependencies = (required = false) => {
-    const query = this.getQuery()
+  loadNetworkDependencies = (required = false, query = this.getQuery()) => {
     return Promise.all([
       fetchComponentDependencies(this.props.baseInfo, query),
       fetchComponentReverseDependencies(this.props.baseInfo, query),
@@ -705,11 +710,11 @@ export default class ComponentSecurityReport extends Component {
     this.openRuntimeConfig()
   }
 
-  loadRuntimeSecurityConfig = (showLoading = true) => {
+  loadRuntimeSecurityConfig = (showLoading = true, query = this.getQuery()) => {
     if (showLoading) {
       this.setState({ runtimeSecurityLoading: true })
     }
-    return fetchComponentK8sAttributes(this.props.baseInfo, this.getQuery())
+    return fetchComponentK8sAttributes(this.props.baseInfo, query)
       .then(response => {
         const parsed = parseRuntimeSecurityAttributes(response.list || [])
         this.setState({
@@ -1110,24 +1115,24 @@ export default class ComponentSecurityReport extends Component {
 
   getRuntimeIssues = () => {
     const runtimeIssues = this.getIssues('runtime')
-    if (runtimeIssues.length > 0) {
-      return runtimeIssues.map(item => ({
-        ...item,
-        id: item.id,
-        name: item.title || item.cve || item.package_name,
-        status: '未通过',
-        severity: item.severity,
-        action: item.suggestion || '查看修复建议',
-        package_name: item.package_name,
-        count: item.count
-      }))
-    }
-    return fallbackRuntimeChecks
+    return runtimeIssues.map(item => ({
+      ...item,
+      id: item.id,
+      name: item.title || item.cve || item.package_name,
+      status: '未通过',
+      severity: item.severity,
+      action: item.suggestion || '查看修复建议',
+      package_name: item.package_name,
+      count: item.count
+    }))
   }
 
   getSummaryCards = () => {
+    const { report } = this.state
     const imageSummary = summarizeIssues(this.getImageIssues())
     const runtimeSummary = summarizeIssues(this.getRuntimeIssues().filter(item => item.severity !== 'safe'))
+    const imageScanned = !!(report && report.image_scanned)
+    const runtimeScanned = !!(report && report.runtime_scanned)
     const imageLevel = topSeverity(imageSummary)
     const runtimeLevel = topSeverity(runtimeSummary)
     const imageMeta = severityMeta[imageLevel]
@@ -1135,17 +1140,17 @@ export default class ComponentSecurityReport extends Component {
     return [
       {
         title: '镜像安全',
-        value: imageMeta.label,
-        desc: `严重 ${imageSummary.critical} / 高危 ${imageSummary.high}`,
-        tag: imageSummary.total > 0 ? '需处理' : '正常',
-        color: imageMeta.color
+        value: imageScanned ? imageMeta.label : '未检测',
+        desc: imageScanned ? `严重 ${imageSummary.critical} / 高危 ${imageSummary.high}` : '尚无镜像安全报告',
+        tag: imageScanned ? (imageSummary.total > 0 ? '需处理' : '正常') : '无报告',
+        color: imageScanned ? imageMeta.color : 'default'
       },
       {
         title: '运行安全',
-        value: runtimeMeta.label,
-        desc: `严重 ${runtimeSummary.critical} / 高危 ${runtimeSummary.high}`,
-        tag: runtimeSummary.total > 0 ? '需整改' : '正常',
-        color: runtimeMeta.color
+        value: runtimeScanned ? runtimeMeta.label : '未检测',
+        desc: runtimeScanned ? `严重 ${runtimeSummary.critical} / 高危 ${runtimeSummary.high}` : '尚无运行安全报告',
+        tag: runtimeScanned ? (runtimeSummary.total > 0 ? '需整改' : '正常') : '无报告',
+        color: runtimeScanned ? runtimeMeta.color : 'default'
       },
       {
         title: '网络隔离',
@@ -1194,6 +1199,7 @@ export default class ComponentSecurityReport extends Component {
     }
     const fixedVersion = selectedIssue.fixed_version || '暂无明确修复版本'
     const impactRows = this.getIssueImpactRows(selectedIssue)
+    const imageVerification = selectedIssue.image_verification || {}
     return (
       <Modal
         title={selectedIssue.cve || selectedIssue.title || '问题详情'}
@@ -1216,8 +1222,18 @@ export default class ComponentSecurityReport extends Component {
             {this.renderDetailItem('修复版本', fixedVersion)}
             {this.renderDetailItem('影响数量', selectedIssue.count)}
             {this.renderDetailItem('影响镜像', selectedIssue.image)}
+            {imageVerification.runtime_image && this.renderDetailItem('实际运行镜像', imageVerification.runtime_image)}
             {this.renderDetailItem('组件', selectedIssue.component)}
           </div>
+          {imageVerification.status === 'mismatch' && (
+            <Alert
+              className={styles.imageMismatchAlert}
+              type="warning"
+              showIcon
+              message="运行镜像与扫描镜像不一致"
+              description="当前漏洞报告扫描的是工作负载规格镜像，实际运行镜像不同，请按镜像摘要重新核验后再处置。"
+            />
+          )}
           <div className={styles.detailSection}>
             <strong>修复建议</strong>
             <div className={styles.suggestionText}>
@@ -1551,6 +1567,9 @@ export default class ComponentSecurityReport extends Component {
     const runtimeCriticalCount = runtimeChecks.filter(item => item.severity === 'critical').length
     const firstImage = imageIssues.find(item => item.image)
     const imageSummary = summarizeIssues(imageIssues)
+    const imageMismatches = collectImageMismatches(imageIssues)
+    const activeIssues = this.state.reportTab === 'runtime' ? runtimeChecks : imageIssues
+    const activeIssueCounts = describeIssueCounts(activeIssues.length, countIssueHits(activeIssues))
     return (
       <Card
         className={styles.reportCard}
@@ -1585,6 +1604,36 @@ export default class ComponentSecurityReport extends Component {
             description="请优先查看运行安全页签并处理严重配置、权限或暴露面问题。"
           />
         )}
+        {imageMismatches.length > 0 && (
+          <Alert
+            className={styles.imageMismatchAlert}
+            type="warning"
+            showIcon
+            message="运行镜像与扫描镜像不一致"
+            description={`发现 ${imageMismatches.length} 组镜像不一致，报告暂按扫描镜像展示，请进入问题详情核对实际运行镜像。`}
+          />
+        )}
+        {report && !report.runtime_scanned && (
+          <Alert
+            className={styles.runtimeRiskAlert}
+            type="info"
+            showIcon
+            message="尚无运行安全报告"
+            description="当前组件没有匹配到 Trivy 运行安全报告，不能据此判定运行配置安全。"
+          />
+        )}
+        {report && !report.image_scanned && (
+          <Alert
+            className={styles.runtimeRiskAlert}
+            type="info"
+            showIcon
+            message="尚无镜像安全报告"
+            description="当前组件没有匹配到 Trivy 镜像报告，不能据此判定镜像安全。"
+          />
+        )}
+        <div className={styles.reportCountHint}>
+          问题按去重记录展示；当前页签：{activeIssueCounts}。摘要和页签数字按受影响资源命中次数统计。
+        </div>
         <Tabs
           activeKey={this.state.reportTab}
           onChange={this.switchReportTab}
@@ -1660,6 +1709,7 @@ export default class ComponentSecurityReport extends Component {
         render: text => <Badge status={text === '通过' ? 'success' : 'warning'} text={text} />
       },
       { title: '风险', dataIndex: 'severity', width: 100, render: this.renderRiskTag },
+      { title: '影响资源', dataIndex: 'count', width: 100 },
       { title: '建议操作', dataIndex: 'action' },
       {
         title: '处理',
@@ -1675,6 +1725,17 @@ export default class ComponentSecurityReport extends Component {
         )
       }
     ]
+
+    if (this.state.loading && !this.state.report) {
+      return (
+        <div className={styles.componentSecurityPage}>
+          <div className={styles.initialLoading}>
+            <Spin size="large" />
+            <span>正在加载组件安全报告</span>
+          </div>
+        </div>
+      )
+    }
 
     return (
       <div className={styles.componentSecurityPage}>

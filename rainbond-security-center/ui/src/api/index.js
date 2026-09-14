@@ -443,6 +443,7 @@ export async function startComponentScan(baseInfo, params = {}) {
     data: {
       scope: 'component',
       team_name: params.team_name,
+      namespace: params.namespace,
       region_name: params.region_name,
       service_alias: params.service_alias,
       service_id: params.service_id
@@ -450,9 +451,10 @@ export async function startComponentScan(baseInfo, params = {}) {
   }).then(unwrap)
 }
 
-export async function fetchScanHistory(baseInfo) {
+export async function fetchScanHistory(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/scans`, {
-    method: 'get'
+    method: 'get',
+    ...withTeamContext(options)
   }).then(unwrap)
 }
 

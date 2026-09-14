@@ -5,6 +5,16 @@
   color: var(--rbd-text-color, #495464);
 }
 
+.initialLoading {
+  display: flex;
+  min-height: 360px;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  color: var(--rbd-text-color-secondary, #676f83);
+}
+
 .reportCard,
 .configCard {
   margin-bottom: 16px;
@@ -453,6 +463,16 @@
 .runtimeRiskAlert {
   margin-bottom: 14px;
   border-radius: 8px;
+}
+
+.imageMismatchAlert {
+  margin: 16px 0;
+}
+
+.reportCountHint {
+  margin: 12px 0;
+  color: #676f83;
+  font-size: 12px;
 }
 
 .runtimeConfigHeader {

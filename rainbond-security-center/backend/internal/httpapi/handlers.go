@@ -126,6 +126,7 @@ func (h handler) handleComponentReport(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	report, err := h.security.GetComponentReport(r.Context(), model.ComponentReportQuery{
 		TeamName:     query.Get("team_name"),
+		Namespace:    query.Get("namespace"),
 		RegionName:   query.Get("region_name"),
 		ServiceAlias: query.Get("service_alias"),
 		ServiceID:    query.Get("service_id"),

@@ -152,6 +152,35 @@ type teamContextCaptureService struct {
 	scanScope model.TeamScope
 }
 
+type componentReportQueryCaptureService struct {
+	service.SecurityService
+	query model.ComponentReportQuery
+}
+
+func (s *componentReportQueryCaptureService) GetComponentReport(_ context.Context, query model.ComponentReportQuery) (model.ComponentReport, error) {
+	s.query = query
+	return model.ComponentReport{}, nil
+}
+
+func TestComponentReportForwardsKubernetesNamespace(t *testing.T) {
+	securitySvc := &componentReportQueryCaptureService{SecurityService: service.NewMockSecurityService()}
+	handler := New(securitySvc)
+	req := httptest.NewRequest(
+		http.MethodGet,
+		"/api/v1/security-reports/component?team_name=oyql35ju&namespace=zqh&region_name=rainbond&service_alias=grd82167&service_id=bcdcbd64a80243bf9be22edc769d7eef",
+		nil,
+	)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if securitySvc.query.Namespace != "zqh" {
+		t.Fatalf("expected component report namespace to be forwarded, got %+v", securitySvc.query)
+	}
+}
+
 func (s *teamContextCaptureService) GetPlatformReport(ctx context.Context) (model.PlatformReport, error) {
 	scope, _ := service.TeamScopeFromContext(ctx)
 	s.scope = scope

@@ -115,6 +115,7 @@ type SecurityIssue struct {
 	Description          string                  `json:"description,omitempty"`
 	ResourceName         string                  `json:"resource_name,omitempty"`
 	ResourceKind         string                  `json:"resource_kind,omitempty"`
+	K8sResourceName      string                  `json:"k8s_resource_name,omitempty"`
 	ResourceCount        int                     `json:"resource_count,omitempty"`
 	Resources            []SecurityIssueResource `json:"resources,omitempty"`
 	AppID                string                  `json:"app_id,omitempty"`
@@ -123,20 +124,32 @@ type SecurityIssue struct {
 	FixedVersion         string                  `json:"fixed_version,omitempty"`
 	PrimaryURL           string                  `json:"primary_url,omitempty"`
 	Suggestion           string                  `json:"suggestion"`
+	ImageVerification    *ImageVerification      `json:"image_verification,omitempty"`
+}
+
+type ImageVerification struct {
+	Status         string `json:"status"`
+	ScanImage      string `json:"scan_image,omitempty"`
+	ScanDigest     string `json:"scan_digest,omitempty"`
+	SpecImage      string `json:"spec_image,omitempty"`
+	RuntimeImage   string `json:"runtime_image,omitempty"`
+	RuntimeImageID string `json:"runtime_image_id,omitempty"`
 }
 
 type SecurityIssueResource struct {
-	TeamName             string `json:"team_name"`
-	TeamDisplayName      string `json:"team_display_name,omitempty"`
-	RegionName           string `json:"region_name"`
-	ResourceName         string `json:"resource_name"`
-	ResourceKind         string `json:"resource_kind,omitempty"`
-	Component            string `json:"component,omitempty"`
-	ComponentDisplayName string `json:"component_display_name,omitempty"`
-	Image                string `json:"image,omitempty"`
-	AppID                string `json:"app_id,omitempty"`
-	ServiceID            string `json:"service_id,omitempty"`
-	Count                int    `json:"count"`
+	TeamName             string             `json:"team_name"`
+	TeamDisplayName      string             `json:"team_display_name,omitempty"`
+	RegionName           string             `json:"region_name"`
+	ResourceName         string             `json:"resource_name"`
+	ResourceKind         string             `json:"resource_kind,omitempty"`
+	K8sResourceName      string             `json:"k8s_resource_name,omitempty"`
+	Component            string             `json:"component,omitempty"`
+	ComponentDisplayName string             `json:"component_display_name,omitempty"`
+	Image                string             `json:"image,omitempty"`
+	AppID                string             `json:"app_id,omitempty"`
+	ServiceID            string             `json:"service_id,omitempty"`
+	Count                int                `json:"count"`
+	ImageVerification    *ImageVerification `json:"image_verification,omitempty"`
 }
 
 type IssueList struct {
@@ -156,20 +169,23 @@ type IssueQuery struct {
 
 type ComponentReportQuery struct {
 	TeamName     string
+	Namespace    string
 	RegionName   string
 	ServiceAlias string
 	ServiceID    string
 }
 
 type ComponentReport struct {
-	TeamName     string          `json:"team_name"`
-	RegionName   string          `json:"region_name"`
-	ServiceAlias string          `json:"service_alias"`
-	ServiceID    string          `json:"service_id,omitempty"`
-	Component    string          `json:"component"`
-	Summary      SeveritySummary `json:"summary"`
-	Issues       []SecurityIssue `json:"issues"`
-	ScanTrust    ScanTrust       `json:"scan_trust"`
+	TeamName       string          `json:"team_name"`
+	RegionName     string          `json:"region_name"`
+	ServiceAlias   string          `json:"service_alias"`
+	ServiceID      string          `json:"service_id,omitempty"`
+	Component      string          `json:"component"`
+	Summary        SeveritySummary `json:"summary"`
+	Issues         []SecurityIssue `json:"issues"`
+	ImageScanned   bool            `json:"image_scanned"`
+	RuntimeScanned bool            `json:"runtime_scanned"`
+	ScanTrust      ScanTrust       `json:"scan_trust"`
 }
 
 type ComponentNetworkPolicyQuery struct {
@@ -216,6 +232,7 @@ type ComponentNetworkPolicyDependencySync struct {
 type ScanRequest struct {
 	Scope        string `json:"scope"`
 	TeamName     string `json:"team_name,omitempty"`
+	Namespace    string `json:"namespace,omitempty"`
 	RegionName   string `json:"region_name,omitempty"`
 	ServiceAlias string `json:"service_alias,omitempty"`
 	ServiceID    string `json:"service_id,omitempty"`

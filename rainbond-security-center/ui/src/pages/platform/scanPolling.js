@@ -11,6 +11,15 @@ const isScanReportInProgress = report => {
   return status === '扫描中' || status === 'running' || status === 'scanning'
 }
 
+const isScanReportCompleted = report => {
+  const status = report && report.scan_trust ? String(report.scan_trust.status || '').trim().toLowerCase() : ''
+  return status === '已完成' || status === 'completed' || status === 'complete' || status === 'succeeded'
+}
+
+const getScanProgressStartText = startedAt => {
+  return startedAt ? `开始时间：${startedAt}` : '正在跟踪已有扫描'
+}
+
 const getReportSignature = report => {
   if (!report) {
     return ''
@@ -38,7 +47,8 @@ const countIssuesByType = (report, issueType) => {
 const createScanBaseline = report => ({
   finishedAt: getScanFinishedAt(report),
   signature: getReportSignature(report),
-  imageIssueCount: countIssuesByType(report, 'image')
+  imageIssueCount: countIssuesByType(report, 'image'),
+  inProgress: isScanReportInProgress(report)
 })
 
 const hasFreshScanReport = (baseline, report) => {
@@ -51,6 +61,9 @@ const hasFreshScanReport = (baseline, report) => {
   }
   if (baseline && baseline.imageIssueCount > 0 && countIssuesByType(report, 'image') === 0) {
     return false
+  }
+  if (baseline && baseline.inProgress && isScanReportCompleted(report)) {
+    return true
   }
   if (!baseline || !baseline.finishedAt) {
     return true
@@ -78,7 +91,9 @@ const createScanSettleState = (previousState, baseline, report) => {
     signature,
     stableCount,
     report,
-    complete: stableCount >= SCAN_SETTLE_STABLE_CHECKS
+    complete:
+      isScanReportCompleted(report) ||
+      (!isScanReportInProgress(report) && stableCount >= SCAN_SETTLE_STABLE_CHECKS)
   }
 }
 
@@ -88,7 +103,8 @@ const scanPolling = {
   createScanBaseline,
   hasFreshScanReport,
   isScanReportInProgress,
-  createScanSettleState
+  createScanSettleState,
+  getScanProgressStartText
 }
 
 export {
@@ -97,7 +113,8 @@ export {
   createScanBaseline,
   hasFreshScanReport,
   isScanReportInProgress,
-  createScanSettleState
+  createScanSettleState,
+  getScanProgressStartText
 }
 
 export default scanPolling

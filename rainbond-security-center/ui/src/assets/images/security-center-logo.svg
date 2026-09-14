@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Rainbond 安全中心</title>
+  <desc id="desc">蓝色线性盾牌中的安全锁</desc>
+  <path
+    fill="none"
+    stroke="#2468F2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="38"
+    d="M256 54c54 38 106 58 158 70v124c0 104-60 177-158 218-98-41-158-114-158-218V124c52-12 104-32 158-70Z"
+  />
+  <path
+    fill="none"
+    stroke="#2468F2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="34"
+    d="M205 253v-31c0-30 23-54 51-54s51 24 51 54v31M208 248h96c14 0 25 11 25 25v69c0 14-11 25-25 25h-96c-14 0-25-11-25-25v-69c0-14 11-25 25-25Z"
+  />
+  <circle cx="256" cy="296" r="14" fill="#2468F2"/>
+  <path d="M256 309v28" fill="none" stroke="#2468F2" stroke-linecap="round" stroke-width="26"/>
+</svg>

@@ -223,16 +223,17 @@ type TrivyServiceOptions struct {
 }
 
 type TrivySecurityService struct {
-	client      dynamic.Interface
-	opts        TrivyServiceOptions
-	store       ScanHistoryStore
-	config      SecurityConfigStore
-	reportCache trivyReportCache
-	reportLoad  *trivyReportLoad
-	cacheEpoch  uint64
-	cacheMu     sync.Mutex
-	scanMu      sync.Mutex
-	activeScan  *trivyScanState
+	client              dynamic.Interface
+	opts                TrivyServiceOptions
+	store               ScanHistoryStore
+	config              SecurityConfigStore
+	scanMonitorInterval time.Duration
+	reportCache         trivyReportCache
+	reportLoad          *trivyReportLoad
+	cacheEpoch          uint64
+	cacheMu             sync.Mutex
+	scanMu              sync.Mutex
+	activeScan          *trivyScanState
 }
 
 type trivyReport struct {
@@ -242,11 +243,15 @@ type trivyReport struct {
 	name                 string
 	resourceName         string
 	resourceKind         string
+	k8sResourceName      string
 	component            string
 	componentDisplayName string
 	appID                string
 	serviceID            string
 	image                string
+	imageDigest          string
+	imageVerification    *model.ImageVerification
+	reportType           string
 	updatedAt            time.Time
 	summary              model.SeveritySummary
 	findings             []trivyFinding
@@ -275,6 +280,14 @@ type podIdentity struct {
 	appID                string
 	serviceID            string
 	images               map[string]struct{}
+	containerImages      []podContainerImage
+}
+
+type podContainerImage struct {
+	name           string
+	specImage      string
+	runtimeImage   string
+	runtimeImageID string
 }
 
 type resourceIdentitySource struct {
@@ -298,8 +311,6 @@ type trivyScanState struct {
 	scanID               string
 	startedAt            time.Time
 	previousReports      []trivyReport
-	previousSignature    string
-	previousReportCount  int
 	candidateSignature   string
 	candidateStableCount int
 	candidateReports     []trivyReport
@@ -311,7 +322,8 @@ const (
 	trivyReportResetTTL    = 2 * time.Minute
 	trivyReportCacheTTL    = 90 * time.Second
 	trivyReportStableHits  = 3
-	trivyScanMaxHold       = 10 * time.Minute
+	trivyScanMonitorPeriod = 10 * time.Second
+	trivyScanLabelSelector = "app.kubernetes.io/managed-by=trivy-operator"
 	maxIssuePageSize       = 5000
 	issueTypeImage         = "image"
 	issueTypeRuntime       = "runtime"
@@ -338,10 +350,11 @@ func NewTrivySecurityService(client dynamic.Interface, opts TrivyServiceOptions)
 		configStore = NewMemorySecurityConfigStore()
 	}
 	return &TrivySecurityService{
-		client: client,
-		opts:   opts,
-		store:  store,
-		config: configStore,
+		client:              client,
+		opts:                opts,
+		store:               store,
+		config:              configStore,
+		scanMonitorInterval: trivyScanMonitorPeriod,
 	}
 }
 
@@ -489,27 +502,26 @@ func (s *TrivySecurityService) ListIssues(ctx context.Context, query model.Issue
 }
 
 func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query model.ComponentReportQuery) (model.ComponentReport, error) {
-	issues, reports, err := s.listIssueData(ctx)
+	_, reports, err := s.listIssueData(ctx)
 	if err != nil {
 		return model.ComponentReport{}, err
 	}
 
 	matchingReports := filterComponentReports(reports, query)
-	filtered := filterComponentIssues(issues, query)
 	usedAliasFallback := false
-	if len(matchingReports) == 0 && len(filtered) == 0 {
+	if len(matchingReports) == 0 {
 		fallbackQuery := componentAliasFallbackQuery(query)
 		if fallbackQuery.ServiceAlias != "" {
 			matchingReports = filterComponentReports(reports, fallbackQuery)
-			filtered = filterComponentIssues(issues, fallbackQuery)
-			usedAliasFallback = len(matchingReports) > 0 || len(filtered) > 0
+			usedAliasFallback = len(matchingReports) > 0
 		}
 	} else {
 		matchingReports = appendMissingServiceIDAliasReports(matchingReports, reports, query)
-		filtered = appendMissingServiceIDAliasIssues(filtered, issues, query)
 	}
+	filtered := s.issuesFromReports(matchingReports)
 	sortIssues(filtered)
 	summary := summarizeIssues(filtered)
+	imageScanned, runtimeScanned := componentScanCoverage(matchingReports)
 
 	component := query.ServiceAlias
 	if component == "" && len(filtered) > 0 {
@@ -540,14 +552,16 @@ func (s *TrivySecurityService) GetComponentReport(ctx context.Context, query mod
 	}
 
 	return model.ComponentReport{
-		TeamName:     teamName,
-		RegionName:   regionName,
-		ServiceAlias: component,
-		ServiceID:    serviceID,
-		Component:    component,
-		Summary:      summary,
-		Issues:       filtered,
-		ScanTrust:    buildScanTrust(matchingReports),
+		TeamName:       teamName,
+		RegionName:     regionName,
+		ServiceAlias:   component,
+		ServiceID:      serviceID,
+		Component:      component,
+		Summary:        summary,
+		Issues:         filtered,
+		ImageScanned:   imageScanned,
+		RuntimeScanned: runtimeScanned,
+		ScanTrust:      buildScanTrust(matchingReports),
 	}, nil
 }
 
@@ -633,47 +647,6 @@ func (s *TrivySecurityService) SyncComponentNetworkPolicyDependencies(ctx contex
 		return model.ComponentNetworkPolicy{}, fmt.Errorf("sync component network policy dependencies: %w", err)
 	}
 	return s.readComponentNetworkPolicy(ctx, sync.Query, component)
-}
-
-func filterComponentIssues(issues []model.SecurityIssue, query model.ComponentReportQuery) []model.SecurityIssue {
-	filtered := make([]model.SecurityIssue, 0)
-	componentQuery := strings.ToLower(strings.TrimSpace(query.ServiceAlias))
-	serviceIDQuery := strings.TrimSpace(query.ServiceID)
-	for _, issue := range issues {
-		if query.TeamName != "" && issue.TeamName != query.TeamName {
-			continue
-		}
-		if serviceIDQuery != "" && issue.ServiceID != serviceIDQuery {
-			continue
-		}
-		if serviceIDQuery == "" && componentQuery != "" && !strings.Contains(strings.ToLower(issue.Component), componentQuery) {
-			continue
-		}
-		filtered = append(filtered, issue)
-	}
-	return filtered
-}
-
-func appendMissingServiceIDAliasIssues(current, all []model.SecurityIssue, query model.ComponentReportQuery) []model.SecurityIssue {
-	fallbackQuery, ok := missingServiceIDAliasFallbackQuery(query)
-	if !ok {
-		return current
-	}
-	seen := make(map[string]struct{}, len(current))
-	for _, issue := range current {
-		seen[issue.ID] = struct{}{}
-	}
-	for _, issue := range filterComponentIssues(all, fallbackQuery) {
-		if strings.TrimSpace(issue.ServiceID) != "" {
-			continue
-		}
-		if _, exists := seen[issue.ID]; exists {
-			continue
-		}
-		current = append(current, issue)
-		seen[issue.ID] = struct{}{}
-	}
-	return current
 }
 
 func appendMissingServiceIDAliasReports(current, all []trivyReport, query model.ComponentReportQuery) []trivyReport {
@@ -1159,6 +1132,7 @@ func (s *TrivySecurityService) StartScan(ctx context.Context, req model.ScanRequ
 	if scope == "component" {
 		query := model.ComponentReportQuery{
 			TeamName:     strings.TrimSpace(req.TeamName),
+			Namespace:    strings.TrimSpace(req.Namespace),
 			RegionName:   strings.TrimSpace(req.RegionName),
 			ServiceAlias: strings.TrimSpace(req.ServiceAlias),
 			ServiceID:    strings.TrimSpace(req.ServiceID),
@@ -1194,7 +1168,7 @@ func (s *TrivySecurityService) StartScan(ctx context.Context, req model.ScanRequ
 	scanID := "trivy-sync-" + time.Now().Format("20060102150405")
 	s.beginGlobalScan(scanID, reports)
 	s.clearReportCache()
-	s.startTrivyReportReset(scanResetContext(ctx))
+	s.startTrivyReportReset(scanResetContext(ctx), scanID)
 	return model.ScanTask{
 		ScanID:    scanID,
 		Scope:     scope,
@@ -1211,7 +1185,7 @@ func scanResetContext(ctx context.Context) context.Context {
 	return resetCtx
 }
 
-func (s *TrivySecurityService) startTrivyReportReset(parentCtx context.Context) {
+func (s *TrivySecurityService) startTrivyReportReset(parentCtx context.Context, scanID string) {
 	go func() {
 		if parentCtx == nil {
 			parentCtx = context.Background()
@@ -1222,7 +1196,32 @@ func (s *TrivySecurityService) startTrivyReportReset(parentCtx context.Context) 
 			log.Printf("reset trivy reports for rescan failed: %v", err)
 		}
 		s.clearReportCache()
+		s.monitorGlobalScan(parentCtx, scanID)
 	}()
+}
+
+func (s *TrivySecurityService) monitorGlobalScan(ctx context.Context, scanID string) {
+	interval := s.scanMonitorInterval
+	if interval <= 0 {
+		interval = trivyScanMonitorPeriod
+	}
+	for {
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		activeScanID, active := s.activeScanID()
+		if !active || activeScanID != scanID {
+			return
+		}
+		if _, err := s.GetPlatformReport(WithReportRefresh(ctx)); err != nil {
+			log.Printf("monitor global Trivy scan %s: %v", scanID, err)
+		}
+	}
 }
 
 func (s *TrivySecurityService) startComponentTrivyReportReset(query model.ComponentReportQuery) {
@@ -1241,25 +1240,14 @@ func (s *TrivySecurityService) ListScanHistory(ctx context.Context) (model.ScanH
 	if err != nil {
 		return model.ScanHistory{}, err
 	}
-	if len(items) > 0 {
-		return model.ScanHistory{Items: items}, nil
-	}
-
 	report, err := s.GetPlatformReport(ctx)
 	if err != nil {
-		return model.ScanHistory{}, err
-	}
-	items, err = s.store.List(ctx)
-	if err != nil {
-		return model.ScanHistory{}, err
-	}
-	if len(items) == 0 {
-		if report.ScanTrust.LastFinishedAt == "" {
-			return model.ScanHistory{Items: []model.ScanHistoryItem{}}, nil
+		if len(items) > 0 {
+			return model.ScanHistory{Items: items}, nil
 		}
-		items = []model.ScanHistoryItem{scanHistoryItemFromReport(report)}
+		return model.ScanHistory{}, err
 	}
-	return model.ScanHistory{Items: items}, nil
+	return model.ScanHistory{Items: mergeLatestObservedScan(items, report, s.opts.HistoryLimit)}, nil
 }
 
 func (s *TrivySecurityService) GetConfig(ctx context.Context) (model.SecurityConfig, error) {
@@ -1304,6 +1292,7 @@ func (s *TrivySecurityService) issuesFromReports(reports []trivyReport) []model.
 				ComponentDisplayName: fallback(report.componentDisplayName, report.component),
 				ResourceName:         fallback(report.resourceName, report.component),
 				ResourceKind:         report.resourceKind,
+				K8sResourceName:      report.k8sResourceName,
 				AppID:                report.appID,
 				ServiceID:            report.serviceID,
 				Title:                finding.title,
@@ -1312,6 +1301,7 @@ func (s *TrivySecurityService) issuesFromReports(reports []trivyReport) []model.
 				FixedVersion:         finding.fixedVersion,
 				PrimaryURL:           finding.primaryURL,
 				Suggestion:           finding.suggestion,
+				ImageVerification:    cloneImageVerification(report.imageVerification),
 			})
 		}
 	}
@@ -1323,19 +1313,41 @@ func filterComponentReports(reports []trivyReport, query model.ComponentReportQu
 	componentQuery := strings.ToLower(strings.TrimSpace(query.ServiceAlias))
 	serviceIDQuery := strings.TrimSpace(query.ServiceID)
 	for _, report := range reports {
-		if query.TeamName != "" && report.teamName != query.TeamName {
+		if !componentReportScopeMatches(report, query) {
 			continue
 		}
 		if serviceIDQuery != "" && report.serviceID != serviceIDQuery {
 			continue
 		}
-		componentText := strings.ToLower(strings.Join([]string{report.component, report.componentDisplayName, report.resourceName}, " "))
-		if serviceIDQuery == "" && componentQuery != "" && !strings.Contains(componentText, componentQuery) {
+		if serviceIDQuery == "" && componentQuery != "" && !reportMatchesComponentAlias(report, componentQuery) {
 			continue
 		}
 		matched = append(matched, report)
 	}
 	return matched
+}
+
+func componentReportScopeMatches(report trivyReport, query model.ComponentReportQuery) bool {
+	teamName := strings.TrimSpace(query.TeamName)
+	namespace := strings.TrimSpace(query.Namespace)
+	if namespace != "" {
+		return report.namespace == namespace
+	}
+	return teamName == "" || report.teamName == teamName
+}
+
+func componentScanCoverage(reports []trivyReport) (bool, bool) {
+	imageScanned := false
+	runtimeScanned := false
+	for _, report := range reports {
+		switch report.reportType {
+		case issueTypeImage:
+			imageScanned = true
+		case issueTypeRuntime:
+			runtimeScanned = true
+		}
+	}
+	return imageScanned, runtimeScanned
 }
 
 func applyTeamScope(reports []trivyReport, scope model.TeamScope) []trivyReport {
@@ -1572,11 +1584,9 @@ func (s *TrivySecurityService) beginGlobalScan(scanID string, previousReports []
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	s.activeScan = &trivyScanState{
-		scanID:              scanID,
-		startedAt:           time.Now(),
-		previousReports:     cloneTrivyReports(previousReports),
-		previousSignature:   trivyReportsSignature(previousReports),
-		previousReportCount: len(previousReports),
+		scanID:          scanID,
+		startedAt:       time.Now(),
+		previousReports: cloneTrivyReports(previousReports),
 	}
 }
 
@@ -1608,7 +1618,16 @@ func (s *TrivySecurityService) reportsForActiveScan(ctx context.Context) ([]triv
 	if err != nil {
 		return cloneTrivyReports(state.previousReports), true, nil
 	}
-	reports, complete := s.updateActiveScanCandidate(reports)
+	scanWorkActive, err := s.hasActiveTrivyScanWork(ctx)
+	if err != nil {
+		log.Printf("list active Trivy scan work: %v", err)
+	}
+	stabilityReports := reportsForTeamScope(ctx, reports)
+	reports, complete := s.updateActiveScanCandidateWithSignature(
+		reports,
+		trivyReportsSignature(stabilityReports),
+		scanWorkActive,
+	)
 	if complete {
 		s.storeCachedReports(reports)
 		s.recordStableScanHistory(ctx, reports)
@@ -1629,7 +1648,11 @@ func (s *TrivySecurityService) activeScanSnapshot() *trivyScanState {
 	return &state
 }
 
-func (s *TrivySecurityService) updateActiveScanCandidate(candidate []trivyReport) ([]trivyReport, bool) {
+func (s *TrivySecurityService) updateActiveScanCandidate(candidate []trivyReport, scanWorkActive bool) ([]trivyReport, bool) {
+	return s.updateActiveScanCandidateWithSignature(candidate, trivyReportsSignature(candidate), scanWorkActive)
+}
+
+func (s *TrivySecurityService) updateActiveScanCandidateWithSignature(candidate []trivyReport, signature string, scanWorkActive bool) ([]trivyReport, bool) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	if s.activeScan == nil {
@@ -1637,27 +1660,15 @@ func (s *TrivySecurityService) updateActiveScanCandidate(candidate []trivyReport
 	}
 
 	state := s.activeScan
-	signature := trivyReportsSignature(candidate)
-	timedOut := time.Since(state.startedAt) >= trivyScanMaxHold
-	if timedOut && (signature == "" || signature == state.previousSignature || len(candidate) == 0) {
-		finalReports := cloneTrivyReports(state.previousReports)
-		if len(candidate) > 0 {
-			finalReports = cloneTrivyReports(candidate)
+	if scanWorkActive {
+		if state.candidateSignature != signature {
+			state.candidateSignature = signature
+			state.candidateStableCount = 0
 		}
-		s.activeScan = nil
-		return finalReports, true
-	}
-	completeEnough := signature != "" &&
-		signature != state.previousSignature &&
-		len(candidate) > 0 &&
-		(len(candidate) >= state.previousReportCount || timedOut)
-
-	if !completeEnough {
-		state.candidateSignature = ""
-		state.candidateStableCount = 0
-		state.candidateReports = nil
+		state.candidateReports = cloneTrivyReports(candidate)
 		return cloneTrivyReports(state.previousReports), false
 	}
+
 	if state.candidateSignature == signature {
 		state.candidateStableCount++
 	} else {
@@ -1670,8 +1681,85 @@ func (s *TrivySecurityService) updateActiveScanCandidate(candidate []trivyReport
 	}
 
 	finalReports := cloneTrivyReports(state.candidateReports)
+	if len(finalReports) == 0 {
+		finalReports = cloneTrivyReports(state.previousReports)
+	}
 	s.activeScan = nil
 	return finalReports, true
+}
+
+func (s *TrivySecurityService) hasActiveTrivyScanWork(ctx context.Context) (bool, error) {
+	scopedNamespaces := teamScopeNamespaces(ctx)
+	jobs, err := s.client.Resource(jobGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		LabelSelector: trivyScanLabelSelector,
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("list Trivy scan jobs: %w", err)
+	}
+	if err == nil {
+		for index := range jobs.Items {
+			if trivyScanWorkInScope(&jobs.Items[index], scopedNamespaces) && trivyScanJobActive(&jobs.Items[index]) {
+				return true, nil
+			}
+		}
+	}
+
+	pods, err := s.client.Resource(podGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{
+		LabelSelector: trivyScanLabelSelector,
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("list Trivy scan pods: %w", err)
+	}
+	if err == nil {
+		for index := range pods.Items {
+			if trivyScanWorkInScope(&pods.Items[index], scopedNamespaces) && trivyScanPodActive(&pods.Items[index]) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func reportsForTeamScope(ctx context.Context, reports []trivyReport) []trivyReport {
+	if scope, ok := TeamScopeFromContext(ctx); ok {
+		return applyTeamScope(reports, scope)
+	}
+	return reports
+}
+
+func trivyScanWorkInScope(item *unstructured.Unstructured, namespaces map[string]struct{}) bool {
+	if namespaces == nil {
+		return true
+	}
+	targetNamespace := strings.TrimSpace(item.GetLabels()["trivy-operator.resource.namespace"])
+	_, ok := namespaces[targetNamespace]
+	return ok
+}
+
+func trivyScanJobActive(job *unstructured.Unstructured) bool {
+	if job == nil || job.GetDeletionTimestamp() != nil {
+		return false
+	}
+	active, _, _ := unstructured.NestedInt64(job.Object, "status", "active")
+	if active > 0 {
+		return true
+	}
+	succeeded, _, _ := unstructured.NestedInt64(job.Object, "status", "succeeded")
+	failed, _, _ := unstructured.NestedInt64(job.Object, "status", "failed")
+	return succeeded == 0 && failed == 0
+}
+
+func trivyScanPodActive(pod *unstructured.Unstructured) bool {
+	if pod == nil || pod.GetDeletionTimestamp() != nil {
+		return false
+	}
+	phase, _, _ := unstructured.NestedString(pod.Object, "status", "phase")
+	switch strings.ToLower(strings.TrimSpace(phase)) {
+	case "succeeded", "failed":
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *TrivySecurityService) recordStableScanHistory(ctx context.Context, reports []trivyReport) {
@@ -1931,6 +2019,7 @@ func parseVulnerabilityReport(item *unstructured.Unstructured, regionName string
 	annotations := item.GetAnnotations()
 	repository, _, _ := unstructured.NestedString(item.Object, "report", "artifact", "repository")
 	tag, _, _ := unstructured.NestedString(item.Object, "report", "artifact", "tag")
+	digest, _, _ := unstructured.NestedString(item.Object, "report", "artifact", "digest")
 	image := repository
 	if tag != "" {
 		image = repository + ":" + tag
@@ -1961,10 +2050,12 @@ func parseVulnerabilityReport(item *unstructured.Unstructured, regionName string
 		componentDisplayName: componentDisplayNameFromMetadata(labels, annotations,
 			component,
 		),
-		appID:     appIDFromLabels(labels),
-		serviceID: labels["service_id"],
-		image:     image,
-		updatedAt: parseReportTime(item),
+		appID:       appIDFromLabels(labels),
+		serviceID:   labels["service_id"],
+		image:       image,
+		imageDigest: digest,
+		reportType:  issueTypeImage,
+		updatedAt:   parseReportTime(item),
 		summary: model.SeveritySummary{
 			Critical: int64Nested(item, "report", "summary", "criticalCount"),
 			High:     int64Nested(item, "report", "summary", "highCount"),
@@ -2033,8 +2124,137 @@ func parseClusterInfraAssessmentReport(item *unstructured.Unstructured, regionNa
 	return report
 }
 
+var runtimeSuggestionTranslations = map[string]string{
+	"KSV1":    "将 containers[].securityContext.allowPrivilegeEscalation 设置为 false",
+	"KSV2":    "为容器配置 RuntimeDefault 或 localhost 类型的 AppArmor 配置",
+	"KSV3":    "在 containers[].securityContext.capabilities.drop 中加入 ALL，仅按需添加必要 capability",
+	"KSV4":    "在 containers[].securityContext.capabilities.drop 中移除不需要的默认 capability，建议优先使用 ALL",
+	"KSV5":    "从 containers[].securityContext.capabilities.add 中移除 SYS_ADMIN",
+	"KSV6":    "移除对宿主机 docker.sock 的 hostPath 挂载",
+	"KSV7":    "避免由容器直接管理 /etc/hosts；请使用 Pod hostAliases 或集群 DNS 配置",
+	"KSV8":    "将 spec.hostIPC 设置为 false，禁止容器共享宿主机 IPC 命名空间",
+	"KSV9":    "将 spec.hostNetwork 设置为 false，禁止容器共享宿主机网络命名空间",
+	"KSV10":   "将 spec.hostPID 设置为 false，禁止容器共享宿主机 PID 命名空间",
+	"KSV11":   "为容器配置合理的 resources.limits.cpu",
+	"KSV12":   "将 containers[].securityContext.runAsNonRoot 设置为 true，并确认镜像使用非 root 用户",
+	"KSV13":   "不要使用 latest 镜像标签；请固定明确版本或镜像摘要",
+	"KSV14":   "将 containers[].securityContext.readOnlyRootFilesystem 设置为 true，并为需要写入的目录挂载独立存储",
+	"KSV15":   "为容器配置合理的 resources.requests.cpu",
+	"KSV16":   "为容器配置合理的 resources.requests.memory",
+	"KSV17":   "将 containers[].securityContext.privileged 设置为 false",
+	"KSV18":   "为容器配置合理的 resources.limits.memory",
+	"KSV20":   "将 containers[].securityContext.runAsUser 设置为大于 10000 的非 root UID",
+	"KSV21":   "将 containers[].securityContext.runAsGroup 设置为大于 10000 的非 root GID",
+	"KSV22":   "从 containers[].securityContext.capabilities.add 中移除非必要 capability",
+	"KSV23":   "避免使用 hostPath；请改用平台管理的持久化存储或临时卷",
+	"KSV24":   "避免使用 hostPort；如确有需要，请限制为经过批准的端口",
+	"KSV25":   "删除自定义 SELinux 选项，或仅使用平台允许的 SELinux 类型",
+	"KSV26":   "从 spec.securityContext.sysctls 中移除不安全的 sysctl 配置",
+	"KSV27":   "使用默认 procMount 配置，不要关闭 Kubernetes 默认的 /proc 掩码保护",
+	"KSV28":   "仅使用 Pod Security Standards 允许的卷类型",
+	"KSV30":   "将 spec.securityContext.seccompProfile.type 设置为 RuntimeDefault",
+	"KSV32":   "改用经过批准的 Azure Container Registry 镜像地址",
+	"KSV33":   "改用经过批准的 Google Container Registry 镜像地址",
+	"KSV34":   "改用经过批准的私有镜像仓库，并限制公共仓库镜像",
+	"KSV35":   "改用经过批准的 Amazon ECR 镜像地址",
+	"KSV36":   "非必要时将 automountServiceAccountToken 设置为 false；需要访问集群时使用最小权限 ServiceAccount",
+	"KSV37":   "将业务资源迁出 kube-system，使用独立命名空间进行隔离",
+	"KSV38":   "为 NetworkPolicy 配置明确的 podSelector 或 namespaceSelector，限制入站和出站流量",
+	"KSV39":   "为命名空间配置 LimitRange，约束容器默认和最大资源用量",
+	"KSV40":   "为命名空间配置 ResourceQuota，限制资源总用量",
+	"KSV41":   "移除对 Secret 的非必要读取、创建、修改或删除权限，按最小权限原则收敛 RBAC",
+	"KSV42":   "移除删除 Pod 日志的非必要权限，保留必要的审计记录",
+	"KSV43":   "移除 impersonate 权限，禁止模拟高权限用户或用户组",
+	"KSV44":   "移除 RBAC 中通配的 verbs 和 resources，改为显式列出必要操作与资源",
+	"KSV45":   "移除 RBAC 中通配的 verbs，改为显式列出必要操作",
+	"KSV46":   "移除对全部集群资源的管理权限，按资源和操作拆分最小权限角色",
+	"KSV47":   "移除对 nodes/proxy 的非必要权限，避免通过节点代理提升权限",
+	"KSV48":   "收敛对工作负载和 Pod 的创建、修改及删除权限",
+	"KSV49":   "收敛对 ConfigMap 的创建、修改及删除权限",
+	"KSV50":   "限制创建和修改 RBAC 资源的权限，避免通过角色配置提升权限",
+	"KSV51":   "限制创建 RoleBinding 以及绑定高权限 Role 或 ClusterRole 的权限",
+	"KSV52":   "限制创建 ClusterRoleBinding 以及绑定高权限 ClusterRole 的权限",
+	"KSV53":   "移除对 pods/exec 的非必要权限，禁止通过远程命令进入容器",
+	"KSV54":   "移除对 pods/attach 的非必要权限，禁止附加到容器会话",
+	"KSV55":   "限制修改 RoleBinding subjects 的权限，避免自行添加授权主体",
+	"KSV56":   "收敛对 Kubernetes 网络资源的创建、修改及删除权限",
+	"KSV102":  "移除 Tiller；如仍使用 Helm 2，请迁移到 Helm 3",
+	"KSV103":  "将 windowsOptions.hostProcess 设置为 false，禁止 Windows 容器访问宿主机进程",
+	"KSV104":  "为 Pod 或容器设置 seccompProfile.type 为 RuntimeDefault",
+	"KSV105":  "不要将 runAsUser 设置为 0；请使用明确的非 root UID",
+	"KSV106":  "在 capabilities.drop 中加入 ALL；如需开放低位端口，仅在 capabilities.add 中保留 NET_BIND_SERVICE",
+	"KSV107":  "将已弃用的 apiVersion 和 kind 升级为当前 Kubernetes 支持的版本",
+	"KSV108":  "移除 Service externalIPs；如需外部访问，请使用受控的 Ingress 或 LoadBalancer",
+	"KSV109":  "不要在 ConfigMap 中保存密钥；请改用 Secret 或外部密钥管理服务",
+	"KSV110":  "不要在 default 命名空间部署业务工作负载；请使用独立命名空间",
+	"KSV111":  "移除不必要的 cluster-admin 授权，按最小权限原则拆分角色",
+	"KSV112":  "移除命名空间内全部资源的通配管理权限，改为显式授权",
+	"KSV113":  "收敛对命名空间 Secret 的访问和管理权限",
+	"KSV114":  "限制对 ValidatingWebhookConfiguration 和 MutatingWebhookConfiguration 的管理权限",
+	"KSV115":  "限制对 EKS aws-auth ConfigMap 的管理权限",
+	"KSV116":  "为 runAsGroup、fsGroup 和 supplementalGroups 配置非 root GID",
+	"KSV117":  "避免绑定 1024 以下的特权端口；改用非特权端口或仅添加 NET_BIND_SERVICE capability",
+	"KSV118":  "显式配置非 root 运行、禁止权限提升、只读根文件系统、最小 capabilities 和 RuntimeDefault Seccomp",
+	"KSV119":  "从 containers[].securityContext.capabilities.add 中移除 NET_RAW",
+	"KSV120":  "从 containers[].securityContext.capabilities.add 中移除 SYS_MODULE",
+	"KSV121":  "移除策略不允许的卷类型，改用平台批准的存储方式",
+	"KSV122":  "移除 system:anonymous 用户的 RoleBinding 或 ClusterRoleBinding",
+	"KSV123":  "移除 system:masters 用户组的额外绑定，避免绕过常规授权控制",
+	"KSV124":  "收紧 Gatekeeper 镜像仓库前缀匹配规则，使用明确且无歧义的仓库范围",
+	"KSV125":  "仅使用平台批准的受信任镜像仓库",
+	"KSV1010": "不要在 ConfigMap 中保存用户名、邮箱等敏感信息；请使用适合的安全存储",
+	"KSV1011": "移除 system:authenticated 用户组的过度 RoleBinding 或 ClusterRoleBinding",
+}
+
+func localizeRuntimeSuggestion(checkID, remediation, fallbackSuggestion string) string {
+	remediation = strings.TrimSpace(remediation)
+	if containsChineseText(remediation) {
+		return remediation
+	}
+	if suggestion := runtimeSuggestionTranslations[normalizeRuntimeCheckID(checkID)]; suggestion != "" {
+		return suggestion
+	}
+	return fallback(fallbackSuggestion, "按检查项建议调整 Kubernetes 配置、权限或资源限制")
+}
+
+func normalizeRuntimeCheckID(value string) string {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	value = strings.TrimPrefix(value, "AVD-")
+	var digits string
+	switch {
+	case strings.HasPrefix(value, "KSV-"):
+		digits = strings.TrimPrefix(value, "KSV-")
+	case strings.HasPrefix(value, "KSV"):
+		digits = strings.TrimPrefix(value, "KSV")
+	default:
+		return value
+	}
+	for _, char := range digits {
+		if char < '0' || char > '9' {
+			return value
+		}
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		digits = "0"
+	}
+	return "KSV" + digits
+}
+
+func containsChineseText(value string) bool {
+	for _, char := range value {
+		if (char >= '\u3400' && char <= '\u4dbf') ||
+			(char >= '\u4e00' && char <= '\u9fff') ||
+			(char >= '\uf900' && char <= '\ufaff') {
+			return true
+		}
+	}
+	return false
+}
+
 func parseCheckReport(item *unstructured.Unstructured, category, fallbackSuggestion string) trivyReport {
 	report := parseBaseReport(item, "", "")
+	report.reportType = issueTypeRuntime
 	rawChecks, _, _ := unstructured.NestedSlice(item.Object, "report", "checks")
 	for _, raw := range rawChecks {
 		checkMap, ok := raw.(map[string]any)
@@ -2044,16 +2264,17 @@ func parseCheckReport(item *unstructured.Unstructured, category, fallbackSuggest
 		if success, ok := checkMap["success"].(bool); ok && success {
 			continue
 		}
+		checkID := stringFromMap(checkMap, "checkID")
 		target := firstNonEmpty(nestedStringFromMap(checkMap, "scope", "value"), stringFromMap(checkMap, "category"))
 		description := firstNonEmpty(stringFromMap(checkMap, "description"), stringFromMap(checkMap, "title"), target)
 		report.findings = append(report.findings, trivyFinding{
-			id:          stringFromMap(checkMap, "checkID"),
+			id:          checkID,
 			category:    category,
 			target:      target,
 			severity:    stringFromMap(checkMap, "severity"),
 			title:       firstNonEmpty(stringFromMap(checkMap, "title"), description),
 			description: description,
-			suggestion:  fallback(stringFromMap(checkMap, "remediation"), fallbackSuggestion),
+			suggestion:  localizeRuntimeSuggestion(checkID, stringFromMap(checkMap, "remediation"), fallbackSuggestion),
 		})
 	}
 	return report
@@ -2074,6 +2295,7 @@ func parseExposedSecretReport(item *unstructured.Unstructured, regionName string
 	repository, _, _ := unstructured.NestedString(item.Object, "report", "artifact", "repository")
 	tag, _, _ := unstructured.NestedString(item.Object, "report", "artifact", "tag")
 	report := parseBaseReport(item, repository, tag)
+	report.reportType = issueTypeImage
 	rawSecrets, _, _ := unstructured.NestedSlice(item.Object, "report", "secrets")
 	for _, raw := range rawSecrets {
 		secretMap, ok := raw.(map[string]any)
@@ -2167,8 +2389,8 @@ func parsePodIdentity(item *unstructured.Unstructured) podIdentity {
 		serviceID:            labels["service_id"],
 		images:               make(map[string]struct{}),
 	}
-	addContainerImages(identity.images, item, "spec", "containers")
-	addContainerImages(identity.images, item, "spec", "initContainers")
+	addPodContainerImages(&identity, item, "containers", "containerStatuses")
+	addPodContainerImages(&identity, item, "initContainers", "initContainerStatuses")
 	return identity
 }
 
@@ -2289,6 +2511,40 @@ func addContainerImages(images map[string]struct{}, item *unstructured.Unstructu
 	}
 }
 
+func addPodContainerImages(identity *podIdentity, item *unstructured.Unstructured, specField, statusField string) {
+	containers, _, _ := unstructured.NestedSlice(item.Object, "spec", specField)
+	statuses, _, _ := unstructured.NestedSlice(item.Object, "status", statusField)
+	statusByName := make(map[string]map[string]any, len(statuses))
+	for _, raw := range statuses {
+		status, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(stringFromMap(status, "name"))
+		if name != "" {
+			statusByName[name] = status
+		}
+	}
+	for _, raw := range containers {
+		container, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(stringFromMap(container, "name"))
+		specImage := strings.TrimSpace(stringFromMap(container, "image"))
+		if specImage == "" {
+			continue
+		}
+		identity.images[specImage] = struct{}{}
+		entry := podContainerImage{name: name, specImage: specImage}
+		if status := statusByName[name]; status != nil {
+			entry.runtimeImage = strings.TrimSpace(stringFromMap(status, "image"))
+			entry.runtimeImageID = strings.TrimSpace(stringFromMap(status, "imageID"))
+		}
+		identity.containerImages = append(identity.containerImages, entry)
+	}
+}
+
 func enrichReportFromPods(report *trivyReport, pods []podIdentity) {
 	bestIndex := -1
 	bestScore := 0
@@ -2305,6 +2561,10 @@ func enrichReportFromPods(report *trivyReport, pods []podIdentity) {
 	pod := pods[bestIndex]
 	reportHadServiceID := report.serviceID != ""
 	originalComponent := report.component
+	if pod.name != "" && pod.resourceKind != "" &&
+		(report.resourceKind == "" || strings.EqualFold(report.resourceKind, pod.resourceKind)) {
+		report.k8sResourceName = pod.name
+	}
 	if reportNeedsResourceIdentity(*report) {
 		if report.resourceName == "" {
 			report.resourceName = pod.name
@@ -2331,6 +2591,7 @@ func enrichReportFromPods(report *trivyReport, pods []podIdentity) {
 	if report.serviceID == "" {
 		report.serviceID = pod.serviceID
 	}
+	report.imageVerification = verifyReportImageFromPods(*report, pods)
 }
 
 func reportNeedsResourceIdentity(report trivyReport) bool {
@@ -2489,13 +2750,37 @@ func podMatchesReport(pod podIdentity, report trivyReport) bool {
 }
 
 func podReportMatchScore(pod podIdentity, report trivyReport) int {
+	score := 0
+	if report.serviceID != "" && pod.serviceID == report.serviceID {
+		score += 100
+	}
+	if report.component != "" && componentIdentityMatches(pod.component, report.component) {
+		score += 60
+	}
 	if podMatchesReportResource(pod, report) {
-		return 3
+		score += 20
+		if report.resourceKind != "" && strings.EqualFold(pod.resourceKind, report.resourceKind) {
+			score += 60
+		}
 	}
-	if podMatchesImage(pod, report.image) {
-		return 1
+	if podMatchesExactImage(pod, report.image) {
+		score += 40
+	} else if podMatchesImage(pod, report.image) {
+		score += 5
 	}
-	return 0
+	return score
+}
+
+func podMatchesExactImage(pod podIdentity, image string) bool {
+	if image == "" {
+		return false
+	}
+	for podImage := range pod.images {
+		if imageReferencesMatch(podImage, image) {
+			return true
+		}
+	}
+	return false
 }
 
 func podMatchesImage(pod podIdentity, image string) bool {
@@ -2537,6 +2822,126 @@ func podMatchesResourceName(pod podIdentity, resourceName string) bool {
 		return true
 	}
 	return false
+}
+
+func componentIdentityMatches(value, query string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	query = strings.ToLower(strings.TrimSpace(query))
+	if value == "" || query == "" {
+		return false
+	}
+	if value == query {
+		return true
+	}
+	return strings.HasPrefix(value, query+"-") ||
+		strings.HasSuffix(value, "-"+query) ||
+		strings.Contains(value, "-"+query+"-")
+}
+
+func reportMatchesComponentAlias(report trivyReport, query string) bool {
+	if componentIdentityMatches(report.component, query) {
+		return true
+	}
+	if report.component != "" && !isWeakComponentName(report.component, report) {
+		return false
+	}
+	for _, value := range []string{
+		report.resourceName,
+		componentFromReportName(report.resourceName),
+		componentFromReportName(report.name),
+	} {
+		if componentIdentityMatches(value, query) {
+			return true
+		}
+	}
+	return false
+}
+
+func imageReferencesMatch(left, right string) bool {
+	left = normalizedImageReference(left)
+	right = normalizedImageReference(right)
+	return left != "" && left == right
+}
+
+func normalizedImageReference(image string) string {
+	image = strings.TrimSpace(image)
+	parts := strings.Split(image, "/")
+	if len(parts) > 1 && (strings.Contains(parts[0], ".") || strings.Contains(parts[0], ":") || parts[0] == "localhost") {
+		parts = parts[1:]
+	}
+	return strings.Join(parts, "/")
+}
+
+func verifyReportImage(report trivyReport, pod podIdentity) *model.ImageVerification {
+	if report.image == "" {
+		return nil
+	}
+	for _, container := range pod.containerImages {
+		if !imageReferencesMatch(container.specImage, report.image) {
+			continue
+		}
+		verification := &model.ImageVerification{
+			Status:         "unknown",
+			ScanImage:      report.image,
+			ScanDigest:     report.imageDigest,
+			SpecImage:      container.specImage,
+			RuntimeImage:   container.runtimeImage,
+			RuntimeImageID: container.runtimeImageID,
+		}
+		scanDigest := normalizedImageDigest(report.imageDigest)
+		runtimeDigest := normalizedImageDigest(container.runtimeImageID)
+		switch {
+		case scanDigest != "" && runtimeDigest != "" && scanDigest == runtimeDigest:
+			verification.Status = "verified"
+		case scanDigest != "" && runtimeDigest != "" && scanDigest != runtimeDigest:
+			verification.Status = "mismatch"
+		case container.runtimeImage != "" && imageReferencesMatch(report.image, container.runtimeImage):
+			verification.Status = "reference_match"
+		case container.runtimeImage != "":
+			verification.Status = "mismatch"
+		}
+		return verification
+	}
+	return nil
+}
+
+func verifyReportImageFromPods(report trivyReport, identities []podIdentity) *model.ImageVerification {
+	bestScore := -1
+	var best *model.ImageVerification
+	for _, identity := range identities {
+		if len(identity.containerImages) == 0 {
+			continue
+		}
+		verification := verifyReportImage(report, identity)
+		if verification == nil {
+			continue
+		}
+		score := podReportMatchScore(identity, report)
+		if score > bestScore {
+			bestScore = score
+			best = verification
+		}
+	}
+	return best
+}
+
+func normalizedImageDigest(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if index := strings.LastIndex(value, "@"); index >= 0 {
+		value = value[index+1:]
+	}
+	if strings.HasPrefix(value, "sha256:") {
+		return value
+	}
+	return ""
+}
+
+func cloneImageVerification(value *model.ImageVerification) *model.ImageVerification {
+	if value == nil {
+		return nil
+	}
+	clone := *value
+	return &clone
 }
 
 func imagesEquivalent(left, right string) bool {
@@ -2759,6 +3164,32 @@ func scanHistoryItemFromReport(report model.PlatformReport) model.ScanHistoryIte
 	}
 }
 
+func mergeLatestObservedScan(items []model.ScanHistoryItem, report model.PlatformReport, limit int) []model.ScanHistoryItem {
+	merged := append([]model.ScanHistoryItem(nil), items...)
+	if report.ScanTrust.Status == "已完成" && report.ScanTrust.LastFinishedAt != "" {
+		current := scanHistoryItemFromReport(report)
+		replaced := false
+		for index := range merged {
+			if merged[index].ScanID == current.ScanID {
+				merged[index] = current
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			merged = append(merged, current)
+		}
+	}
+	sortScanHistory(merged)
+	if limit <= 0 {
+		limit = 20
+	}
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged
+}
+
 func formatDisplayTime(value time.Time) string {
 	if value.IsZero() {
 		return ""
@@ -2809,6 +3240,8 @@ func mergeSecurityIssues(issues []model.SecurityIssue) []model.SecurityIssue {
 			current.ServiceID = fallback(current.ServiceID, issue.ServiceID)
 			current.AppID = fallback(current.AppID, issue.AppID)
 			current.ResourceKind = fallback(current.ResourceKind, issue.ResourceKind)
+			current.K8sResourceName = fallback(current.K8sResourceName, issue.K8sResourceName)
+			current.ImageVerification = mergeImageVerification(current.ImageVerification, issue.ImageVerification)
 			current.TeamDisplayName = fallback(current.TeamDisplayName, issue.TeamDisplayName)
 			current.ComponentDisplayName = preferredComponentDisplayName(
 				current.ComponentDisplayName,
@@ -2859,6 +3292,7 @@ func groupIssuesByProblemType(issues []model.SecurityIssue) []model.SecurityIssu
 			grouped.ComponentDisplayName = ""
 			grouped.ResourceName = ""
 			grouped.ResourceKind = ""
+			grouped.K8sResourceName = ""
 			grouped.ResourceCount = 0
 			grouped.Resources = nil
 			groups = append(groups, issueGroup{
@@ -2906,6 +3340,7 @@ func groupIssuesByProblemType(issues []model.SecurityIssue) []model.SecurityIssu
 			group.issue.Image = resources[0].Image
 			group.issue.RegionName = resources[0].RegionName
 			group.issue.ResourceKind = resources[0].ResourceKind
+			group.issue.K8sResourceName = resources[0].K8sResourceName
 		}
 		grouped = append(grouped, group.issue)
 	}
@@ -2915,10 +3350,11 @@ func groupIssuesByProblemType(issues []model.SecurityIssue) []model.SecurityIssu
 func appendIssueResource(group *issueGroup, issue model.SecurityIssue) {
 	resourceName := fallback(issue.ResourceName, issue.Component)
 	resourceKind := strings.TrimSpace(issue.ResourceKind)
-	resourceKey := strings.Join([]string{issue.TeamName, resourceKind, resourceName, issue.ServiceID, issue.AppID, issue.Image}, "\x00")
+	resourceKey := strings.Join([]string{issue.TeamName, resourceKind, resourceName, issue.K8sResourceName, issue.ServiceID, issue.AppID, issue.Image}, "\x00")
 	if index, ok := group.resourceIndex[resourceKey]; ok {
 		group.issue.Resources[index].Count += issue.Count
 		group.issue.Resources[index].ResourceKind = fallback(group.issue.Resources[index].ResourceKind, resourceKind)
+		group.issue.Resources[index].K8sResourceName = fallback(group.issue.Resources[index].K8sResourceName, issue.K8sResourceName)
 		group.issue.Resources[index].ComponentDisplayName = preferredComponentDisplayName(
 			group.issue.Resources[index].ComponentDisplayName,
 			issue.ComponentDisplayName,
@@ -2926,6 +3362,10 @@ func appendIssueResource(group *issueGroup, issue model.SecurityIssue) {
 			issue.Component,
 			resourceName,
 			issue.ServiceID,
+		)
+		group.issue.Resources[index].ImageVerification = mergeImageVerification(
+			group.issue.Resources[index].ImageVerification,
+			issue.ImageVerification,
 		)
 		return
 	}
@@ -2943,13 +3383,40 @@ func appendIssueResource(group *issueGroup, issue model.SecurityIssue) {
 		RegionName:           issue.RegionName,
 		ResourceName:         resourceName,
 		ResourceKind:         resourceKind,
+		K8sResourceName:      issue.K8sResourceName,
 		Component:            issue.Component,
 		ComponentDisplayName: componentDisplayName,
 		Image:                issue.Image,
 		AppID:                issue.AppID,
 		ServiceID:            issue.ServiceID,
 		Count:                issue.Count,
+		ImageVerification:    cloneImageVerification(issue.ImageVerification),
 	})
+}
+
+func mergeImageVerification(current, candidate *model.ImageVerification) *model.ImageVerification {
+	if current == nil {
+		return cloneImageVerification(candidate)
+	}
+	if candidate == nil {
+		return current
+	}
+	rank := func(status string) int {
+		switch status {
+		case "mismatch":
+			return 4
+		case "verified":
+			return 3
+		case "reference_match":
+			return 2
+		default:
+			return 1
+		}
+	}
+	if rank(candidate.Status) > rank(current.Status) {
+		return cloneImageVerification(candidate)
+	}
+	return current
 }
 
 func issueProblemKey(issue model.SecurityIssue) string {

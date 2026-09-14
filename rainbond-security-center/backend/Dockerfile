@@ -1,9 +1,19 @@
-# Build stage
-FROM golang:1.23-alpine AS builder
+# Build stage. Defaults use mirrors that are reachable from mainland China;
+# callers can override every source with docker build --build-arg.
+ARG GO_IMAGE=docker.m.daocloud.io/library/golang:1.23-alpine
+ARG RUNTIME_IMAGE=docker.m.daocloud.io/library/alpine:3.19
+
+FROM ${GO_IMAGE} AS builder
+
+ARG APK_REPOSITORY=https://mirrors.aliyun.com/alpine
+ARG GOPROXY=https://goproxy.cn,direct
+ARG GOSUMDB=sum.golang.google.cn
+ENV GOPROXY=${GOPROXY} GOSUMDB=${GOSUMDB}
 
 WORKDIR /app
 
-RUN apk add --no-cache git ca-certificates
+RUN sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${APK_REPOSITORY}#g" /etc/apk/repositories \
+    && apk add --no-cache git ca-certificates
 
 COPY go.mod go.sum ./
 RUN go mod download
@@ -18,9 +28,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /bin/plugin ./cmd/plugin
 
 # Final stage
-FROM alpine:3.19
+FROM ${RUNTIME_IMAGE}
 
-RUN apk add --no-cache ca-certificates tzdata
+ARG APK_REPOSITORY=https://mirrors.aliyun.com/alpine
+RUN sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${APK_REPOSITORY}#g" /etc/apk/repositories \
+    && apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 

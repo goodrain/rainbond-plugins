@@ -1,5 +1,6 @@
 import React, { Component } from 'react'
 import {
+  Alert,
   Button,
   Drawer,
   Input,
@@ -21,6 +22,7 @@ import {
   DeploymentUnitOutlined,
   DownloadOutlined,
   HistoryOutlined,
+  InfoCircleOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
@@ -40,10 +42,11 @@ import {
 } from '../../api'
 import { isStrictEmptyTeamContext } from '../../api/teamContext'
 import scanPolling from './scanPolling'
-import { buildComponentRoute, getRouteAppID } from './routeHelpers'
+import { buildComponentRoute, buildK8sResourceRoute, getRouteAppID } from './routeHelpers'
 import {
   collectConsoleComponentQueries,
   enrichIssuesWithConsoleComponents,
+  getResourceKind,
   getResourceObject,
   getResourceTypeLabel
 } from './resourcePresentation'
@@ -59,6 +62,7 @@ const {
   SCAN_POLL_TIMEOUT_MS,
   createScanBaseline,
   createScanSettleState,
+  getScanProgressStartText,
   isScanReportInProgress
 } = scanPolling
 
@@ -74,12 +78,10 @@ const severityKeys = ['critical', 'high', 'medium', 'low']
 const issueTypeMeta = {
   image: {
     label: '镜像问题',
-    action: '改镜像 / 升级依赖 / 重建发布',
     className: styles.imageIssueTag
   },
   runtime: {
     label: '运行问题',
-    action: '改配置 / 收敛权限 / 调整资源',
     className: styles.runtimeIssueTag
   }
 }
@@ -393,6 +395,24 @@ export default class PlatformSecurityCenter extends Component {
     return route
   }
 
+  getK8sResourceRoute = row => {
+    const teamName = this.getRouteTeamName(row)
+    const regionName = this.getTeamRegionName(row)
+    const route = buildK8sResourceRoute({
+      teamName,
+      regionName,
+      resourceKind: getResourceKind(row),
+      resourceName: firstValue([row.k8s_resource_name, row.k8sResourceName])
+    })
+    if (!route) {
+      return ''
+    }
+    if (typeof window !== 'undefined' && window.location && (window.location.hash || '').indexOf('#/') === 0) {
+      return `#${route}`
+    }
+    return route
+  }
+
   mergeIssueResource = (issue = {}, resource = {}) => ({
     ...resource,
     team_name: firstValue([resource.team_name, issue.team_name]),
@@ -402,6 +422,7 @@ export default class PlatformSecurityCenter extends Component {
     region_name: firstValue([resource.region_name, issue.region_name]),
     resource_name: firstValue([resource.resource_name, issue.resource_name, issue.component]),
     resource_kind: firstValue([resource.resource_kind, issue.resource_kind]),
+    k8s_resource_name: firstValue([resource.k8s_resource_name, resource.k8sResourceName, issue.k8s_resource_name, issue.k8sResourceName]),
     component: firstValue([resource.component, resource.service_alias, issue.component, issue.service_alias]),
     service_alias: firstValue([resource.service_alias, resource.component, issue.service_alias, issue.component]),
     component_display_name: firstValue([
@@ -511,7 +532,7 @@ export default class PlatformSecurityCenter extends Component {
         scanPolling: true,
         scanBaseline: createScanBaseline(report),
         scanSettleState: null,
-        scanStartedAt: this.formatTime(new Date()),
+        scanStartedAt: '',
         scanLastCheckedAt: '',
         scanPollError: false
       },
@@ -708,7 +729,7 @@ export default class PlatformSecurityCenter extends Component {
 
   openHistory = () => {
     this.setState({ historyVisible: true, historyLoading: true })
-    fetchScanHistory(this.props.baseInfo)
+    fetchScanHistory(this.props.baseInfo, { teamContext: this.state.teamContext })
       .then(history => this.setState({ history, historyLoading: false }))
       .catch(() => {
         message.error('历史扫描加载失败')
@@ -808,7 +829,7 @@ export default class PlatformSecurityCenter extends Component {
           <span>正在生成最新安全报告，完成后页面会自动刷新。</span>
         </div>
         <div className={styles.scanProgressMeta}>
-          <span>开始时间：{scanStartedAt || '-'}</span>
+          <span>{getScanProgressStartText(scanStartedAt)}</span>
           <span>
             {scanPollError
               ? '最近一次检查失败，稍后自动重试'
@@ -819,14 +840,58 @@ export default class PlatformSecurityCenter extends Component {
     )
   }
 
+  renderDashboardActions = () => (
+    <div className={styles.pageActions}>
+      <Button
+        type="primary"
+        icon={<ReloadOutlined />}
+        loading={this.state.scanLoading || this.state.scanPolling}
+        disabled={this.state.scanLoading || this.state.scanPolling}
+        onClick={this.runGlobalScan}
+      >
+        {this.state.scanPolling ? '扫描中' : '全局扫描'}
+      </Button>
+      <Button icon={<HistoryOutlined />} onClick={this.openHistory}>
+        历史扫描
+      </Button>
+      <Button
+        icon={<DownloadOutlined />}
+        loading={this.state.exportLoading}
+        disabled={this.state.exportLoading}
+        onClick={this.exportReport}
+      >
+        {this.state.exportLoading ? '导出中' : '导出报告'}
+      </Button>
+      <Button icon={<SettingOutlined />} onClick={this.openConfig}>
+        基础配置
+      </Button>
+    </div>
+  )
+
   renderOverview() {
     const { report } = this.state
-    if (!report) return null
+    if (!report) {
+      return (
+        <section className={styles.hero}>
+          <div className={`${styles.heroTop} ${styles.heroTopUnavailable}`}>
+            <div className={styles.heroUnavailableState}>
+              <div className={styles.shieldHalo}>
+                <SafetyCertificateOutlined />
+              </div>
+              <div>
+                <span>环境安全状态</span>
+                <strong>{this.state.loading ? '正在加载' : '暂不可用'}</strong>
+              </div>
+            </div>
+          </div>
+        </section>
+      )
+    }
     const posture = getEnvironmentPosture(report.summary)
     const highPrioritySummary = getHighPrioritySummary(report.summary)
     return (
       <section className={styles.hero}>
-        <div className={styles.heroTop}>
+        <div className={`${styles.heroTop} ${styles[posture.tone] || ''}`}>
           <div className={styles.shieldPanel}>
             <div className={styles.shieldHalo}>
               <SafetyCertificateOutlined />
@@ -839,10 +904,6 @@ export default class PlatformSecurityCenter extends Component {
             </div>
             <div className={styles.postureStatus}>
               <strong>{posture.label}</strong>
-            </div>
-            <p>{posture.description}</p>
-            <div className={styles.postureSummary}>
-              <span>基于镜像、运行、网络与访问配置风险综合判断</span>
             </div>
           </div>
           <div className={styles.heroStats}>
@@ -869,9 +930,6 @@ export default class PlatformSecurityCenter extends Component {
                   <span className={styles.domainIcon}>{this.renderDomainIcon(domain.key)}</span>
                   <div>
                     <h3>{domain.title}</h3>
-                    <Tooltip title={domain.description} placement="topLeft">
-                      <p>{domain.description}</p>
-                    </Tooltip>
                   </div>
                   <Tag className={styles.domainTag}>{domain.status}</Tag>
                 </div>
@@ -883,9 +941,6 @@ export default class PlatformSecurityCenter extends Component {
                     </div>
                   ))}
                 </div>
-                <Tooltip title={domain.footer} placement="topLeft">
-                  <footer>{domain.footer}</footer>
-                </Tooltip>
               </div>
             )
           })}
@@ -1025,12 +1080,18 @@ export default class PlatformSecurityCenter extends Component {
     const resource = selectedIssueDetail.resource || {}
     const issueType = this.getIssueType(issue)
     const componentRoute = this.getComponentRoute(resource)
-    const resourceObject = getResourceObject(resource, issue, { hasComponentRoute: !!componentRoute })
+    const k8sResourceRoute = componentRoute ? '' : this.getK8sResourceRoute(resource)
+    const resourceRoute = componentRoute || k8sResourceRoute
+    const resourceObject = getResourceObject(resource, issue, {
+      hasComponentRoute: !!componentRoute,
+      hasK8sRoute: !!k8sResourceRoute
+    })
     const resourceType = getResourceTypeLabel(resource, { hasComponentRoute: !!componentRoute })
     const resourceName = resourceObject.name || resource.resource_name || issue.resource_name || issue.component
     const fixedVersion = issue.fixed_version || (issueType === 'image' ? '暂无明确修复版本' : '按建议调整配置')
     const packageLabel = issueType === 'runtime' ? '问题类型' : '影响包'
     const imageLabel = issueType === 'runtime' ? '问题对象' : '影响镜像'
+    const imageVerification = resource.image_verification || issue.image_verification || {}
     const suggestion = issue.suggestion || issue.fix_suggestion ||
       (issueType === 'image'
         ? `升级 ${issue.package_name || '相关依赖'} 到可用修复版本，并重新构建镜像`
@@ -1054,13 +1115,23 @@ export default class PlatformSecurityCenter extends Component {
           <div className={styles.issueDetailGrid}>
             {this.renderIssueDetailItem('团队', resource.team_display_name || resource.team_name || issue.team_display_name || issue.team_name)}
             {this.renderIssueDetailItem('资源类型', resourceType)}
-            {this.renderIssueDetailItem('资源对象', componentRoute && resourceName ? (
-              <a className={styles.componentLink} href={componentRoute}>{resourceName}</a>
+            {this.renderIssueDetailItem('资源对象', resourceRoute && resourceName ? (
+              <a className={styles.componentLink} href={resourceRoute}>{resourceName}</a>
             ) : resourceName)}
             {this.renderIssueDetailItem(packageLabel, issue.package_name)}
             {this.renderIssueDetailItem('当前版本', issue.installed_version || '暂无版本信息')}
             {this.renderIssueDetailItem('修复版本', fixedVersion)}
+            {imageVerification.runtime_image && this.renderIssueDetailItem('实际运行镜像', imageVerification.runtime_image)}
           </div>
+          {imageVerification.status === 'mismatch' && (
+            <Alert
+              className={styles.issueImageMismatchAlert}
+              type="warning"
+              showIcon
+              message="运行镜像与扫描镜像不一致"
+              description="当前漏洞报告对应工作负载规格镜像，实际运行镜像不同，请进入组件核对镜像摘要。"
+            />
+          )}
           <div className={styles.issueDetailSection}>
             <strong>修复建议</strong>
             <div className={styles.issueSuggestionText}>{suggestion}</div>
@@ -1105,6 +1176,7 @@ export default class PlatformSecurityCenter extends Component {
             region_name: issue.region_name,
             resource_name: issue.resource_name || issue.component,
             resource_kind: issue.resource_kind,
+            k8s_resource_name: issue.k8s_resource_name,
             component: issue.component,
             component_display_name: issue.component_display_name,
             image: issue.image,
@@ -1141,11 +1213,16 @@ export default class PlatformSecurityCenter extends Component {
         width: 260,
         render: (_, row) => {
           const componentRoute = this.getComponentRoute(row)
-          const resourceObject = getResourceObject(row, issue, { hasComponentRoute: !!componentRoute })
+          const k8sResourceRoute = componentRoute ? '' : this.getK8sResourceRoute(row)
+          const resourceRoute = componentRoute || k8sResourceRoute
+          const resourceObject = getResourceObject(row, issue, {
+            hasComponentRoute: !!componentRoute,
+            hasK8sRoute: !!k8sResourceRoute
+          })
           return (
             <div className={styles.resourceNameCell}>
-              {resourceObject.linkable && componentRoute ? (
-                <a className={styles.componentLink} href={componentRoute}>
+              {resourceObject.linkable && resourceRoute ? (
+                <a className={styles.componentLink} href={resourceRoute}>
                   {resourceObject.name}
                 </a>
               ) : resourceObject.name ? (
@@ -1183,7 +1260,7 @@ export default class PlatformSecurityCenter extends Component {
           className={styles.resourceDetailsTable}
           size="middle"
           tableLayout="fixed"
-          rowKey={(row, index) => `${row.team_name || ''}-${row.resource_name || ''}-${row.service_id || ''}-${index}`}
+          rowKey={(row, index) => `${row.team_name || ''}-${row.k8s_resource_name || row.resource_name || ''}-${row.service_id || ''}-${index}`}
           columns={columns}
           dataSource={resources}
           pagination={false}
@@ -1283,7 +1360,12 @@ export default class PlatformSecurityCenter extends Component {
       <section className={`${styles.section} ${styles.issueSection}`}>
         <div className={styles.sectionHeader}>
           <h2>安全问题清单</h2>
-          <span>{activeMeta.label}：{issues.total} 条问题</span>
+          <span className={styles.sectionMeta}>
+            {activeMeta.label} · {issues.total} 条
+            <Tooltip title="问题记录按漏洞和检查项去重；页签数字为资源命中次数">
+              <InfoCircleOutlined aria-label="计数说明" />
+            </Tooltip>
+          </span>
         </div>
         <Tabs
           className={styles.issueTabs}
@@ -1291,10 +1373,6 @@ export default class PlatformSecurityCenter extends Component {
           items={tabItems}
           onChange={this.handleIssueTypeChange}
         />
-        <div className={styles.issueActionBar}>
-          <strong>{activeMeta.label}</strong>
-          <span>{activeMeta.action}</span>
-        </div>
         <div className={styles.issueFilters}>
           <Select
             allowClear
@@ -1440,41 +1518,11 @@ export default class PlatformSecurityCenter extends Component {
   }
 
   render() {
+    const securityCenterClassName = `${styles.securityCenter} ${this.props.globalUtile ? styles.hostedSecurityCenter : ''}`
     return (
-      <div className={styles.securityCenter}>
+      <div className={securityCenterClassName}>
         <header className={styles.pageHeader}>
-          <div>
-            <h1>
-              <SafetyCertificateOutlined />
-              安全中心
-            </h1>
-            <p>展示全局安全态势、团队风险统计和安全问题清单。</p>
-          </div>
-          <Space>
-            <Button
-              type="primary"
-              icon={<ReloadOutlined />}
-              loading={this.state.scanLoading || this.state.scanPolling}
-              disabled={this.state.scanLoading || this.state.scanPolling}
-              onClick={this.runGlobalScan}
-            >
-              {this.state.scanPolling ? '扫描中' : '全局扫描'}
-            </Button>
-            <Button icon={<HistoryOutlined />} onClick={this.openHistory}>
-              历史扫描
-            </Button>
-            <Button
-              icon={<DownloadOutlined />}
-              loading={this.state.exportLoading}
-              disabled={this.state.exportLoading}
-              onClick={this.exportReport}
-            >
-              {this.state.exportLoading ? '导出中' : '导出报告'}
-            </Button>
-            <Button icon={<SettingOutlined />} onClick={this.openConfig}>
-              基础配置
-            </Button>
-          </Space>
+          {this.renderDashboardActions()}
         </header>
         {this.renderScanProgress()}
         <Spin spinning={this.state.loading}>
