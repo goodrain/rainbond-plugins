@@ -731,26 +731,15 @@ export default class PlatformSecurityCenter extends Component {
     this.setState({ configLoading: true })
     updateSecurityConfig(this.props.baseInfo, config)
       .then(saved => {
-        const mirrorSyncFailed = !!saved.mirror_sync_failed
-        const effectiveConfig = { ...saved }
-        delete effectiveConfig.mirror_sync_failed
-        this.setState({ config: effectiveConfig, configVisible: false })
+        this.setState({ config: saved, configVisible: false })
         fetchPlatformReport(this.props.baseInfo, { teamContext: this.state.teamContext })
           .then(report => {
             this.setState({ report, configLoading: false })
-            if (mirrorSyncFailed) {
-              message.warning('配置已生效，安全态势同步失败，请稍后重试')
-            } else {
-              message.success('基础配置已保存')
-            }
+            message.success('基础配置已保存')
           })
           .catch(() => {
             this.setState({ configLoading: false })
-            message.warning(
-              mirrorSyncFailed
-                ? '配置已生效，安全态势同步失败，请稍后重试'
-                : '基础配置已保存，安全态势刷新失败，请刷新页面查看最新数据'
-            )
+            message.warning('基础配置已保存，安全态势刷新失败，请刷新页面查看最新数据')
           })
       })
       .catch(() => {
