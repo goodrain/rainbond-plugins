@@ -1,0 +1,442 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+// Card Section
+.section {
+  background: #fff;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 16px;
+  border: 1px solid #e3e3e3;
+}
+
+.sectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+}
+
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 500;
+  color: #333;
+}
+
+.titleIcon {
+  margin-right: 8px;
+  color: #666;
+}
+
+.toggleWrapper {
+  display: flex;
+  align-items: center;
+}
+
+.toggleLabel {
+  margin-right: 8px;
+  color: #666;
+  font-size: 14px;
+}
+
+// Loading Container
+.loadingContainer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 400px;
+  background: #fff;
+  border-radius: 8px;
+}
+
+// Empty State
+.emptyState {
+  padding: 60px 0;
+  text-align: center;
+}
+
+// Status Card - 无边框，使用浅色背景区分
+.statusCard {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-radius: 8px;
+  padding: 16px 20px;
+  margin-bottom: 20px;
+}
+
+.statusCardError {
+  background: #fff2f0;
+}
+
+.statusCardSuccess {
+  background: #f6ffed;
+}
+
+.statusCardPending {
+  background: #fffbe6;
+}
+
+.statusCardChecking {
+  background: #e6f7ff;
+}
+
+.statusInfo {
+  display: flex;
+  align-items: center;
+}
+
+.statusIconError {
+  font-size: 32px;
+  color: #ff4d4f;
+  margin-right: 12px;
+}
+
+.statusIconSuccess {
+  font-size: 32px;
+  color: #52c41a;
+  margin-right: 12px;
+}
+
+.statusIconPending {
+  font-size: 32px;
+  color: #faad14;
+  margin-right: 12px;
+}
+
+.statusIconChecking {
+  font-size: 32px;
+  color: #1890ff;
+  margin-right: 12px;
+}
+
+.statusText {
+  display: flex;
+  flex-direction: column;
+}
+
+.statusTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+}
+
+.statusDesc {
+  font-size: 12px;
+  color: #666;
+  margin-top: 4px;
+}
+
+.statusTag {
+  border-radius: 4px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+.statusRight {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.updateTime {
+  font-size: 12px;
+  color: #999;
+}
+
+// Failed Reasons - 无边框表格
+.failedReasons {
+  margin-top: 16px;
+}
+
+.failedTitle {
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 500;
+  color: #ff4d4f;
+  margin-bottom: 16px;
+}
+
+.warningIcon {
+  margin-right: 8px;
+  color: #ff4d4f;
+}
+
+.metricsTable {
+  :global(.sourcescan-ant-table) {
+    background: transparent;
+  }
+
+  :global(.sourcescan-ant-table-thead > tr > th) {
+    background: #fafafa;
+    color: #666;
+    font-weight: 500;
+    border-bottom: none;
+    padding: 12px 16px;
+  }
+
+  :global(.sourcescan-ant-table-tbody > tr > td) {
+    background: transparent;
+    border-bottom: none;
+    padding: 12px 16px;
+  }
+
+  :global(.sourcescan-ant-table-tbody > tr:nth-child(odd) > td) {
+    background: #fafafa;
+  }
+}
+
+.tableRow {
+  background: transparent;
+}
+
+.suggestion {
+  margin-top: 16px;
+  font-size: 13px;
+  color: #999;
+}
+
+// Report Section
+.reportTitle {
+  font-size: 16px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 24px;
+
+}
+
+// Quality Overview - 无边框卡片
+.qualityOverview {
+  margin-bottom: 24px;
+}
+
+.overviewTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 16px;
+}
+
+.overviewCards {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 16px;
+}
+
+.overviewCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16px 12px;
+  border-radius: 6px;
+  background: #fafafa;
+  transition: background 0.3s;
+
+  &:hover {
+    background: #f0f0f0;
+  }
+}
+
+.cardIcon {
+  font-size: 18px;
+  color: #666;
+  margin-bottom: 8px;
+}
+
+.cardValue {
+  font-size: 20px;
+  font-weight: 600;
+  color: #333;
+  margin-bottom: 2px;
+}
+
+.cardLabel {
+  font-size: 12px;
+  color: #333;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.cardDesc {
+  font-size: 11px;
+  color: #999;
+  text-align: center;
+  line-height: 1.4;
+}
+
+// Issues Section - 问题详情保留边框样式
+.issuesSection {
+  background: #fafafa;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.issuesHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 20px;
+  background: #fafafa;
+}
+
+.issuesTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+}
+
+.issuesSummary {
+  font-size: 13px;
+  color: #666;
+}
+
+.issuesList {
+  padding: 0;
+  min-height: 200px;
+  background: #fff;
+}
+
+.issueItem {
+  padding: 16px 20px;
+  border-bottom: 1px solid #f5f5f5;
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &:hover {
+    background: #fafafa;
+  }
+}
+
+.issueFile {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: #999;
+  margin-bottom: 8px;
+}
+
+.fileIcon {
+  margin-right: 6px;
+  font-size: 12px;
+}
+
+.issueContent {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.issueMain {
+  flex: 1;
+}
+
+.issueTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 8px;
+}
+
+.issueMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: #666;
+}
+
+.issueType {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #666;
+}
+
+.issueStatus {
+  color: #666;
+}
+
+.issueAssignee {
+  color: #999;
+}
+
+.issueEffort {
+  color: #999;
+}
+
+.issueDate {
+  font-size: 12px;
+  color: #999;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.issuesPagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 20px;
+  background: #fafafa;
+  font-size: 13px;
+  color: #666;
+}
+
+.paginationInfo {
+  color: #999;
+}
+
+// Severity Tooltip
+.severityTooltip {
+  padding: 4px;
+}
+
+.severityTitle {
+  font-size: 13px;
+  font-weight: 500;
+  color: #fff;
+  margin-bottom: 6px;
+}
+
+.severityDesc {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  line-height: 1.5;
+  margin-bottom: 6px;
+}
+
+.severityPriority {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+// Responsive
+@media (max-width: 1200px) {
+  .overviewCards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .overviewCards {
+    grid-template-columns: 1fr;
+  }
+
+  .issueContent {
+    flex-direction: column;
+  }
+
+  .issueDate {
+    margin-top: 8px;
+    text-align: left;
+  }
+}

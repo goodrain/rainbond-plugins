@@ -256,6 +256,7 @@ rainbond-sourcescan/
 │   └── sonarqube/       # SonarQube 客户端
 ├── pkg/
 │   └── database/        # 数据库连接
+├── ui/                  # React 前端插件
 ├── .env.example         # 配置文件示例
 ├── go.mod               # Go 模块定义
 └── README.md            # 项目文档
@@ -270,6 +271,21 @@ rainbond-sourcescan/
 3. 在 `internal/service/` 中实现业务逻辑
 4. 在 `internal/api/handler/` 中添加 HTTP 处理器
 5. 在 `internal/api/router/` 中注册路由
+
+### 前端开发
+
+```bash
+cd ui
+yarn install --frozen-lockfile
+yarn dev
+```
+
+构建生产版插件：
+
+```bash
+cd ui
+yarn build
+```
 
 ### 测试
 

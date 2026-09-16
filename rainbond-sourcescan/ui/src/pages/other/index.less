@@ -1,0 +1,26 @@
+.container {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+
+  .sidebar {
+    width: 200px;
+
+    .sidebarItem {
+      :global(.sourcescan-ant-menu-light.sourcescan-ant-menu-root.sourcescan-ant-menu-inline) {
+        border-right: none;
+      }
+
+      :global(.sourcescan-ant-menu-inline .sourcescan-ant-menu-item) {
+        width: 90% !important;
+      }
+    }
+  }
+
+  .content {
+    border-left: 1px solid #e8e8e8;
+    flex: 1;
+    padding: 20px;
+  }
+
+}
