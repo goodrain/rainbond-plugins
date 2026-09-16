@@ -1,0 +1,19 @@
+server:
+  host: "0.0.0.0"
+  port: 8080
+
+database:
+  type: "sqlite"  # sqlite or mysql
+  # SQLite configuration
+  sqlite:
+    path: "./data/rainbond-gpu.db"
+  # MySQL configuration
+  mysql:
+    host: "localhost"
+    port: 3306
+    user: "root"
+    password: ""
+    dbname: "rainbond_gpu"
+    charset: "utf8mb4"
+    parse_time: true
+    loc: "Local"

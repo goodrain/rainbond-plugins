@@ -1,0 +1,186 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rainbond-system
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rainbond-gpu
+  namespace: rainbond-system
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rainbond-gpu
+rules:
+  # Node permissions
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+
+  # Namespace permissions
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+
+  # Pod permissions
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+  # ResourceQuota permissions
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+
+  # Deployment permissions
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+
+  # StatefulSet permissions
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rainbond-gpu
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rainbond-gpu
+subjects:
+  - kind: ServiceAccount
+    name: rainbond-gpu
+    namespace: rainbond-system
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rainbond-gpu-config
+  namespace: rainbond-system
+data:
+  config.yaml: |
+    server:
+      host: "0.0.0.0"
+      port: 8080
+
+    database:
+      type: "sqlite"
+      sqlite:
+        path: "/app/data/rainbond-gpu.db"
+
+    kubernetes:
+      in_cluster: true
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rainbond-gpu-data
+  namespace: rainbond-system
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rainbond-gpu
+  namespace: rainbond-system
+  labels:
+    app: rainbond-gpu
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rainbond-gpu
+  template:
+    metadata:
+      labels:
+        app: rainbond-gpu
+    spec:
+      serviceAccountName: rainbond-gpu
+      containers:
+        - name: rainbond-gpu
+          image: rainbond/rainbond-gpu:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: DB_TYPE
+              value: "sqlite"
+            - name: DB_PATH
+              value: "/app/data/rainbond-gpu.db"
+            - name: SERVER_HOST
+              value: "0.0.0.0"
+            - name: SERVER_PORT
+              value: "8080"
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+            - name: data
+              mountPath: /app/data
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: config
+          configMap:
+            name: rainbond-gpu-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: rainbond-gpu-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rainbond-gpu
+  namespace: rainbond-system
+  labels:
+    app: rainbond-gpu
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app: rainbond-gpu

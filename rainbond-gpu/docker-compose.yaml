@@ -1,0 +1,63 @@
+version: '3.8'
+
+services:
+  rainbond-gpu:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rainbond/rainbond-gpu:latest
+    container_name: rainbond-gpu
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # Mount config file (optional - modify as needed)
+      - ./config/config.yaml:/app/config/config.yaml:ro
+      # Mount data directory for SQLite
+      - ./data:/app/data
+      # Mount kubeconfig for local development
+      # - ~/.kube/config:/home/rainbond/.kube/config:ro
+    environment:
+      # Database configuration
+      - DB_TYPE=sqlite
+      - DB_PATH=/app/data/rainbond-gpu.db
+      # Server configuration
+      - SERVER_HOST=0.0.0.0
+      - SERVER_PORT=8080
+      # Kubernetes configuration (optional)
+      # - KUBECONFIG=/home/rainbond/.kube/config
+    # For in-cluster deployment, use service account
+    # No need to mount kubeconfig
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    networks:
+      - rainbond-network
+
+  # Optional: MySQL database (uncomment if using MySQL)
+  # mysql:
+  #   image: mysql:8.0
+  #   container_name: rainbond-gpu-mysql
+  #   restart: unless-stopped
+  #   environment:
+  #     MYSQL_ROOT_PASSWORD: rootpassword
+  #     MYSQL_DATABASE: rainbond_gpu
+  #     MYSQL_USER: rainbond
+  #     MYSQL_PASSWORD: rainbond123
+  #   ports:
+  #     - "3306:3306"
+  #   volumes:
+  #     - mysql-data:/var/lib/mysql
+  #   networks:
+  #     - rainbond-network
+
+networks:
+  rainbond-network:
+    driver: bridge
+
+volumes:
+  # mysql-data:
+  data:
