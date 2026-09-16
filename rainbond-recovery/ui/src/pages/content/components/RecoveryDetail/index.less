@@ -1,0 +1,172 @@
+.container {
+  padding: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 20px;
+
+  .backIcon {
+    font-size: 16px;
+    cursor: pointer;
+    color: #666;
+
+    &:hover {
+      color: #1890ff;
+    }
+  }
+
+  .titleIcon {
+    font-size: 20px;
+    color: #1890ff;
+  }
+
+  .title {
+    font-size: 18px;
+    font-weight: 600;
+    color: #333;
+  }
+
+  .taskId {
+    font-size: 14px;
+    color: #999;
+  }
+}
+
+.card {
+}
+
+.infoRow {
+  display: flex;
+}
+
+.infoCol {
+  display: flex;
+}
+
+.fullHeightCard {
+  flex: 1;
+  height: 100%;
+}
+
+.sectionTitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: #333;
+  margin-bottom: 16px;
+}
+
+.infoLabel {
+  font-size: 13px;
+  color: #999;
+  margin-bottom: 4px;
+}
+
+.infoValue {
+  font-size: 14px;
+  color: #333;
+}
+
+.linkText {
+  color: #1890ff;
+  cursor: pointer;
+
+  &:hover {
+    color: #40a9ff;
+  }
+}
+
+// 恢复进度样式
+.progressList {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.progressItem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+
+  .progressIcon {
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: #f0f0f0;
+    color: #999;
+    font-size: 16px;
+  }
+
+  .progressLabel {
+    font-size: 14px;
+    color: #666;
+  }
+}
+
+.progressCompleted {
+  .progressIcon {
+    background: #52c41a;
+    color: #fff;
+  }
+
+  .progressLabel {
+    color: #333;
+  }
+}
+
+// 日志样式
+.logCount {
+  font-size: 13px;
+  font-weight: normal;
+  color: #999;
+  margin-left: 8px;
+}
+
+.logContent {
+  background: #1e1e2e;
+  padding: 16px;
+  max-height: 400px;
+  overflow-y: auto;
+  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  font-size: 13px;
+  line-height: 1.8;
+  border-radius: 8px;
+}
+
+.logLine {
+  color: #cdd6f4;
+}
+
+.logTime {
+  color: #89b4fa;
+  margin-right: 4px;
+}
+
+.logLevel {
+  margin-right: 8px;
+  font-weight: 500;
+}
+
+.logINFO {
+  color: #94e2d5;
+}
+
+.logWARN {
+  color: #f9e2af;
+}
+
+.logERROR {
+  color: #f38ba8;
+}
+
+.logMessage {
+  color: #cdd6f4;
+}
+
+.emptyLogs{
+  color: #fff;
+}

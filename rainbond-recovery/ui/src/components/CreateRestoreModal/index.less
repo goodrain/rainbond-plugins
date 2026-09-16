@@ -1,0 +1,385 @@
+.modalTitle {
+  display: flex;
+  align-items: flex-start;
+
+  .titleIcon {
+    font-size: 24px;
+    color: #1890ff;
+    margin-right: 12px;
+    margin-top: 2px;
+  }
+
+  .titleText {
+    font-size: 16px;
+    font-weight: 600;
+    color: #333;
+  }
+
+  .titleDesc {
+    font-size: 13px;
+    color: #999;
+    margin-top: 2px;
+  }
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.section {
+  margin-bottom: 16px;
+}
+
+.sectionTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 12px;
+}
+
+.sourceCards {
+  display: flex;
+  gap: 16px;
+}
+
+.sourceCard {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  border: 1px solid #e8e8e8;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.3s;
+
+  &:hover {
+    border-color: #1890ff;
+  }
+
+  .sourceIcon {
+    font-size: 32px;
+    color: #666;
+    margin-bottom: 8px;
+  }
+
+  span {
+    font-size: 14px;
+    color: #333;
+  }
+}
+
+.sourceCardActive {
+  border-color: #1890ff;
+  background: #e6f7ff;
+
+  .sourceIcon {
+    color: #1890ff;
+  }
+}
+
+.steps {
+  margin-bottom: 20px;
+  padding: 12px 0;
+}
+
+.stepItem {
+  display: inline-flex;
+  align-items: center;
+}
+
+.stepNumber {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 12px;
+  margin-right: 6px;
+}
+
+.stepText {
+  font-size: 13px;
+}
+
+.stepArrow {
+  color: #999;
+  font-size: 12px;
+}
+
+// 步骤状态样式
+.stepActive {
+  .stepNumber {
+    background: #1890ff;
+    color: #fff;
+  }
+  .stepText {
+    color: #1890ff;
+  }
+}
+
+.stepCompleted {
+  .stepNumber {
+    background: #1890ff;
+    color: #fff;
+  }
+  .stepText {
+    color: #1890ff;
+  }
+}
+
+.stepPending {
+  .stepNumber {
+    background: #f0f0f0;
+    color: #999;
+  }
+  .stepText {
+    color: #999;
+  }
+}
+
+// 上传样式
+.uploadIcon {
+  font-size: 32px;
+  color: #999;
+  margin-bottom: 8px;
+}
+
+.uploadText {
+  font-size: 14px;
+  color: #666;
+  margin-bottom: 4px;
+}
+
+.uploadHint {
+  font-size: 13px;
+  color: #999;
+}
+
+.storageOption {
+  display: flex;
+  align-items: center;
+}
+
+.optionIcon {
+  font-size: 16px;
+  color: #666;
+  margin-right: 8px;
+}
+
+.optionName {
+  font-size: 14px;
+  color: #333;
+  margin-right: 8px;
+}
+
+.optionUrl {
+  font-size: 12px;
+  color: #999;
+  flex: 1;
+  margin-right: 8px;
+}
+
+.backupOption {
+  display: flex;
+  align-items: center;
+}
+
+.backupName {
+  font-size: 14px;
+  color: #333;
+  margin-right: 8px;
+}
+
+.backupSize {
+  font-size: 13px;
+  color: #999;
+  margin-left: 8px;
+}
+
+.previewCard {
+  background: #f5f7fa;
+  border: 1px solid #e8e8e8;
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.previewTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 12px;
+}
+
+.previewInfo {
+  margin-bottom: 12px;
+}
+
+.previewRow {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.previewLabel {
+  font-size: 13px;
+  color: #999;
+  margin-right: 8px;
+}
+
+.previewValue {
+  font-size: 13px;
+  color: #333;
+  margin-right: 24px;
+}
+
+.previewStats {
+  padding-top: 12px;
+  border-top: 1px solid #e8e8e8;
+}
+
+.statsTitle {
+  font-size: 13px;
+  color: #999;
+  margin-bottom: 8px;
+}
+
+.statsRow {
+  display: flex;
+  gap: 24px;
+}
+
+.statItem {
+  font-size: 13px;
+  color: #333;
+
+  :global(.anticon) {
+    margin-right: 4px;
+    color: #666;
+  }
+}
+
+.clusterCard {
+  display: flex;
+  align-items: center;
+  padding: 12px 16px;
+  background: #f5f7fa;
+  border-radius: 8px;
+}
+
+.clusterIcon {
+  font-size: 16px;
+  color: #666;
+  margin-right: 8px;
+}
+
+.clusterName {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+}
+
+.clusterTag {
+  font-size: 13px;
+  color: #999;
+  margin-left: 8px;
+}
+
+.clusterTip {
+  font-size: 13px;
+  color: #999;
+  margin-top: 8px;
+  margin-bottom: 16px;
+}
+
+// 二次确认弹窗样式
+.confirmModalTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.confirmTitleIcon {
+  font-size: 20px;
+  color: #faad14;
+}
+
+.confirmContent {
+  padding: 8px 0;
+}
+
+.warningList {
+  margin: 8px 0 0 0;
+  padding-left: 20px;
+
+  li {
+    margin-bottom: 4px;
+    color: #333;
+
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+}
+
+.confirmBackupInfo {
+  background: #f5f7fa;
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+}
+
+.confirmInfoTitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: #333;
+  margin-bottom: 12px;
+}
+
+.confirmInfoRow {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+}
+
+.confirmInfoLabel {
+  font-size: 13px;
+  color: #999;
+  width: 80px;
+}
+
+.confirmInfoValue {
+  font-size: 13px;
+  color: #333;
+}
+
+.confirmInputSection {
+  margin-top: 16px;
+}
+
+.confirmInputLabel {
+  font-size: 14px;
+  color: #333;
+  margin-bottom: 8px;
+}
+
+.confirmKeyword {
+  font-weight: 600;
+  color: #ff4d4f;
+  background: #fff1f0;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
