@@ -1,0 +1,644 @@
+{
+	"info": {
+		"_postman_id": "rainbond-disaster-backup-api",
+		"name": "Rainbond 灾难备份恢复插件 API",
+		"description": "Rainbond 灾难备份恢复插件的完整 API 接口集合",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "rainbond-disaster-backup"
+	},
+	"item": [
+		{
+			"name": "健康检查",
+			"item": [
+				{
+					"name": "Health Check",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/health",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"health"
+							]
+						},
+						"description": "检查服务健康状态"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "S3 存储管理",
+			"item": [
+				{
+					"name": "创建 S3 存储配置",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"storage_name\": \"MinIO 存储\",\n  \"endpoint\": \"http://minio-service.rbd-system.svc.cluster.local:9000\",\n  \"bucket\": \"rainbond-backups\",\n  \"access_key\": \"admin\",\n  \"secret_key\": \"admin1234\",\n  \"region\": \"\",\n  \"is_default\": true\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/storages",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages"
+							]
+						},
+						"description": "创建新的 S3 存储配置。如果 is_default=true，会自动将其他存储的默认标记取消。"
+					},
+					"response": []
+				},
+				{
+					"name": "列出所有存储配置",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/storages",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages"
+							]
+						},
+						"description": "获取所有 S3 存储配置列表"
+					},
+					"response": []
+				},
+				{
+					"name": "获取单个存储配置",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/storages/:id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages",
+								":id"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "存储配置 ID"
+								}
+							]
+						},
+						"description": "根据 ID 获取单个存储配置"
+					},
+					"response": []
+				},
+				{
+					"name": "更新存储配置",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"storage_name\": \"更新后的存储名称\",\n  \"endpoint\": \"http://new-endpoint:9000\",\n  \"bucket\": \"new-bucket\",\n  \"access_key\": \"new-access-key\",\n  \"secret_key\": \"new-secret-key\",\n  \"is_default\": true,\n  \"enabled\": true\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/storages/:id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages",
+								":id"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "存储配置 ID"
+								}
+							]
+						},
+						"description": "更新指定的存储配置。如果 is_default=true，会自动将其他存储的默认标记取消。"
+					},
+					"response": []
+				},
+				{
+					"name": "删除存储配置",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/storages/:id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages",
+								":id"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "存储配置 ID"
+								}
+							]
+						},
+						"description": "删除指定的存储配置"
+					},
+					"response": []
+				},
+				{
+					"name": "测试存储连接",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/storages/:id/test",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages",
+								":id",
+								"test"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "存储配置 ID"
+								}
+							]
+						},
+						"description": "测试 S3 存储连接。会验证网络连接、认证信息和 bucket 访问权限。如果 bucket 不存在，会自动创建。"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "备份管理",
+			"item": [
+				{
+					"name": "创建备份任务",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"backup_name\": \"manual-backup-20260108\",\n  \"storage_id\": \"storage-id-here\",\n  \"backup_type\": \"manual\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/backups",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups"
+							]
+						},
+						"description": "创建全量备份任务（异步执行）。backup_type 可选值：manual（手动）、scheduled（定时）"
+					},
+					"response": []
+				},
+				{
+					"name": "上传备份文件",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"body": {
+							"mode": "formdata",
+							"formdata": [
+								{
+									"key": "file",
+									"type": "file",
+									"src": "/path/to/backup.tar.gz",
+									"description": "备份文件（tar.gz 格式）"
+								},
+								{
+									"key": "storage_id",
+									"value": "storage-id-here",
+									"type": "text",
+									"description": "目标存储 ID"
+								}
+							]
+						},
+						"url": {
+							"raw": "{{base_url}}/api/backups/upload",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups",
+								"upload"
+							]
+						},
+						"description": "上传备份文件到指定存储。文件会被解析并上传到 S3，同时更新索引。"
+					},
+					"response": []
+				},
+				{
+					"name": "列出所有备份",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/backups?source_type=s3",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups"
+							],
+							"query": [
+								{
+									"key": "source_type",
+									"value": "s3",
+									"description": "过滤备份源类型：s3（从S3索引读取）或 upload（上传的备份）",
+									"disabled": true
+								}
+							]
+						},
+						"description": "获取所有备份列表。可通过 source_type 参数过滤：s3 或 upload"
+					},
+					"response": []
+				},
+				{
+					"name": "获取备份详情",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/backups/:id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups",
+								":id"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "备份 ID"
+								}
+							]
+						},
+						"description": "根据 ID 获取备份详细信息"
+					},
+					"response": []
+				},
+				{
+					"name": "获取备份执行日志",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/backups/:id/logs",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups",
+								":id",
+								"logs"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "备份 ID"
+								}
+							]
+						},
+						"description": "获取备份任务的执行日志（仅 s3 类型备份有日志，upload 类型无日志）"
+					},
+					"response": []
+				},
+				{
+					"name": "下载备份文件",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/backups/:id/download",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups",
+								":id",
+								"download"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "备份 ID"
+								}
+							]
+						},
+						"description": "下载指定的备份文件"
+					},
+					"response": []
+				},
+				{
+					"name": "删除备份",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/backups/:id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"backups",
+								":id"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "备份 ID"
+								}
+							]
+						},
+						"description": "删除指定的备份。会同时删除数据库记录、S3 文件和索引条目。"
+					},
+					"response": []
+				},
+				{
+					"name": "重建 S3 备份索引",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/storages/:id/rebuild-index",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"storages",
+								":id",
+								"rebuild-index"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "存储配置 ID"
+								}
+							]
+						},
+						"description": "扫描 S3 中的所有备份文件，重建 backup-index.json 索引文件"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "恢复管理",
+			"item": [
+				{
+					"name": "创建恢复任务",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"backup_id\": \"backup-id-here\",\n  \"target_cluster_info\": \"目标集群信息（可选）\"\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/restores",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"restores"
+							]
+						},
+						"description": "创建全量恢复任务（异步执行）。支持从 s3 和 upload 两种类型的备份恢复。"
+					},
+					"response": []
+				},
+				{
+					"name": "列出所有恢复任务",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/restores",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"restores"
+							]
+						},
+						"description": "获取所有恢复任务列表"
+					},
+					"response": []
+				},
+				{
+					"name": "获取恢复任务进度",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/restores/:id",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"restores",
+								":id"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "恢复任务 ID"
+								}
+							]
+						},
+						"description": "根据 ID 获取恢复任务的执行进度和状态"
+					},
+					"response": []
+				},
+				{
+					"name": "获取恢复任务日志",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/restores/:id/logs",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"restores",
+								":id",
+								"logs"
+							],
+							"variable": [
+								{
+									"key": "id",
+									"value": "1",
+									"description": "恢复任务 ID"
+								}
+							]
+						},
+						"description": "获取恢复任务的执行日志"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "定时备份策略",
+			"item": [
+				{
+					"name": "获取定时备份配置",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/schedule",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"schedule"
+							]
+						},
+						"description": "获取当前的定时备份配置"
+					},
+					"response": []
+				},
+				{
+					"name": "更新定时备份配置",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"storage_id\": \"storage-id-here\",\n  \"cron_expr\": \"0 0 2 * * *\",\n  \"enabled\": true\n}"
+						},
+						"url": {
+							"raw": "{{base_url}}/api/schedule",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"schedule"
+							]
+						},
+						"description": "更新定时备份配置。cron_expr 格式：秒 分 时 日 月 周（6个字段）。\n\n示例：\n- \"0 0 2 * * *\" - 每天凌晨2点\n- \"0 0 */6 * * *\" - 每6小时\n- \"0 30 1 * * 0\" - 每周日凌晨1:30"
+					},
+					"response": []
+				},
+				{
+					"name": "删除定时备份配置",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{base_url}}/api/schedule",
+							"host": [
+								"{{base_url}}"
+							],
+							"path": [
+								"api",
+								"schedule"
+							]
+						},
+						"description": "删除定时备份配置，停止定时任务"
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					""
+				]
+			}
+		},
+		{
+			"listen": "test",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					""
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:8080",
+			"type": "string"
+		}
+	]
+}

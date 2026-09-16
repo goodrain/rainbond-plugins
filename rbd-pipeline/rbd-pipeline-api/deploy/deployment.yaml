@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rbd-pipeline-api
+  namespace: rbd-pipeline
+  labels:
+    app: rbd-pipeline-api
+    version: v1.0.0
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: rbd-pipeline-api
+  template:
+    metadata:
+      labels:
+        app: rbd-pipeline-api
+        version: v1.0.0
+    spec:
+      serviceAccountName: rbd-pipeline-api
+      containers:
+      - name: api
+        image: registry.cn-hangzhou.aliyuncs.com/zhangqihang/rbd-pipeline-api:20260130-115323
+        imagePullPolicy: Always
+        ports:
+        - name: http
+          containerPort: 8080
+          protocol: TCP
+        volumeMounts:
+        - name: logs
+          mountPath: /app/data/logs
+          readOnly: true
+        env:
+        - name: DATABASE_HOST
+          value: "mysql-service"
+        - name: DATABASE_PORT
+          value: "3306"
+        - name: DATABASE_USERNAME
+          value: "root"
+        - name: DATABASE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: rbd-pipeline-db-secret
+              key: password
+        - name: DATABASE_NAME
+          value: "rbd_pipeline"
+        - name: KUBERNETES_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: LOG_LEVEL
+          value: "info"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: logs
+        hostPath:
+          path: /app/data/logs
+          type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rbd-pipeline-api
+  namespace: rbd-pipeline
+  labels:
+    app: rbd-pipeline-api
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+    protocol: TCP
+  selector:
+    app: rbd-pipeline-api

@@ -1,0 +1,82 @@
+apiVersion: workflow.rainbond.io/v1alpha1
+kind: Workflow
+metadata:
+  name: production-deployment
+  namespace: rbd-pipeline
+  labels:
+    template: production-template
+    environment: production
+spec:
+  name: Production Deployment
+  description: Production deployment with manual approval
+  parameters:
+    version: "2.0.0"
+    environment: "production"
+  stages:
+    - name: Pre-deployment Checks
+      taskLayout: parallel
+      tasks:
+        - type: validation
+          name: Security Scan
+          config:
+            scanner: trivy
+            severity: HIGH,CRITICAL
+        - type: validation
+          name: Dependency Check
+          config:
+            tool: npm audit
+
+    - name: Staging Deployment
+      taskLayout: serial
+      tasks:
+        - type: deploy
+          name: Deploy to Staging
+          config:
+            environment: staging
+            applicationName: myapp
+        - type: test
+          name: Smoke Tests
+          config:
+            suite: smoke
+
+    - name: Approval Gate
+      taskLayout: serial
+      tasks:
+        - type: approval
+          name: Production Approval
+          config:
+            approvers:
+              - admin@example.com
+              - lead@example.com
+            approvalType: any
+            timeout: 3600
+            timeoutAction: reject
+
+    - name: Production Deployment
+      taskLayout: serial
+      tasks:
+        - type: deploy
+          name: Canary Deployment (10%)
+          config:
+            environment: production
+            applicationName: myapp
+            strategy: canary
+            percentage: 10
+        - type: wait
+          name: Wait for Monitoring
+          config:
+            duration: 300
+        - type: deploy
+          name: Full Deployment (100%)
+          config:
+            environment: production
+            applicationName: myapp
+            strategy: rolling
+            percentage: 100
+        - type: notification
+          name: Success Notification
+          config:
+            type: email
+            recipients:
+              - team@example.com
+            subject: "Production Deployment Successful"

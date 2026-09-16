@@ -1,0 +1,49 @@
+# rbd-pipeline API Service Configuration
+
+server:
+  port: 8080
+  mode: debug  # debug, release
+
+database:
+  driver: mysql  # mysql, postgres
+  host: localhost
+  port: 3306
+  username: root
+  password: ""
+  database: rbd_pipeline
+  max_idle_conns: 10
+  max_open_conns: 100
+  conn_max_lifetime: 3600  # seconds
+
+kubernetes:
+  # 是否运行在 K8s 集群内
+  # 注意：会自动检测 KUBERNETES_SERVICE_HOST 环境变量，无需手动设置
+  in_cluster: false  # true when running in K8s cluster
+  # kubeconfig 文件路径（仅在集群外使用）
+  kubeconfig: ~/.kube/config
+  # Workflow CR 所在的 namespace
+  # 注意：部署在 K8s 时会自动从 Pod 所在 namespace 读取（无需配置）
+  # 优先级：环境变量 KUBERNETES_NAMESPACE > ServiceAccount 文件 > 此配置
+  # Workflow CR 会创建在 API 服务相同的 namespace 下
+  namespace: default
+
+log:
+  level: info  # debug, info, warn, error
+  format: json  # json, text
+  output: stdout  # stdout, file
+  file_path: /var/log/rbd-pipeline-api.log
+
+storage:
+  type: s3  # s3, minio, oss
+  endpoint: http://localhost:9000
+  access_key: minioadmin
+  secret_key: minioadmin
+  bucket: rbd-pipeline-logs
+  region: us-east-1
+  use_ssl: false
+
+lark:
+  app_id: ""
+  app_secret: ""
+  # 飞书 API 基础 URL
+  api_base_url: https://open.feishu.cn

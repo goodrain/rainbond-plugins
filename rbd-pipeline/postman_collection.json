@@ -1,0 +1,327 @@
+{
+	"info": {
+		"_postman_id": "rbd-pipeline-api",
+		"name": "Rainbond 流水线 API",
+		"description": "Rainbond 流水线工作流管理系统 API 接口集合\n\n架构说明：\n- 触发器配置直接存储在模板的 JSON 字段中\n- 查询模板时会同时返回 stages 和 triggers\n- 创建 K8s CR 时不包含 triggers 字段",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+		"_exporter_id": "rbd-pipeline"
+	},
+	"item": [
+		{
+			"name": "1. 健康检查",
+			"item": [
+				{
+					"name": "健康检查",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/health",
+							"host": ["{{baseUrl}}"],
+							"path": ["health"]
+						},
+						"description": "检查 API 服务健康状态"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "2. 流水线模板管理",
+			"item": [
+				{
+					"name": "创建流水线模板",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"生产环境部署\",\n  \"description\": \"自动化部署微服务应用到生产环境\",\n  \"stages\": [\n    {\n      \"name\": \"开发环境部署\",\n      \"taskLayout\": \"parallel\",\n      \"tasks\": [\n        {\n          \"type\": \"deploy\",\n          \"name\": \"部署前端\",\n          \"config\": {\n            \"team\": \"team-1\",\n            \"templateId\": \"template-2\",\n            \"applicationName\": \"frontend-web\"\n          }\n        },\n        {\n          \"type\": \"deploy\",\n          \"name\": \"部署后端\",\n          \"config\": {\n            \"team\": \"team-1\",\n            \"templateId\": \"template-3\",\n            \"applicationName\": \"backend-api\"\n          }\n        }\n      ]\n    },\n    {\n      \"name\": \"测试环境部署\",\n      \"taskLayout\": \"serial\",\n      \"tasks\": [\n        {\n          \"type\": \"deploy\",\n          \"name\": \"部署到测试环境\",\n          \"config\": {\n            \"team\": \"team-1\",\n            \"environment\": \"test\"\n          }\n        },\n        {\n          \"type\": \"test\",\n          \"name\": \"运行自动化测试\",\n          \"config\": {\n            \"testSuite\": \"integration-tests\"\n          }\n        }\n      ]\n    },\n    {\n      \"name\": \"生产环境发布\",\n      \"taskLayout\": \"serial\",\n      \"tasks\": [\n        {\n          \"type\": \"approval\",\n          \"name\": \"等待审批\",\n          \"config\": {\n            \"approvers\": [\"admin@example.com\"]\n          }\n        },\n        {\n          \"type\": \"canary\",\n          \"name\": \"灰度发布 10%\",\n          \"config\": {\n            \"percentage\": 10\n          }\n        },\n        {\n          \"type\": \"canary\",\n          \"name\": \"灰度发布 50%\",\n          \"config\": {\n            \"percentage\": 50\n          }\n        },\n        {\n          \"type\": \"deploy\",\n          \"name\": \"全量发布\",\n          \"config\": {\n            \"team\": \"team-1\",\n            \"environment\": \"production\"\n          }\n        }\n      ]\n    }\n  ],\n  \"triggers\": [\n    {\n      \"type\": \"schedule\",\n      \"name\": \"每日定时\",\n      \"enabled\": true,\n      \"config\": {\n        \"cron\": \"0 2 * * *\",\n        \"timezone\": \"Asia/Shanghai\"\n      }\n    }\n  ]\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates"]
+						},
+						"description": "创建流水线模板\n\n功能：\n- 接收画板配置（包含 stages 和 triggers）\n- 触发器直接存储在模板的 JSON 字段中\n- 一次性保存完整的流水线配置"
+					},
+					"response": []
+				},
+				{
+					"name": "查询模板列表",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates?page=1&pageSize=20&name=",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates"],
+							"query": [
+								{
+									"key": "page",
+									"value": "1",
+									"description": "页码（默认：1）"
+								},
+								{
+									"key": "pageSize",
+									"value": "20",
+									"description": "每页数量（默认：20）"
+								},
+								{
+									"key": "name",
+									"value": "",
+									"description": "按名称筛选（可选）"
+								}
+							]
+						},
+						"description": "获取流水线模板列表\n\n功能：\n- 支持分页查询\n- 支持按名称筛选\n- 返回包含 triggers 的完整模板数据"
+					},
+					"response": []
+				},
+				{
+					"name": "查询模板详情",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/{{templateUuid}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "{{templateUuid}}"]
+						},
+						"description": "根据 UUID 查询流水线模板详情\n\n返回数据：\n- 模板基本信息（name、description）\n- stages 配置\n- triggers 配置"
+					},
+					"response": []
+				},
+				{
+					"name": "更新模板",
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"name\": \"生产环境部署（已更新）\",\n  \"description\": \"更新后的描述\",\n  \"stages\": [\n    {\n      \"name\": \"开发环境部署\",\n      \"taskLayout\": \"parallel\",\n      \"tasks\": [\n        {\n          \"type\": \"deploy\",\n          \"name\": \"部署前端\",\n          \"config\": {\n            \"team\": \"team-1\",\n            \"templateId\": \"template-2\",\n            \"applicationName\": \"frontend-web\"\n          }\n        }\n      ]\n    }\n  ],\n  \"triggers\": [\n    {\n      \"type\": \"schedule\",\n      \"name\": \"每日定时\",\n      \"enabled\": false,\n      \"config\": {\n        \"cron\": \"0 3 * * *\"\n      }\n    }\n  ]\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/{{templateUuid}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "{{templateUuid}}"]
+						},
+						"description": "更新流水线模板\n\n功能：\n- 同时更新 stages 和 triggers\n- 完全替换原有配置"
+					},
+					"response": []
+				},
+				{
+					"name": "删除模板",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/{{templateUuid}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "{{templateUuid}}"]
+						},
+						"description": "删除流水线模板\n\n功能：\n- 软删除模板\n- triggers 随模板一起删除"
+					},
+					"response": []
+				},
+				{
+					"name": "YAML 导入模板",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "text/yaml"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "name: 生产环境部署\ndescription: 自动化部署微服务应用到生产环境\nstages:\n  - name: 开发环境部署\n    taskLayout: parallel\n    tasks:\n      - type: deploy\n        name: 部署前端\n        config:\n          team: team-1\n          templateId: template-2\n          applicationName: frontend-web\n      - type: deploy\n        name: 部署后端\n        config:\n          team: team-1\n          templateId: template-3\n          applicationName: backend-api\ntriggers:\n  - type: schedule\n    name: 每日定时\n    enabled: true\n    config:\n      cron: \"0 2 * * *\"\n      timezone: Asia/Shanghai"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/import",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "import"]
+						},
+						"description": "从 YAML 格式导入流水线模板\n\n支持字段：\n- name\n- description\n- stages\n- triggers"
+					},
+					"response": []
+				},
+				{
+					"name": "YAML 导出模板",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/{{templateUuid}}/export",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "{{templateUuid}}", "export"]
+						},
+						"description": "将流水线模板导出为 YAML 格式\n\n导出内容：\n- 完整的模板配置\n- 包含 stages 和 triggers"
+					},
+					"response": []
+				},
+				{
+					"name": "触发执行",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/{{templateUuid}}/execute",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "{{templateUuid}}", "execute"]
+						},
+						"description": "触发流水线执行\n\n特性：\n- 不需要任何请求参数\n- 直接从模板读取 stages 配置\n- 创建 K8s Workflow CR（不包含 triggers）\n- 返回执行 ID"
+					},
+					"response": []
+				},
+				{
+					"name": "查询执行历史",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/templates/{{templateUuid}}/executions?page=1&pageSize=20",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "templates", "{{templateUuid}}", "executions"],
+							"query": [
+								{
+									"key": "page",
+									"value": "1",
+									"description": "页码（默认：1）"
+								},
+								{
+									"key": "pageSize",
+									"value": "20",
+									"description": "每页数量（默认：20）"
+								}
+							]
+						},
+						"description": "获取流水线模板的执行历史记录\n\n支持：\n- 分页查询\n- 按模板查询"
+					},
+					"response": []
+				}
+			]
+		},
+		{
+			"name": "3. 流水线执行管理",
+			"item": [
+				{
+					"name": "查询执行详情",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/executions/{{executionId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "executions", "{{executionId}}"]
+						},
+						"description": "查询流水线执行详情\n\n返回数据：\n- 执行状态（Pending/Running/Succeeded/Failed/Cancelled）\n- 阶段执行信息\n- 任务执行信息\n- 实时进度"
+					},
+					"response": []
+				},
+				{
+					"name": "取消执行",
+					"request": {
+						"method": "POST",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/executions/{{executionId}}/cancel",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "executions", "{{executionId}}", "cancel"]
+						},
+						"description": "取消正在运行的流水线执行\n\n实现：\n- 更新 K8s Workflow CR 的 cancelled 字段为 true\n- Operator 监听变化后停止执行"
+					},
+					"response": []
+				},
+				{
+					"name": "获取执行日志",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/v1/workflows/executions/{{executionId}}/logs?follow=false",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "v1", "workflows", "executions", "{{executionId}}", "logs"],
+							"query": [
+								{
+									"key": "follow",
+									"value": "false",
+									"description": "是否启用流式日志（true: 实时流，false: 历史日志）"
+								}
+							]
+						},
+						"description": "获取流水线执行日志\n\n参数：\n- follow=false: 历史日志\n- follow=true: 实时流式日志（Server-Sent Events）\n\n状态：TODO (Sprint 4 实现)"
+					},
+					"response": []
+				}
+			]
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					"// 全局预请求脚本",
+					"console.log('Request:', pm.request.method, pm.request.url);"
+				]
+			}
+		},
+		{
+			"listen": "test",
+			"script": {
+				"type": "text/javascript",
+				"exec": [
+					"// 全局测试脚本",
+					"pm.test('状态码检查', function () {",
+					"    pm.response.to.have.status(200);",
+					"});",
+					"",
+					"// 保存返回的 UUID 到环境变量",
+					"if (pm.response.code === 200) {",
+					"    var jsonData = pm.response.json();",
+					"    if (jsonData.data && jsonData.data.uuid) {",
+					"        pm.environment.set('templateUuid', jsonData.data.uuid);",
+					"        console.log('已保存 templateUuid:', jsonData.data.uuid);",
+					"    }",
+					"    if (jsonData.data && jsonData.data.executionId) {",
+					"        pm.environment.set('executionId', jsonData.data.executionId);",
+					"        console.log('已保存 executionId:', jsonData.data.executionId);",
+					"    }",
+					"}"
+				]
+			}
+		}
+	],
+	"variable": [
+		{
+			"key": "baseUrl",
+			"value": "http://localhost:8080",
+			"type": "string"
+		},
+		{
+			"key": "templateUuid",
+			"value": "",
+			"type": "string",
+			"description": "流水线模板 UUID（自动从响应中获取）"
+		},
+		{
+			"key": "executionId",
+			"value": "",
+			"type": "string",
+			"description": "执行 ID（自动从响应中获取）"
+		}
+	]
+}

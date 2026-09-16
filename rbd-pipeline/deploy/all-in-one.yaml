@@ -1,0 +1,53 @@
+# All-in-one deployment for testing/development
+# This file combines all components for easy deployment
+# For production, use individual component manifests with proper configuration
+
+# Note: Apply CRD first:
+# kubectl apply -f ../crds/workflow.rainbond.io_workflows.yaml
+
+---
+# Namespace
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rbd-pipeline
+  labels:
+    name: rbd-pipeline
+
+---
+# MySQL (for testing only)
+# See mysql.yaml for full configuration
+
+---
+# MinIO (for testing only)
+# See minio.yaml for full configuration
+
+---
+# Operator RBAC
+# See ../rbd-pipeline-operator/config/rbac/ for full configuration
+
+---
+# Operator Deployment
+# See ../rbd-pipeline-operator/config/manager/deployment.yaml
+
+---
+# API RBAC
+# See ../rbd-pipeline-api/deploy/serviceaccount.yaml
+
+---
+# API ConfigMap & Secret
+# See ../rbd-pipeline-api/deploy/configmap.yaml and secret.yaml
+
+---
+# API Deployment
+# See ../rbd-pipeline-api/deploy/deployment.yaml
+
+---
+# API Service
+# See ../rbd-pipeline-api/deploy/service.yaml
+
+# Usage:
+# 1. kubectl apply -f ../crds/workflow.rainbond.io_workflows.yaml
+# 2. Edit this file to include all components
+# 3. kubectl apply -f all-in-one.yaml
+# 4. kubectl get pods -n rbd-pipeline -w

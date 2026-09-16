@@ -1,0 +1,50 @@
+# Go
+# Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+bin/
+*.test
+*.out
+
+# Build
+dist/
+build/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Temp files
+*.tmp
+*.bak
+*.backup
+
+# Database files
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+# Test and debug files
+*_test_*.sh
+debug_*.sh
+test_*.sh
+test_*.txt
+*_TEST_*.md
+*_TROUBLESHOOTING*.md
+*_NOTE.md
+REVERTED.md
+FIXED_*.md
+TEST_SUMMARY.md
+cleanup-local-files.sh

@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rbd-pipeline-api-config
+  namespace: rbd-pipeline
+  labels:
+    app: rbd-pipeline-api
+data:
+  config.yaml: |
+    server:
+      port: 8080
+      mode: release
+
+    database:
+      driver: mysql
+      host: mysql.rbd-pipeline.svc.cluster.local
+      port: 3306
+      username: rbd_pipeline
+      password: ""  # Override with Secret
+      database: rbd_pipeline
+      max_idle_conns: 10
+      max_open_conns: 100
+      conn_max_lifetime: 3600
+
+    kubernetes:
+      in_cluster: true
+      namespace: rbd-pipeline
+
+    log:
+      level: info
+      format: json
+      output: stdout
+
+    storage:
+      type: s3
+      endpoint: http://minio.rbd-pipeline.svc.cluster.local:9000
+      access_key: ""  # Override with Secret
+      secret_key: ""  # Override with Secret
+      bucket: rbd-pipeline-logs
+      region: us-east-1
+      use_ssl: false

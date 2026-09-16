@@ -1,0 +1,56 @@
+apiVersion: workflow.rainbond.io/v1alpha1
+kind: Workflow
+metadata:
+  name: sample-workflow
+  namespace: rbd-pipeline
+  labels:
+    template: sample-template
+spec:
+  name: Sample Workflow
+  description: A sample workflow for testing
+  parameters:
+    version: "1.0.0"
+    environment: "staging"
+  stages:
+    - name: Build Stage
+      taskLayout: parallel
+      tasks:
+        - type: build
+          name: Build Frontend
+          config:
+            dockerfile: Dockerfile.frontend
+            context: ./frontend
+        - type: build
+          name: Build Backend
+          config:
+            dockerfile: Dockerfile.backend
+            context: ./backend
+
+    - name: Test Stage
+      taskLayout: serial
+      tasks:
+        - type: test
+          name: Unit Tests
+          config:
+            command: npm test
+        - type: test
+          name: Integration Tests
+          config:
+            command: npm run test:integration
+
+    - name: Deploy Stage
+      taskLayout: serial
+      tasks:
+        - type: deploy
+          name: Deploy to Staging
+          config:
+            team: default-team
+            templateId: app-template-001
+            applicationName: sample-app
+            environment: staging
+        - type: notification
+          name: Send Notification
+          config:
+            type: slack
+            channel: "#deployments"
+            message: "Deployment to staging completed"

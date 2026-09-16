@@ -1,0 +1,707 @@
+openapi: 3.0.3
+info:
+  title: Rainbond Pipeline API
+  description: |
+    API for managing workflow templates and executions in Rainbond Pipeline.
+
+    ## Features
+    - Workflow template management (CRUD, YAML import/export)
+    - Workflow execution (manual trigger, real-time monitoring)
+    - Trigger management (schedule, webhook, template version)
+    - Real-time log streaming
+  version: 1.0.0
+  contact:
+    name: Rainbond Team
+    url: https://github.com/goodrain/rbd-pipeline
+  license:
+    name: Apache 2.0
+    url: http://www.apache.org/licenses/LICENSE-2.0.html
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+  - url: https://pipeline.example.com
+    description: Production server
+
+tags:
+  - name: Health
+    description: Health check endpoints
+  - name: Templates
+    description: Workflow template management
+  - name: Executions
+    description: Workflow execution management
+  - name: Triggers
+    description: Trigger management
+
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Health check
+      description: Check API service health status
+      operationId: healthCheck
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /api/v1/workflows/templates:
+    get:
+      tags:
+        - Templates
+      summary: List workflow templates
+      description: Get a paginated list of workflow templates
+      operationId: listTemplates
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+          description: Page number
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+          description: Items per page
+        - name: name
+          in: query
+          schema:
+            type: string
+          description: Filter by template name
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateListResponse'
+
+    post:
+      tags:
+        - Templates
+      summary: Create workflow template
+      description: Create a new workflow template
+      operationId: createTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTemplateRequest'
+      responses:
+        '200':
+          description: Template created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateTemplateResponse'
+
+  /api/v1/workflows/templates/{uuid}:
+    get:
+      tags:
+        - Templates
+      summary: Get workflow template
+      description: Get workflow template details by UUID
+      operationId: getTemplate
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Template UUID
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateResponse'
+
+    put:
+      tags:
+        - Templates
+      summary: Update workflow template
+      description: Update an existing workflow template
+      operationId: updateTemplate
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTemplateRequest'
+      responses:
+        '200':
+          description: Template updated successfully
+
+    delete:
+      tags:
+        - Templates
+      summary: Delete workflow template
+      description: Delete a workflow template (soft delete)
+      operationId: deleteTemplate
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Template deleted successfully
+
+  /api/v1/workflows/templates/import:
+    post:
+      tags:
+        - Templates
+      summary: Import workflow from YAML
+      description: Import a workflow template from YAML format
+      operationId: importTemplate
+      requestBody:
+        required: true
+        content:
+          text/yaml:
+            schema:
+              type: string
+      responses:
+        '200':
+          description: Template imported successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    type: object
+                    properties:
+                      uuid:
+                        type: string
+
+  /api/v1/workflows/templates/{uuid}/export:
+    get:
+      tags:
+        - Templates
+      summary: Export workflow to YAML
+      description: Export a workflow template to YAML format
+      operationId: exportTemplate
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Template exported successfully
+          content:
+            text/yaml:
+              schema:
+                type: string
+
+  /api/v1/workflows/templates/{uuid}/execute:
+    post:
+      tags:
+        - Executions
+      summary: Execute workflow
+      description: Manually trigger workflow execution
+      operationId: executeWorkflow
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecuteRequest'
+      responses:
+        '200':
+          description: Execution started successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecuteResponse'
+
+  /api/v1/workflows/executions/{executionId}:
+    get:
+      tags:
+        - Executions
+      summary: Get execution details
+      description: Get real-time execution details including stage and task status
+      operationId: getExecution
+      parameters:
+        - name: executionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionDetailsResponse'
+
+  /api/v1/workflows/executions/{executionId}/cancel:
+    post:
+      tags:
+        - Executions
+      summary: Cancel execution
+      description: Cancel a running workflow execution
+      operationId: cancelExecution
+      parameters:
+        - name: executionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Execution cancelled successfully
+
+  /api/v1/workflows/executions/{executionId}/logs:
+    get:
+      tags:
+        - Executions
+      summary: Get execution logs
+      description: Get workflow execution logs (real-time or historical)
+      operationId: getExecutionLogs
+      parameters:
+        - name: executionId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: follow
+          in: query
+          schema:
+            type: boolean
+            default: false
+          description: Enable streaming logs (Server-Sent Events)
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    type: object
+                    properties:
+                      logs:
+                        type: string
+                      logPath:
+                        type: string
+
+  /api/v1/workflows/templates/{uuid}/executions:
+    get:
+      tags:
+        - Executions
+      summary: List executions
+      description: Get execution history for a workflow template
+      operationId: listExecutions
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionListResponse'
+
+  /api/v1/workflows/templates/{uuid}/triggers:
+    get:
+      tags:
+        - Triggers
+      summary: List triggers
+      description: Get all triggers for a workflow template
+      operationId: listTriggers
+      parameters:
+        - name: uuid
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Trigger'
+
+  /api/v1/workflows/triggers/{triggerId}:
+    put:
+      tags:
+        - Triggers
+      summary: Update trigger
+      description: Update trigger configuration (e.g., enable/disable)
+      operationId: updateTrigger
+      parameters:
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Trigger updated successfully
+
+components:
+  schemas:
+    Stage:
+      type: object
+      required:
+        - name
+        - taskLayout
+        - tasks
+      properties:
+        name:
+          type: string
+          example: 开发环境部署
+        taskLayout:
+          type: string
+          enum: [serial, parallel]
+          example: parallel
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+
+    Task:
+      type: object
+      required:
+        - type
+        - name
+        - config
+      properties:
+        type:
+          type: string
+          example: deploy
+        name:
+          type: string
+          example: 部署前端
+        config:
+          type: object
+          additionalProperties: true
+
+    Trigger:
+      type: object
+      properties:
+        id:
+          type: integer
+        type:
+          type: string
+          enum: [schedule, template_version, webhook]
+        name:
+          type: string
+        enabled:
+          type: boolean
+        config:
+          type: object
+          additionalProperties: true
+
+    CreateTemplateRequest:
+      type: object
+      required:
+        - name
+        - stages
+      properties:
+        name:
+          type: string
+          example: 生产环境部署
+        description:
+          type: string
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Stage'
+        triggers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Trigger'
+
+    CreateTemplateResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
+        data:
+          type: object
+          properties:
+            uuid:
+              type: string
+            id:
+              type: integer
+            name:
+              type: string
+            createdAt:
+              type: string
+              format: date-time
+
+    TemplateListResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        data:
+          type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/TemplateItem'
+            total:
+              type: integer
+            page:
+              type: integer
+            pageSize:
+              type: integer
+
+    TemplateItem:
+      type: object
+      properties:
+        uuid:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        executionCount:
+          type: integer
+        lastExecutedAt:
+          type: string
+          format: date-time
+
+    TemplateResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        data:
+          type: object
+          properties:
+            uuid:
+              type: string
+            name:
+              type: string
+            description:
+              type: string
+            stages:
+              type: array
+              items:
+                $ref: '#/components/schemas/Stage'
+            triggers:
+              type: array
+              items:
+                $ref: '#/components/schemas/Trigger'
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+
+    ExecuteRequest:
+      type: object
+      properties:
+        triggeredBy:
+          type: string
+          example: 张三
+        parameters:
+          type: object
+          additionalProperties: true
+
+    ExecuteResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        data:
+          type: object
+          properties:
+            executionId:
+              type: string
+            workflowCrName:
+              type: string
+            status:
+              type: string
+              enum: [Pending, Running, Succeeded, Failed, Cancelled]
+
+    ExecutionDetailsResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        data:
+          type: object
+          properties:
+            executionId:
+              type: string
+            workflowCrName:
+              type: string
+            workflowName:
+              type: string
+            phase:
+              type: string
+              enum: [Pending, Running, Succeeded, Failed, Cancelled]
+            triggerType:
+              type: string
+            triggeredBy:
+              type: string
+            startedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+            currentStage:
+              type: integer
+            stages:
+              type: array
+              items:
+                $ref: '#/components/schemas/StageStatus'
+
+    StageStatus:
+      type: object
+      properties:
+        name:
+          type: string
+        index:
+          type: integer
+        phase:
+          type: string
+        taskLayout:
+          type: string
+        startTime:
+          type: string
+          format: date-time
+        completionTime:
+          type: string
+          format: date-time
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskStatus'
+
+    TaskStatus:
+      type: object
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+        phase:
+          type: string
+        startTime:
+          type: string
+          format: date-time
+        completionTime:
+          type: string
+          format: date-time
+
+    ExecutionListResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+        data:
+          type: object
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/ExecutionItem'
+            total:
+              type: integer
+            page:
+              type: integer
+            pageSize:
+              type: integer
+
+    ExecutionItem:
+      type: object
+      properties:
+        executionId:
+          type: string
+        workflowCrName:
+          type: string
+        phase:
+          type: string
+        triggerType:
+          type: string
+        triggeredBy:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+        duration:
+          type: integer
+          description: Duration in seconds

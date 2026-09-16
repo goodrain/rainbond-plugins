@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Rainbond 源码扫描</title>
+  <desc id="desc">蓝色线性盾牌中的源码符号</desc>
+  <path
+    fill="none"
+    stroke="#2468F2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="38"
+    d="M256 54c54 38 106 58 158 70v124c0 104-60 177-158 218-98-41-158-114-158-218V124c52-12 104-32 158-70Z"
+  />
+  <path
+    fill="none"
+    stroke="#2468F2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="34"
+    d="m215 196-53 60 53 60m82-120 53 60-53 60m-15-139-52 158"
+  />
+</svg>

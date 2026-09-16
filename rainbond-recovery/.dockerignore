@@ -1,0 +1,34 @@
+# Git
+.git
+.gitignore
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# Build artifacts
+*.o
+*.a
+*.so
+
+# Test files
+*_test.go
+test/
+
+# Documentation
+*.md
+docs/
+
+# CI/CD
+.github
+
+# Claude
+.claude
+
+# Deployment files (not needed in image)
+deploy/
+
+# Data directories
+data/

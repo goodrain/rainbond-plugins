@@ -1,0 +1,169 @@
+import { Play, Edit, Clock, Trash2, FileCode } from 'lucide-react';
+import { formatDistanceToNow, format } from 'date-fns';
+import { zhCN } from 'date-fns/locale';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { Button } from '@/components/ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { StatusBadge } from './StatusBadge';
+import type { Workflow } from '@/types/workflow';
+
+interface WorkflowListProps {
+  workflows: Workflow[];
+  onEdit: (workflow: Workflow) => void;
+  onExecute: (workflow: Workflow) => void;
+  onHistory: (workflow: Workflow) => void;
+  onDelete: (workflow: Workflow) => void;
+  onViewYaml: (workflow: Workflow) => void;
+}
+
+export function WorkflowList({
+  workflows,
+  onEdit,
+  onExecute,
+  onHistory,
+  onDelete,
+  onViewYaml,
+}: WorkflowListProps) {
+  return (
+    <div className="bg-card rounded-lg border shadow-sm">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-[200px]">流水线名称</TableHead>
+            <TableHead className="w-[250px]">描述</TableHead>
+            <TableHead className="w-[140px]">执行状态</TableHead>
+            <TableHead className="w-[140px]">最近执行时间</TableHead>
+            <TableHead className="w-[140px]">创建时间</TableHead>
+            <TableHead className="w-[160px] text-right">操作</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {workflows.map((workflow) => (
+            <TableRow key={workflow.id} className="group">
+              <TableCell>
+                <button
+                  onClick={() => onEdit(workflow)}
+                  className="font-medium text-foreground hover:text-primary transition-colors text-left"
+                >
+                  {workflow.name}
+                </button>
+              </TableCell>
+              <TableCell>
+                <span className="text-muted-foreground text-sm line-clamp-1">
+                  {workflow.description || '-'}
+                </span>
+              </TableCell>
+              <TableCell>
+                <div className="space-y-1">
+                  <StatusBadge status={workflow.status} />
+                  <div className="text-xs text-muted-foreground">
+                    执行 {workflow.executionCount} 次
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell>
+                <span className="text-sm text-muted-foreground">
+                  {workflow.lastExecutedAt
+                    ? formatDistanceToNow(workflow.lastExecutedAt, {
+                        addSuffix: true,
+                        locale: zhCN,
+                      })
+                    : '-'}
+                </span>
+              </TableCell>
+              <TableCell>
+                <span className="text-sm text-muted-foreground">
+                  {format(workflow.createdAt, 'yyyy-MM-dd HH:mm')}
+                </span>
+              </TableCell>
+              <TableCell>
+                <div className="flex items-center justify-end gap-1">
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        onClick={() => onExecute(workflow)}
+                      >
+                        <Play className="h-4 w-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>执行</TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        onClick={() => onEdit(workflow)}
+                      >
+                        <Edit className="h-4 w-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>编辑</TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        onClick={() => onHistory(workflow)}
+                      >
+                        <Clock className="h-4 w-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>执行历史</TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        onClick={() => onViewYaml(workflow)}
+                      >
+                        <FileCode className="h-4 w-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>查看 YAML</TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-destructive hover:text-destructive"
+                        onClick={() => onDelete(workflow)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>删除</TooltipContent>
+                  </Tooltip>
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}

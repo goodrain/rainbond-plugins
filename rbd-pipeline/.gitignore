@@ -1,0 +1,16 @@
+# Local planning and editor files
+.claude/
+.idea/
+.vscode/
+docs/plans/
+docs/superpowers/
+API_DESIGN.md
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Generated artifacts
+.build-info
+*.tar
+bin/

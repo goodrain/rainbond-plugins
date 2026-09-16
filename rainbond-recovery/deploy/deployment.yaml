@@ -1,0 +1,172 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: disaster-backup-plugin
+  namespace: rbd-system
+  labels:
+    app: disaster-backup-plugin
+    version: v1.0
+spec:
+  replicas: 1  # 单例部署(定时任务需要)
+  selector:
+    matchLabels:
+      app: disaster-backup-plugin
+  template:
+    metadata:
+      labels:
+        app: disaster-backup-plugin
+        version: v1.0
+    spec:
+      serviceAccountName: disaster-backup-plugin
+      containers:
+      - name: plugin
+        image: rainbond/disaster-backup-plugin:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8080
+          protocol: TCP
+        env:
+        - name: PLUGIN_DB_DSN
+          valueFrom:
+            secretKeyRef:
+              name: disaster-backup-plugin-secret
+              key: plugin-db-dsn
+        - name: CONSOLE_DB_DSN
+          valueFrom:
+            secretKeyRef:
+              name: disaster-backup-plugin-secret
+              key: console-db-dsn
+        - name: REGION_DB_DSN
+          valueFrom:
+            secretKeyRef:
+              name: disaster-backup-plugin-secret
+              key: region-db-dsn
+        - name: UPLOAD_DIR
+          value: "/data/backups/uploaded"
+        volumeMounts:
+        - name: kubeconfig
+          mountPath: /root/.kube
+          readOnly: true
+        - name: backup-storage
+          mountPath: /data/backups
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+      volumes:
+      - name: kubeconfig
+        secret:
+          secretName: disaster-backup-plugin-kubeconfig
+          optional: true
+      - name: backup-storage
+        persistentVolumeClaim:
+          claimName: disaster-backup-plugin-pvc
+      restartPolicy: Always
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: disaster-backup-plugin
+  namespace: rbd-system
+  labels:
+    app: disaster-backup-plugin
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8080
+    targetPort: http
+    protocol: TCP
+    name: http
+  selector:
+    app: disaster-backup-plugin
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: disaster-backup-plugin-pvc
+  namespace: rbd-system
+  labels:
+    app: disaster-backup-plugin
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: ""  # 使用默认StorageClass
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: disaster-backup-plugin
+  namespace: rbd-system
+  labels:
+    app: disaster-backup-plugin
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: disaster-backup-plugin
+  labels:
+    app: disaster-backup-plugin
+rules:
+- apiGroups: [""]
+  resources:
+  - persistentvolumes
+  - persistentvolumeclaims
+  - namespaces
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: disaster-backup-plugin
+  labels:
+    app: disaster-backup-plugin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: disaster-backup-plugin
+subjects:
+- kind: ServiceAccount
+  name: disaster-backup-plugin
+  namespace: rbd-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: disaster-backup-plugin-secret
+  namespace: rbd-system
+  labels:
+    app: disaster-backup-plugin
+type: Opaque
+stringData:
+  plugin-db-dsn: "user:password@tcp(host:3306)/disaster_backup?charset=utf8mb4&parseTime=True&loc=Local"
+  console-db-dsn: "user:password@tcp(host:3306)/console?charset=utf8mb4&parseTime=True&loc=Local"
+  region-db-dsn: "user:password@tcp(host:3306)/region?charset=utf8mb4&parseTime=True&loc=Local"

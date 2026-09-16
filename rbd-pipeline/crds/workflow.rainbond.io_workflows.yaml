@@ -1,0 +1,278 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workflows.workflow.rainbond.io
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.14.0
+spec:
+  group: workflow.rainbond.io
+  names:
+    kind: Workflow
+    listKind: WorkflowList
+    plural: workflows
+    singular: workflow
+    shortNames:
+      - wf
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          description: |
+            Workflow 代表一次流水线执行（类似 Kubernetes Job）
+            每次执行流水线时，创建一个新的 Workflow CR
+          type: object
+          required:
+            - spec
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              description: WorkflowSpec 定义流水线的执行内容
+              type: object
+              required:
+                - name
+                - stages
+              properties:
+                name:
+                  description: 流水线名称
+                  type: string
+                  minLength: 1
+                  maxLength: 63
+                description:
+                  description: 流水线描述
+                  type: string
+                  maxLength: 500
+                cancelled:
+                  description: 是否取消执行
+                  type: boolean
+                  default: false
+                parameters:
+                  description: 执行参数（用于变量替换）
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                stages:
+                  description: 流水线阶段列表
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required:
+                      - name
+                      - tasks
+                    properties:
+                      name:
+                        description: 阶段名称
+                        type: string
+                        minLength: 1
+                      taskLayout:
+                        description: 任务布局模式
+                        type: string
+                        enum:
+                          - serial
+                          - parallel
+                        default: serial
+                      tasks:
+                        description: 任务列表
+                        type: array
+                        minItems: 1
+                        items:
+                          type: object
+                          required:
+                            - type
+                            - name
+                          properties:
+                            type:
+                              description: 任务类型
+                              type: string
+                            name:
+                              description: 任务名称
+                              type: string
+                              minLength: 1
+                            config:
+                              description: 任务配置
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
+            status:
+              description: WorkflowStatus 定义流水线执行状态
+              type: object
+              properties:
+                phase:
+                  description: 执行状态
+                  type: string
+                  enum:
+                    - Pending       # 等待执行
+                    - Running       # 执行中
+                    - Succeeded     # 成功完成
+                    - Failed        # 失败
+                    - Cancelled     # 已取消
+                startTime:
+                  description: 开始时间
+                  type: string
+                  format: date-time
+                completionTime:
+                  description: 完成时间
+                  type: string
+                  format: date-time
+                currentStage:
+                  description: 当前执行的阶段索引
+                  type: integer
+                  minimum: 0
+                stageStatuses:
+                  description: 各阶段执行状态
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      name:
+                        description: 阶段名称
+                        type: string
+                      index:
+                        description: 阶段索引
+                        type: integer
+                      phase:
+                        description: 阶段状态
+                        type: string
+                        enum:
+                          - Pending
+                          - Running
+                          - Succeeded
+                          - Failed
+                          - Skipped
+                          - Cancelled
+                      startTime:
+                        type: string
+                        format: date-time
+                      completionTime:
+                        type: string
+                        format: date-time
+                      taskStatuses:
+                        description: 任务状态列表
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            name:
+                              description: 任务名称
+                              type: string
+                            type:
+                              description: 任务类型
+                              type: string
+                            phase:
+                              description: 任务状态
+                              type: string
+                              enum:
+                                - Pending
+                                - Running
+                                - Succeeded
+                                - Failed
+                                - Waiting
+                                - Skipped
+                                - Cancelled
+                            startTime:
+                              type: string
+                              format: date-time
+                            completionTime:
+                              type: string
+                              format: date-time
+                            retryCount:
+                              description: 已重试次数
+                              type: integer
+                              default: 0
+                            jobName:
+                              description: 关联的 K8s Job 名称
+                              type: string
+                            message:
+                              description: 状态消息
+                              type: string
+                            reason:
+                              description: 状态原因
+                              type: string
+                            approvalInfo:
+                              description: 审批信息（仅审批任务有值）
+                              type: object
+                              properties:
+                                approvers:
+                                  description: 审批人列表
+                                  type: array
+                                  items:
+                                    type: string
+                                approvalType:
+                                  description: 审批类型
+                                  type: string
+                                  enum:
+                                    - any
+                                    - all
+                                timeout:
+                                  description: 审批超时时间（秒）
+                                  type: integer
+                                timeoutAction:
+                                  description: 超时操作
+                                  type: string
+                                  enum:
+                                    - reject
+                                    - approve
+                                approvalRecords:
+                                  description: 审批记录
+                                  type: array
+                                  items:
+                                    type: object
+                                    properties:
+                                      approver:
+                                        type: string
+                                      decision:
+                                        type: string
+                                        enum:
+                                          - approved
+                                          - rejected
+                                      comment:
+                                        type: string
+                                      timestamp:
+                                        type: string
+                                        format: date-time
+                message:
+                  description: 执行消息
+                  type: string
+                reason:
+                  description: 状态原因
+                  type: string
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type:
+                        type: string
+                      status:
+                        type: string
+                      lastTransitionTime:
+                        type: string
+                        format: date-time
+                      reason:
+                        type: string
+                      message:
+                        type: string
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Stage
+          type: string
+          jsonPath: .status.currentStage
+        - name: Started
+          type: date
+          jsonPath: .status.startTime
+        - name: Completed
+          type: date
+          jsonPath: .status.completionTime
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp

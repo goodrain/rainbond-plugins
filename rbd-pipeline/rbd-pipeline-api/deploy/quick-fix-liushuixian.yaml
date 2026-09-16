@@ -1,0 +1,25 @@
+# 快速修复 liushuixian namespace 的 RBAC 权限问题
+# 使用方法: kubectl apply -f quick-fix-liushuixian.yaml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rbd-pipeline-api
+  namespace: liushuixian
+  labels:
+    app: rbd-pipeline-api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rbd-pipeline-api-liushuixian
+  labels:
+    app: rbd-pipeline-api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rbd-pipeline-api
+subjects:
+- kind: ServiceAccount
+  name: rbd-pipeline-api
+  namespace: liushuixian

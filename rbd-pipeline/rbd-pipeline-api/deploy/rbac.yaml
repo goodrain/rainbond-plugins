@@ -1,0 +1,100 @@
+# API Service RBAC 配置
+# 用于 API Service 访问 K8s 创建和管理 Workflow CR
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rbd-pipeline-api
+  namespace: rbd-pipeline
+  labels:
+    app: rbd-pipeline-api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rbd-pipeline-api
+  labels:
+    app: rbd-pipeline-api
+rules:
+# Workflow CR 管理
+- apiGroups:
+  - workflow.rainbond.io
+  resources:
+  - workflows
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+
+# Workflow CR Status 查询
+- apiGroups:
+  - workflow.rainbond.io
+  resources:
+  - workflows/status
+  verbs:
+  - get
+  - update
+  - patch
+
+# Pod 查询（用于获取执行日志）
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+
+# Pod 日志查询
+- apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rbd-pipeline-api
+  labels:
+    app: rbd-pipeline-api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rbd-pipeline-api
+subjects:
+- kind: ServiceAccount
+  name: rbd-pipeline-api
+  namespace: rbd-pipeline
+---
+# 为其他 namespace 部署提供权限支持
+# 如果你在 liushuixian 等其他 namespace 部署 API 服务，
+# 需要创建对应的 ServiceAccount 和 ClusterRoleBinding
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rbd-pipeline-api
+  namespace: liushuixian
+  labels:
+    app: rbd-pipeline-api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rbd-pipeline-api-liushuixian
+  labels:
+    app: rbd-pipeline-api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rbd-pipeline-api
+subjects:
+- kind: ServiceAccount
+  name: rbd-pipeline-api
+  namespace: liushuixian

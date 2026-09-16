@@ -1,0 +1,116 @@
+# 为 liushuixian namespace 创建 RBAC 配置
+# 快速修复 Operator 权限问题
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rbd-pipeline-operator
+  namespace: liushuixian
+  labels:
+    app: rbd-pipeline-operator
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rbd-pipeline-operator
+  labels:
+    app: rbd-pipeline-operator
+rules:
+# Workflow CR management
+- apiGroups:
+  - workflow.rainbond.io
+  resources:
+  - workflows
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - workflow.rainbond.io
+  resources:
+  - workflows/status
+  verbs:
+  - get
+  - update
+  - patch
+- apiGroups:
+  - workflow.rainbond.io
+  resources:
+  - workflows/finalizers
+  verbs:
+  - update
+
+# Job management
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+
+# Pod access for logs
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+
+# Pod logs
+- apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
+  - list
+
+# Events
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+
+# Leader election
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rbd-pipeline-operator-liushuixian
+  labels:
+    app: rbd-pipeline-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rbd-pipeline-operator
+subjects:
+- kind: ServiceAccount
+  name: rbd-pipeline-operator
+  namespace: liushuixian

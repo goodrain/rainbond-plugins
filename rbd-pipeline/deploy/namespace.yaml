@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rbd-pipeline
+  labels:
+    name: rbd-pipeline
+    app.kubernetes.io/part-of: rbd-pipeline

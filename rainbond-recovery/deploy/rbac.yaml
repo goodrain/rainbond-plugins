@@ -1,0 +1,70 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rainbond-backup
+  namespace: zhangqh  # 根据你的实际 namespace 修改
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rainbond-backup-reader
+rules:
+# 读取 PV（cluster-scoped）
+- apiGroups: [""]
+  resources:
+    - persistentvolumes
+  verbs:
+    - get
+    - list
+    - watch
+# 读取 PVC（namespace-scoped）
+- apiGroups: [""]
+  resources:
+    - persistentvolumeclaims
+  verbs:
+    - get
+    - list
+    - watch
+# 读取其他 K8s 资源
+- apiGroups: [""]
+  resources:
+    - pods
+    - services
+    - configmaps
+    - secrets
+    - namespaces
+  verbs:
+    - get
+    - list
+    - watch
+- apiGroups: ["apps"]
+  resources:
+    - deployments
+    - statefulsets
+    - daemonsets
+    - replicasets
+  verbs:
+    - get
+    - list
+    - watch
+- apiGroups: ["batch"]
+  resources:
+    - jobs
+    - cronjobs
+  verbs:
+    - get
+    - list
+    - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rainbond-backup-reader-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rainbond-backup-reader
+subjects:
+- kind: ServiceAccount
+  name: rainbond-backup
+  namespace: zhangqh  # 根据你的实际 namespace 修改
