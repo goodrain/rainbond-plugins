@@ -1,0 +1,99 @@
+
+.strategy-form {
+  padding: 18px;
+}
+
+.strategy-content {
+  display: flex;
+  flex-direction: row;
+  padding: @basePadding;
+  overflow-x: auto;
+  box-sizing: border-box;
+}
+
+.trigger-condition-preview {
+  width: 70px;
+  .ant-tooltip-inner {
+    text-align: center;
+  }
+}
+
+.strategy-table-content {
+  flex: 1;
+  padding: 10px;
+  width: calc(100% - 370px);
+  overflow: auto;
+  .strategy-table-title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    background: @colorGray6;
+    padding: 8px 24px;
+    margin-bottom: 15px;
+    border: 1px solid #e0dee2;
+    &-label {
+      color: @fontColorLevel1;
+      font-size: @baseFontSizeSmall;
+      font-weight: bold;
+      display: inline;
+    }
+    &-sub {
+      margin-top: 8px;
+      &-item {
+        font-size: @baseFontSizeTiny;
+      }
+    }
+  }
+  .strategy-table-search {
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    padding: 0;
+    &-left {
+      &-refresh {
+        margin-right: 8px;
+      }
+    }
+    &-right {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+    }
+    
+  }
+}
+
+.control-icon-normal {
+  line-height: 32px !important;
+}
+
+.control-icon-high {
+  line-height: 120px;
+}
+.Promeql-content {
+  .ant-form-item-control-input-content {
+    // position: relative;
+    // .ant-form-item {
+    //   width: 1124px;
+    // }
+
+    .promql-editor {
+      max-width: 96%;
+    }
+    .Promeql-icon-btn {
+      position: absolute;
+      top: 10px;
+      right: 20px;
+    }
+  }
+}
+.bottom-content {
+  position: sticky;
+  padding: 1px 0;
+  bottom: 0;
+  background: @colorWhite;
+  border-top: 0.5px solid #eee;
+  button {
+    margin-right: 8px;
+  }
+}

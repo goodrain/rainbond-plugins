@@ -1,0 +1,94 @@
+.webhooks-container {
+  display: flex;
+  gap: 16px;
+}
+
+.webhooks-content {
+  width: 100%;
+}
+
+.webhook-item {
+  border: 1px solid var(--fc-border-color);
+  padding: 16px;
+  margin-bottom: 10px;
+  position: relative;
+}
+
+.webhook-item-remove {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  color: #999;
+
+  &:hover {
+    color: #333;
+  }
+}
+
+.webhooks-doc {
+  width: 300px;
+}
+
+.channels-container {
+  .ant-table {
+    margin-top: 0 !important;
+  }
+}
+
+.n9e-border-base {
+  padding: 12px;
+  background: #fff;
+
+  .ant-tabs-nav-container {
+    height: 38px !important;
+  }
+
+  .ant-tabs-tab + .ant-tabs-tab {
+    margin: 0 0 0 0px;
+  }
+
+  .ant-tabs-tab {
+    height: 38px !important;
+    line-height: 38px !important;
+    background-color: #fff !important;
+    margin-top: 12px !important;
+    margin-right: 0px !important;
+    margin-left: 0px !important;
+    padding: 0px 16px !important;
+    border-radius: 0 !important;
+    border: 1px solid #E2E2E2 !important;
+    border-left: none !important;
+    box-sizing: border-box;
+  }
+
+  .ant-tabs-tab:first-child {
+    border-left: 1px solid #E2E2E2 !important;
+  }
+
+  .ant-tabs-bar {
+    margin: 0;
+  }
+
+  .ant-tabs-nav-container {
+    overflow: visible !important;
+  }
+
+  .ant-tabs-tab-active {
+    color: #4D73b1 !important;
+    background-color: #f9f9f9 !important;
+  }
+
+  .ant-tabs-nav-scroll {
+    overflow: visible !important;
+  }
+
+  .ant-tabs-nav-container-scrolling {
+    overflow: visible !important;
+  }
+
+  .ant-tabs-ink-bar {
+    display: none !important;
+  }
+}
