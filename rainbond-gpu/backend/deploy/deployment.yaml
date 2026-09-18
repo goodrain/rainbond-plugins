@@ -1,0 +1,123 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rainbond-gpu-data
+  namespace: rbd-plugins
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rainbond-gpu
+  namespace: rbd-plugins
+  labels:
+    app: rainbond-gpu
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rainbond-gpu
+  template:
+    metadata:
+      labels:
+        app: rainbond-gpu
+    spec:
+      serviceAccountName: rainbond-gpu
+      containers:
+        - name: rainbond-gpu
+          image: your-registry/rainbond-gpu:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: webhook
+              containerPort: 443
+              protocol: TCP
+          env:
+            # Optional: Override default settings with environment variables
+            - name: SERVER_HOST
+              value: "0.0.0.0"
+            - name: SERVER_PORT
+              value: "8080"
+            - name: WEBHOOK_HOST
+              value: "0.0.0.0"
+            - name: WEBHOOK_PORT
+              value: "443"
+            - name: WEBHOOK_SERVER_NAME
+              value: "rainbond-gpu.rbd-plugins.svc"
+            - name: DB_TYPE
+              value: "sqlite"
+            - name: SQLITE_PATH
+              value: "/app/data/rainbond-gpu.db"
+            # KUBECONFIG is empty, will use in-cluster ServiceAccount
+          resources:
+            limits:
+              cpu: 500m
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: webhook-tls
+              mountPath: /app/tls
+              readOnly: true
+            # Optional: Mount config file if needed
+            # - name: config
+            #   mountPath: /app/config
+            #   readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: rainbond-gpu-data
+        - name: webhook-tls
+          secret:
+            secretName: rainbond-gpu-webhook-tls
+        # Optional: Mount config from ConfigMap or Secret
+        # - name: config
+        #   configMap:
+        #     name: rainbond-gpu-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rainbond-gpu
+  namespace: rbd-plugins
+  labels:
+    app: rainbond-gpu
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+    - port: 443
+      targetPort: webhook
+      protocol: TCP
+      name: webhook
+  selector:
+    app: rainbond-gpu

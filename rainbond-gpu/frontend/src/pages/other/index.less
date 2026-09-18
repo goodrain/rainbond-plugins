@@ -1,0 +1,131 @@
+.container {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+
+  .sidebar {
+    width: 200px;
+
+    .sidebarItem {
+      :global(.gpu-ant-menu-light.gpu-ant-menu-root.gpu-ant-menu-inline) {
+        border-right: none;
+      }
+
+      :global(.gpu-ant-menu-inline .gpu-ant-menu-item) {
+        width: 90% !important;
+      }
+    }
+  }
+
+  .content {
+    border-left: 1px solid #e8e8e8;
+    flex: 1;
+    padding: 20px;
+  }
+}
+
+// 新增页面容器样式
+.pageContainer {
+  min-height: 60vh;
+}
+
+.pageHeader {
+  .pageTitle {
+    font-size: 24px;
+    font-weight: 600;
+    color: #262626;
+  }
+
+  .pageSubtitle {
+    margin: 0;
+    font-size: 14px;
+    color: #8c8c8c;
+  }
+}
+
+.configCard, .quotaCard {
+  border-radius: 8px;
+
+  :global(.ant-card-head) {
+    border-bottom: 1px solid #f0f0f0;
+  }
+
+  :global(.ant-card-head-title) {
+    font-size: 16px;
+    font-weight: 600;
+    color: #262626;
+  }
+}
+
+.configCard {
+  margin-bottom: 24px;
+
+  :global(.gpu-ant-form-item-label > label) {
+    font-weight: 500;
+    color: #595959;
+  }
+
+}
+
+.quotaCard {
+  .quotaItem {
+    padding: 16px;
+    background: #fafafa;
+    border-radius: 8px;
+    border: 1px solid #f0f0f0;
+  }
+
+  .quotaHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 16px;
+  }
+
+  .quotaTitle {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: #595959;
+  }
+
+  .quotaValue {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 18px;
+
+    .used {
+      font-weight: 700;
+      color: #1890ff;
+    }
+
+    .separator {
+      color: #8c8c8c;
+      font-weight: 400;
+    }
+
+    .total {
+      font-weight: 600;
+      color: #262626;
+    }
+
+    .unit {
+      font-size: 14px;
+      color: #8c8c8c;
+      font-weight: 500;
+    }
+  }
+
+  .quotaFooter {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 12px;
+    font-size: 13px;
+    color: #595959;
+
+    span {
+      font-weight: 500;
+    }
+  }
+}

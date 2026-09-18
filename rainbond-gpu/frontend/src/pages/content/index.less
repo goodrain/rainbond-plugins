@@ -1,0 +1,877 @@
+.container {
+  min-height: 60vh;
+
+  // 总览统计区域
+  .overviewSection {
+    margin-bottom: 24px;
+
+    .statCard {
+      position: relative;
+      height: 100%;
+      border-radius: 8px;
+      padding: 8px 12px;
+      overflow: hidden;
+      background: radial-gradient(
+        circle at top right,
+        rgba(21, 90, 239, 0.08) 0%,
+        rgba(21, 90, 239, 0.04) 40%,
+        transparent 80%
+      );
+      border: 1px solid rgba(73, 84, 100, 0.1);
+      border-radius: 14px;
+      :global(.gpu-ant-card-body) {
+        padding: 0;
+      }
+      :global(.gpu-ant-statistic-title) {
+        color: #8d9bad;
+        font-size: 12px;
+        line-height: 20px;
+      }
+
+      :global(.gpu-ant-statistic-content) {
+        margin-top: 8px;
+        color: #495464;
+        font-size: 24px;
+        line-height: 36px;
+        font-weight: 700 !important;
+        word-break: break-word;
+      }
+    }
+
+    .statCardIcon {
+      position: absolute;
+      right: 12px;
+      bottom: -8px;
+      width: 64px;
+      height: 64px;
+      color: rgba(73, 84, 100, 0.06);
+      pointer-events: none;
+    }
+  }
+
+  // 资源监控与配额区域
+  .resourceSection {
+    .tabBarStyle {
+      overflow: visible !important;
+
+      :global {
+        .gpu-ant-tabs-nav-container {
+          overflow: visible !important;
+          height: 38px !important;
+        }
+
+        .gpu-ant-tabs-nav-wrap {
+          border-bottom: 1px solid #e2e2e2 !important;
+        }
+
+        .gpu-ant-tabs-tab {
+          height: 38px !important;
+          background-color: #fff !important;
+          line-height: 12px;
+          margin: 0px !important;
+          border-radius: 0 !important;
+          border: 1px solid #e2e2e2 !important;
+          border-bottom: 0 !important;
+          border-left: none !important;
+          box-sizing: border-box;
+          padding: 12px;
+          margin: 0;
+          font-size: 14px;
+        }
+
+        .gpu-ant-tabs-ink-bar {
+          height: 0 !important;
+        }
+
+        .gpu-ant-tabs-tab:first-child {
+          border-left: 1px solid #e2e2e2 !important;
+        }
+
+        .gpu-ant-tabs-bar {
+          margin: 0;
+        }
+
+        .gpu-ant-tabs-ink-bar {
+          bottom: -1px !important;
+        }
+
+        .gpu-ant-tabs-top-content {
+          border-radius: 5px;
+        }
+
+        .gpu-ant-tabs-card-content {
+          background-color: #fff;
+          padding: 12px 0;
+        }
+
+        .gpu-ant-tabs-nav-scroll {
+          overflow: visible !important;
+        }
+
+        .gpu-ant-tabs-nav-container-scrolling {
+          overflow: visible !important;
+        }
+      }
+    }
+
+    .sectionHeader {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 16px;
+
+      .sectionTitle {
+        font-size: 20px;
+        font-weight: 600;
+        color: #262626;
+        margin: 0;
+      }
+
+      .sectionStats {
+        display: flex;
+        gap: 20px;
+
+        .statItem {
+          font-size: 13px;
+          color: #8c8c8c;
+
+          strong {
+            color: #262626;
+            margin-left: 4px;
+          }
+        }
+      }
+    }
+
+    .emptyState {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 240px;
+      background: #fff;
+      border: 1px solid #e8e8e8;
+      border-radius: 8px;
+    }
+
+    // 折叠面板样式
+    .nodeCollapse {
+      :global(.gpu-ant-collapse-item) {
+        margin-bottom: 16px;
+        border: 1px solid #e8e8e8;
+        border-radius: 8px;
+        overflow: hidden;
+
+        &:last-child {
+          margin-bottom: 0;
+        }
+      }
+
+      :global(.gpu-ant-collapse-header) {
+        padding: 16px 20px !important;
+        background: #fafafa;
+        align-items: center;
+      }
+
+      :global(.gpu-ant-collapse-content) {
+        border-top: 1px solid #e8e8e8;
+      }
+
+      :global(.gpu-ant-collapse-content-box) {
+        padding: 20px;
+        background: #fff;
+      }
+    }
+
+    // 面板头部
+    .panelHeader {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+
+      .panelHeaderLeft {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        flex: 1;
+        min-width: 0;
+
+        .nodeName {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 16px;
+          font-weight: 600;
+          color: #262626;
+          white-space: nowrap;
+
+          .nodeIcon {
+            font-size: 18px;
+            color: #1890ff;
+          }
+        }
+
+        .nodeVendors {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+
+          .vendorIconWrapper {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 28px;
+            height: 28px;
+            border-radius: 6px;
+            background: #fff;
+            border: 1px solid #e8e8e8;
+          }
+        }
+      }
+
+      .panelHeaderRight {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        margin-left: 16px;
+
+        .headerMetric {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+
+          .metricLabel {
+            font-size: 13px;
+            color: #8c8c8c;
+            white-space: nowrap;
+          }
+
+          .metricValue {
+            font-size: 15px;
+            font-weight: 600;
+            color: #262626;
+            white-space: nowrap;
+          }
+        }
+      }
+    }
+
+    // 面板内容
+    .panelContent {
+      .gpuCard {
+        background: #fafafa;
+        border-radius: 8px;
+        border: 1px solid #e8e8e8;
+
+        :global(.ant-card-body) {
+          padding: 16px;
+        }
+
+        .gpuCardHeader {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 12px;
+          padding-bottom: 12px;
+          border-bottom: 1px solid #e8e8e8;
+
+          .gpuVendorIcon {
+            width: 36px;
+            height: 36px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #fff;
+            border-radius: 6px;
+            border: 1px solid #e8e8e8;
+          }
+
+          .gpuCardInfo {
+            flex: 1;
+            min-width: 0;
+
+            .gpuModel {
+              font-size: 14px;
+              font-weight: 600;
+              color: #262626;
+              white-space: nowrap;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              margin-bottom: 2px;
+            }
+
+            .gpuVendor {
+              font-size: 12px;
+              color: #8c8c8c;
+            }
+          }
+        }
+
+        .gpuCardBody {
+          .gpuMetricRow {
+            margin-bottom: 8px;
+
+            &:last-of-type {
+              margin-bottom: 12px;
+            }
+
+            .gpuMetricItem {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+
+              .gpuMetricIcon {
+                font-size: 14px;
+                color: #595959;
+              }
+
+              .gpuMetricText {
+                flex: 1;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+
+                .gpuMetricLabel {
+                  font-size: 12px;
+                  color: #8c8c8c;
+                }
+
+                .gpuMetricValue {
+                  font-size: 13px;
+                  font-weight: 600;
+                  color: #262626;
+                }
+              }
+            }
+          }
+
+          .gpuProgress {
+            margin-top: 4px;
+          }
+        }
+      }
+    }
+
+    // 分页器
+    .paginationWrapper {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 32px;
+      padding-top: 24px;
+      border-top: 1px solid #f0f0f0;
+    }
+  }
+}
+
+.detailView {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.detailHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.detailTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.detailTitle {
+  font-size: 24px;
+  font-weight: 600;
+  color: #262626;
+  line-height: 32px;
+}
+
+.detailMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  color: #8c8c8c;
+  font-size: 13px;
+}
+
+.detailAlert {
+  border-radius: 12px;
+}
+
+.detailStatsRow {
+  margin-bottom: 4px;
+}
+
+.detailStatLabel {
+  color: #8d9bad;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.detailStatValue {
+  margin-top: 8px;
+  color: #495464;
+  font-size: 24px;
+  line-height: 36px;
+  font-weight: 700;
+}
+
+.detailCard {
+  border-radius: 12px;
+}
+
+.labelGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.detailTag {
+  margin-right: 0;
+}
+
+.noticeList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.noticeItem {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: linear-gradient(
+    135deg,
+    rgba(21, 90, 239, 0.08),
+    rgba(21, 90, 239, 0.03)
+  );
+  color: #4f5d75;
+  line-height: 22px;
+}
+
+.gpuInfoCell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gpuInfoTitle {
+  font-weight: 600;
+  color: #262626;
+}
+
+.gpuInfoMeta {
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.metricText {
+  font-size: 14px;
+  font-weight: 600;
+  color: #262626;
+  margin-bottom: 4px;
+}
+
+.subMetric {
+  font-size: 12px;
+  color: #8c8c8c;
+}
+
+:global(.gpu-ant-descriptions-item-label) {
+  color: #8c8c8c !important;
+}
+
+:global(.gpu-ant-descriptions-item-content) {
+  color: #262626 !important;
+}
+
+:global {
+  .gpu-ant-alert-info {
+    border: none !important;
+  }
+
+  .gpu-ant-table-thead > tr > th {
+    background-color: var(--rbd-background-color) !important;
+    padding: 6px !important;
+    color: var(--text-color) !important;
+    border: none !important;
+  }
+
+  .gpu-ant-table-thead > tr > td {
+    background-color: var(--rbd-background-color) !important;
+    padding: 10px 6px !important;
+    color: var(--text-color-secondary) !important;
+  }
+
+  .gpu-ant-table-thead > tr > td:hover {
+    background-color: var(--rbd-background-color) !important;
+  }
+
+  .gpu-ant-card-head {
+    background: none !important;
+    border: 0 !important;
+    padding: 0 12px !important;
+
+    .gpu-ant-card-head-title {
+      padding: 16px 0 0 !important;
+    }
+
+    .gpu-ant-card-extra {
+      padding: 16px 0 0 !important;
+    }
+  }
+
+  .gpu-ant-card > .gpu-ant-card-body {
+    padding: 4px 12px 12px;
+  }
+
+  .gpu-ant-card-bordered {
+    border-radius: 12px !important;
+  }
+
+  .gpu-ant-pagination-disabled > .gpu-ant-pagination-item-link {
+    background-color: var(--rbd-background-color);
+  }
+
+  .gpu-ant-pagination-item-active {
+    background-color: var(--primary-color);
+
+    & > a {
+      color: #fff;
+    }
+  }
+
+  .gpu-ant-pagination-item-active:focus {
+    background-color: var(--primary-color);
+
+    & > a {
+      color: #fff;
+    }
+  }
+}
+
+/* GPU 监控新增布局：沿用当前插件的 Ant Design 视觉规范 */
+.container {
+  .overviewSection {
+    .statCard {
+      height: 100%;
+
+      :global(.gpu-ant-progress) {
+        margin-top: 4px;
+      }
+    }
+
+    .statisticSuffix {
+      margin-left: 4px;
+      color: #8c8c8c;
+      font-size: 14px;
+      font-weight: 500;
+    }
+
+    .statFooter {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 24px;
+      margin-top: 10px;
+      color: #595959;
+      font-size: 13px;
+
+      :global(.gpu-ant-tag) {
+        margin-right: 0;
+      }
+    }
+  }
+
+  .resourceSection {
+    .monitorViewToolbar {
+      display: flex;
+      align-items: center;
+      padding: 16px 0;
+    }
+
+    .componentView {
+      overflow: hidden;
+      background: #fff;
+      border: 1px solid #f0f0f0;
+      border-radius: 8px;
+    }
+
+    .componentToolbar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 20px;
+      padding: 16px;
+      border-bottom: 1px solid #f0f0f0;
+    }
+
+    .componentFilters {
+      display: grid;
+      grid-template-columns: minmax(220px, 320px) 180px;
+      gap: 12px;
+      width: min(100%, 520px);
+    }
+
+    .componentTeamSelect {
+      width: 100%;
+    }
+
+    .componentTable {
+      :global(.gpu-ant-table-thead > tr > th) {
+        white-space: nowrap;
+      }
+    }
+
+    .componentMemoryUsage {
+      min-width: 210px;
+
+      strong {
+        display: block;
+        margin-bottom: 4px;
+        color: #262626;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      :global(.gpu-ant-progress) {
+        margin: 0;
+        line-height: 1;
+      }
+
+      :global(.gpu-ant-progress-text) {
+        font-size: 12px;
+      }
+    }
+
+    .gpuCount {
+      color: #262626;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .nodeModel {
+      margin-left: 12px;
+      color: #999;
+      font-size: 12px;
+      font-weight: 400;
+    }
+
+    .gpuRow {
+      cursor: pointer;
+    }
+
+    .gpuIndex {
+      margin-right: 0;
+      font-weight: 600;
+    }
+
+    .modelCell {
+      color: #8c8c8c;
+      font-size: 12px;
+    }
+
+    .modelName {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 0;
+      color: #262626;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .tableMetric {
+      color: #262626;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .tableProgress {
+      min-width: 120px;
+
+      strong {
+        display: block;
+        margin-bottom: 4px;
+        color: #262626;
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      :global(.gpu-ant-progress) {
+        margin: 0;
+        line-height: 1;
+      }
+
+      :global(.gpu-ant-progress-text) {
+        font-size: 12px;
+      }
+    }
+
+    .detailButton {
+      padding: 0;
+    }
+  }
+}
+
+.drawerTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.drawerTitle {
+  color: #262626;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.drawerStats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 20px;
+  overflow: hidden;
+  background: #fafafa;
+  border: 1px solid #f0f0f0;
+  border-radius: 8px;
+}
+
+.drawerStatItem {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border-right: 1px solid #f0f0f0;
+
+  &:last-child {
+    border-right: 0;
+  }
+
+  span {
+    color: #8c8c8c;
+    font-size: 12px;
+  }
+
+  strong {
+    color: #262626;
+    font-size: 16px;
+  }
+}
+
+.drawerFilters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.teamSelect {
+  width: 100%;
+}
+
+.allocationTable {
+  min-height: 340px;
+
+  :global(.gpu-ant-table-thead > tr > th) {
+    white-space: nowrap;
+  }
+
+  :global(.gpu-ant-progress-text) {
+    font-size: 12px;
+  }
+}
+
+.componentCell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.componentName {
+  color: #262626;
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.ownershipCell {
+  color: #595959;
+  font-size: 13px;
+  word-break: break-word;
+}
+
+.allocationUsage {
+  min-width: 190px;
+
+  > span {
+    display: block;
+    margin-bottom: 4px;
+    color: #595959;
+    font-size: 13px;
+    font-weight: 500;
+  }
+}
+
+@media (max-width: 1280px) {
+  .container {
+    .resourceSection {
+      .panelHeader {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 12px;
+
+        .panelHeaderRight {
+          flex-wrap: wrap;
+          gap: 12px 20px;
+          margin-left: 0;
+        }
+      }
+
+      .componentToolbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .componentFilters {
+        width: 100%;
+      }
+    }
+  }
+}
+
+@media (max-width: 720px) {
+  .drawerStats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .drawerStatItem:nth-child(2) {
+    border-right: 0;
+  }
+
+  .drawerStatItem:nth-child(-n + 2) {
+    border-bottom: 1px solid #f0f0f0;
+  }
+
+  .drawerFilters {
+    grid-template-columns: 1fr;
+  }
+
+  .container {
+    .resourceSection {
+      .monitorViewToolbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .componentFilters {
+        grid-template-columns: 1fr;
+      }
+    }
+  }
+}

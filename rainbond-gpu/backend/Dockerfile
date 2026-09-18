@@ -1,0 +1,81 @@
+# Multi-stage build for rainbond-gpu
+
+# Stage 1: Build
+FROM golang:1.24-alpine AS builder
+
+# Replace Alpine repository with China mirror for faster package downloads
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
+
+# Install build dependencies (gcc, musl-dev for CGO, sqlite-dev for go-sqlite3)
+RUN apk add --no-cache git make gcc musl-dev sqlite-dev
+
+# Set working directory
+WORKDIR /workspace
+
+# Copy go mod files
+COPY go.mod go.sum ./
+
+# Set Go proxy for faster downloads in China
+ENV GOPROXY=https://goproxy.cn,direct
+
+# Download dependencies
+RUN go mod download
+
+# Copy source code
+COPY . .
+
+# Build the application (CGO_ENABLED=1 required for go-sqlite3)
+RUN CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build \
+    -ldflags="-w -s" \
+    -o /workspace/bin/rainbond-gpu \
+    ./cmd/server/main.go
+
+# Stage 2: Runtime
+FROM docker.m.daocloud.io/alpine:3.18
+
+# Replace Alpine repository with China mirror
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
+
+# Install runtime dependencies (sqlite-libs required for go-sqlite3; libcap
+# grants the non-root process permission to bind the Webhook HTTPS port 443)
+RUN apk add --no-cache ca-certificates tzdata sqlite-libs libcap
+
+# Set timezone
+ENV TZ=Asia/Shanghai
+
+# Create non-root user
+RUN addgroup -g 1000 rainbond && \
+    adduser -D -u 1000 -G rainbond rainbond
+
+# Set working directory
+WORKDIR /app
+
+# Copy binary from builder
+COPY --from=builder /workspace/bin/rainbond-gpu /app/rainbond-gpu
+COPY tls/tls.crt /app/tls/tls.crt
+COPY tls/tls.key /app/tls/tls.key
+
+# Create data directory for SQLite
+RUN mkdir -p /app/data && chown -R rainbond:rainbond /app
+
+# Keep the runtime non-root while allowing only privileged-port binding.
+RUN setcap 'cap_net_bind_service=+ep' /app/rainbond-gpu
+
+# Note: Config file is optional. Can be mounted as volume at /app/config/config.yaml
+# Kubeconfig is a separate command-line parameter: use -kubeconfig flag to specify path
+# If no kubeconfig provided, will use in-cluster ServiceAccount or ~/.kube/config
+
+# Switch to non-root user
+USER rainbond
+
+# Expose the HTTP API and HTTPS admission Webhook listeners
+EXPOSE 8080 443
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+
+# Run the application
+ENTRYPOINT ["/app/rainbond-gpu"]
+# Usage: /app/rainbond-gpu [-config /path/to/config.yaml] [-kubeconfig /path/to/kubeconfig]
+# Both flags are optional, will use defaults if not provided
