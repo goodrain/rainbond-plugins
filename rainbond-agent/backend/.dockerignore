@@ -1,0 +1,37 @@
+# 依赖与构建产物（镜像内重新安装/编译）
+node_modules
+dist
+dist-server
+
+# 私有 lockfile：tarball 锁到了私有阿里云仓库，clean 环境拉不到，
+# 改为镜像内从公共 npmmirror 重新解析，故不带入构建上下文
+package-lock.json
+
+# 版本控制 / IDE / 工具元数据
+.git
+.gitignore
+.idea
+.vscode
+.claude
+
+# 本地运行数据与临时目录
+.copilot-data
+.copilot-data.bak
+.copilot-tmp
+.tmp
+.rainbond
+
+# 敏感与本地配置
+.env
+.env.local
+.env.development
+.env.production
+
+# 运行时不需要的文档与素材
+docs
+examples
+*.log
+ScreenShot_*.png
+findings.md
+progress.md
+task_plan.md

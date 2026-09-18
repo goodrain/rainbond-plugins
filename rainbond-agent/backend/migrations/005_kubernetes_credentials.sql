@@ -1,0 +1,43 @@
+CREATE TABLE IF NOT EXISTS copilot_kube_cluster_credential (
+  tenant_id VARCHAR(64) NOT NULL,
+  credential_id VARCHAR(64) NOT NULL,
+  enterprise_id VARCHAR(64) NOT NULL,
+  region_name VARCHAR(64) NOT NULL,
+  region_alias VARCHAR(128) NULL,
+  context_id VARCHAR(128) NOT NULL,
+  cluster_server VARCHAR(512) NOT NULL,
+  default_namespace VARCHAR(128) NULL,
+  ca_data_encrypted TEXT NULL,
+  token_encrypted TEXT NULL,
+  client_cert_encrypted TEXT NULL,
+  client_key_encrypted TEXT NULL,
+  insecure_skip_tls_verify TINYINT(1) NOT NULL DEFAULT 0,
+  token_expires_at DATETIME(3) NULL,
+  source ENUM('in_cluster','bootstrap','manual_import','sync') NOT NULL,
+  status ENUM('active','expired','invalid','disabled') NOT NULL DEFAULT 'active',
+  last_validated_at DATETIME(3) NULL,
+  last_sync_at DATETIME(3) NULL,
+  created_by VARCHAR(64) NULL,
+  updated_by VARCHAR(64) NULL,
+  created_at DATETIME(3) NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (tenant_id, credential_id),
+  UNIQUE KEY uniq_region_context (tenant_id, enterprise_id, region_name, context_id),
+  KEY idx_status (tenant_id, status),
+  KEY idx_expires (tenant_id, token_expires_at)
+);
+
+CREATE TABLE IF NOT EXISTS copilot_admin_identity_snapshot (
+  tenant_id VARCHAR(64) NOT NULL,
+  user_id VARCHAR(64) NOT NULL,
+  username VARCHAR(128) NULL,
+  enterprise_id VARCHAR(64) NOT NULL,
+  roles JSON NOT NULL,
+  source ENUM('console','manual','im_binding') NOT NULL,
+  valid_until DATETIME(3) NULL,
+  last_sync_at DATETIME(3) NOT NULL,
+  created_at DATETIME(3) NOT NULL,
+  updated_at DATETIME(3) NOT NULL,
+  PRIMARY KEY (tenant_id, user_id),
+  KEY idx_enterprise (tenant_id, enterprise_id)
+);

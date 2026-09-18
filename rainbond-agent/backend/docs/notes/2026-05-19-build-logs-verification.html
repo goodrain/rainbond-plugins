@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>build_logs 故障排查阻塞修复 — 验证清单 (2026-05-19)</title>
+<style>
+  :root {
+    --fg: #24292f;
+    --muted: #57606a;
+    --bg: #ffffff;
+    --card: #f6f8fa;
+    --border: #d0d7de;
+    --done-fg: #8c959f;
+    --cmd-bg: #0d1117;
+    --cmd-fg: #e6edf3;
+    --accent: #0969da;
+    --green: #1a7f37;
+    --red: #cf222e;
+    --orange: #bc4c00;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 1.5em 1.5em 4em;
+    color: var(--fg);
+    background: var(--bg);
+    line-height: 1.6;
+  }
+  h1 { font-size: 1.6em; margin: 0 0 0.2em; }
+  h2 { font-size: 1.15em; margin: 0 0 0.5em; }
+  h3 { font-size: 1em; margin: 1.2em 0 0.4em; color: var(--muted); font-weight: 600; }
+  .subtitle { color: var(--muted); margin-bottom: 1.5em; font-size: 0.95em; }
+  .progress {
+    position: sticky;
+    top: 0;
+    background: var(--bg);
+    padding: 1em 0;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 1.5em;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 1em;
+  }
+  .progress-bar {
+    flex: 1;
+    height: 8px;
+    background: var(--card);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--green);
+    width: 0%;
+    transition: width 0.25s ease;
+  }
+  .progress-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .reset-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    padding: 0.3em 0.8em;
+    border-radius: 4px;
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 0.85em;
+  }
+  .reset-btn:hover { background: var(--card); }
+
+  .scenario {
+    background: #fff8c5;
+    border-left: 4px solid var(--orange);
+    padding: 0.8em 1em;
+    border-radius: 4px;
+    margin-bottom: 1.5em;
+    font-size: 0.92em;
+  }
+  .scenario strong { color: var(--orange); }
+
+  .commit {
+    background: var(--card);
+    padding: 1em 1.2em;
+    border-radius: 6px;
+    margin: 1.5em 0;
+    border: 1px solid var(--border);
+  }
+  .commit-header {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.85em;
+    color: var(--muted);
+    margin-bottom: 0.3em;
+  }
+  .commit-header .sha {
+    color: var(--accent);
+    background: var(--bg);
+    padding: 1px 6px;
+    border-radius: 3px;
+    border: 1px solid var(--border);
+  }
+  .commit-header .repo {
+    color: var(--green);
+    font-weight: 600;
+    margin-right: 0.4em;
+  }
+  .commit-header .branch {
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+
+  .check-item {
+    margin: 0.6em 0;
+    padding: 0.5em 0.7em;
+    border-radius: 4px;
+    transition: opacity 0.2s, background 0.2s;
+  }
+  .check-item:hover { background: rgba(208, 215, 222, 0.25); }
+  .check-item label {
+    display: flex;
+    align-items: flex-start;
+    cursor: pointer;
+    gap: 0.6em;
+  }
+  .check-item input[type=checkbox] {
+    margin-top: 0.35em;
+    flex-shrink: 0;
+    cursor: pointer;
+    width: 16px;
+    height: 16px;
+  }
+  .check-text { flex: 1; }
+  .check-item.done { opacity: 0.35; }
+  .check-item.done .check-text { text-decoration: line-through; }
+  .check-item.done .verify-cmd,
+  .check-item.done .expect { text-decoration: none; }
+
+  .verify-cmd {
+    background: var(--cmd-bg);
+    color: var(--cmd-fg);
+    padding: 0.6em 0.9em;
+    border-radius: 4px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.85em;
+    margin: 0.5em 0;
+    overflow-x: auto;
+    white-space: pre;
+    line-height: 1.4;
+  }
+  .verify-cmd .comment { color: #7d8590; }
+  .expect {
+    color: var(--green);
+    font-size: 0.88em;
+    margin: 0.3em 0;
+    padding-left: 1.2em;
+    position: relative;
+  }
+  .expect::before {
+    content: "→";
+    position: absolute;
+    left: 0;
+    color: var(--green);
+    font-weight: bold;
+  }
+  .note {
+    color: var(--muted);
+    font-size: 0.85em;
+    font-style: italic;
+    margin: 0.3em 0;
+  }
+  code { background: var(--card); padding: 1px 5px; border-radius: 3px; font-size: 0.9em; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .check-item.done code { background: transparent; }
+
+  .e2e {
+    background: linear-gradient(135deg, #ddf4ff 0%, #f6f8fa 100%);
+    border-left: 4px solid var(--accent);
+  }
+  .footer-note {
+    color: var(--muted);
+    font-size: 0.85em;
+    margin-top: 3em;
+    padding-top: 1em;
+    border-top: 1px dashed var(--border);
+  }
+</style>
+</head>
+<body>
+
+<h1>build_logs 故障排查阻塞修复 — 验证清单</h1>
+<div class="subtitle">分析见 <code>docs/notes/2026-05-19-build-logs-troubleshoot-blocker.md</code> · 5 commits across 3 repos</div>
+
+<div class="progress">
+  <div class="progress-count"><span id="done-count">0</span> / <span id="total-count">0</span></div>
+  <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+  <button class="reset-btn" id="reset-btn">重置</button>
+</div>
+
+<div class="scenario">
+  <strong>原始 case</strong>：<code>cs_1779149681822_3u</code>（2026-05-19，yudao-cloud Java Maven 项目）。用户已自己诊断出 <code>src/main/java</code> 下中文命名 .md 文件触发 Maven 编码错误，AI 想验证：(1) 第一次 <code>event_id</code> 误传 DB 行号 <code>17740</code> → 返回空；(2) 拿到真 UUID 后，build_logs 返回 <strong>3699 行 / 819K 字符</strong>，中间截断后真实 <code>[ERROR]</code> 行丢失；(3) AI 看到截断 hint "narrower arguments" 但工具无此参数 → 同参数重发 3 次，浪费 ~2.4 MB 上下文。
+</div>
+
+<!-- ============ Commit 1: console ============ -->
+<div class="commit">
+  <div class="commit-header">
+    <span class="repo">rainbond-console</span>
+    <span class="branch">main-agent</span>
+    <span class="sha">61b33b73f</span>
+    feat(mcp): add tail/grep/offset/limit filters to get_component_build_logs
+  </div>
+  <h2>1. console 给 build_logs 工具加 filter 参数</h2>
+
+  <div class="check-item" data-id="c1-1">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>单测全过</strong>：5 个 case（1 旧 case + 4 新 case：tail / grep / offset+limit / grep+tail 组合）
+        <div class="verify-cmd">cd ~/code/rainbond-console
+python -m pytest console/tests/mcp_query_service_test.py -k build_logs -v</div>
+        <div class="expect">5 passed（含 <code>test_get_component_build_logs_returns_event_log_items</code> 等）</div>
+        <div class="note">本地 host 无 venv 时，可用 console 项目常用的 docker/venv 环境跑</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c1-2">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>schema 暴露新参数</strong>：调 MCP list_tools 或直接 grep 源码
+        <div class="verify-cmd">grep -A 25 "_tool_get_component_build_logs" \
+  ~/code/rainbond-console/console/services/mcp_query_service.py | head -30</div>
+        <div class="expect">看到 <code>tail</code> / <code>offset</code> / <code>limit</code> / <code>grep</code> 四个 optional 参数；event_id description 含"不要从其它工具返回的 DB 行号"</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c1-3">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>tail 参数真实生效</strong>：对有 ≥10 条日志的真实组件调一次
+        <div class="verify-cmd"><span class="comment"># 在 MCP 客户端 / rainagent 会话里调</span>
+rainbond_get_component_build_logs(
+  team_name=..., region_name=..., app_id=..., service_id=...,
+  event_id=&lt;真实UUID&gt;, tail=3
+)</div>
+        <div class="expect">返回 <code>items.length == 3</code>，<code>total_unfiltered &gt; 3</code>，<code>truncated: true</code></div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c1-4">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>grep 参数真实生效</strong>：同上组件，filter ERROR
+        <div class="verify-cmd">rainbond_get_component_build_logs(..., grep="ERROR")</div>
+        <div class="expect">返回的每条 <code>items[i].message</code> 都含 "ERROR"；<code>truncated: true</code>（若有匹配）</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c1-5">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>向后兼容</strong>：不传新参数时行为等同改动前
+        <div class="verify-cmd">rainbond_get_component_build_logs(... 只传必需参数)</div>
+        <div class="expect">返回所有 items；<code>total == total_unfiltered</code>；<code>truncated: false</code></div>
+      </div>
+    </label>
+  </div>
+</div>
+
+<!-- ============ Commit 2: copilot truncate ============ -->
+<div class="commit">
+  <div class="commit-header">
+    <span class="repo">rainbond-copilot</span>
+    <span class="branch">main</span>
+    <span class="sha">97eec1e</span>
+    fix(runtime): items-aware truncation + concrete tail/grep hint for build_logs
+  </div>
+  <h2>2. copilot 截断逻辑：按 items 切 + 改 hint 文案</h2>
+
+  <div class="check-item" data-id="c2-1">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>单测全过</strong>：7 个 case（4 既有 + 3 新增）
+        <div class="verify-cmd">cd ~/code/rainbond-copilot
+npx vitest run tests/server/runtime/tool-message-truncate.test.ts</div>
+        <div class="expect">7 passed</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c2-2">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>hint 文案改对</strong>：截断 build_logs 时 hint 含具体参数名
+        <div class="verify-cmd">grep -A 3 "PER_TOOL_TRUNCATION_HINT" \
+  src/server/runtime/tool-message-truncate.ts</div>
+        <div class="expect">build_logs hint 含 <code>tail=N</code> 和 <code>grep="ERROR"</code> 字样；不再说"narrower arguments to refetch"</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c2-3">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>items-aware 切分</strong>：build_logs 巨型 JSON 结果不再字符切，保留尾部 items
+        <div class="note">触发条件：build_logs 真实大 case（&gt; 20K 字符），看 LLM 收到的 tool message 末尾 JSON 是合法的、有 <code>_truncated: true</code>、<code>_dropped_items_count &gt; 0</code>、<code>_truncation_hint</code> 字段</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c2-4">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>非 JSON 内容回退字符截断</strong>：纯文本日志仍按 head+tail char 切
+        <div class="note">已在单测 <code>falls back to char truncation when content is not parseable JSON</code> 覆盖</div>
+      </div>
+    </label>
+  </div>
+</div>
+
+<!-- ============ Commit 3: skills upstream + vendor sync ============ -->
+<div class="commit">
+  <div class="commit-header">
+    <span class="repo">rainbond-skills</span>
+    <span class="branch">main</span>
+    <span class="sha">484a86a</span>
+    feat(skills): extend Iron Law 34 provenance to event_id, advertise build_logs tail/grep
+  </div>
+  <div class="commit-header">
+    <span class="repo">rainbond-copilot</span>
+    <span class="branch">main</span>
+    <span class="sha">865fc47</span>
+    chore(skills): sync from upstream 484a86a
+  </div>
+  <h2>3. skill 侧 Iron Law 34 延伸 event_id + 同步 vendor</h2>
+
+  <div class="check-item" data-id="c3-1">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>upstream 含 event_id provenance 段</strong>
+        <div class="verify-cmd">grep -A 5 "event_id` 生效" \
+  ~/code/rainbond-skills/rainbond-app-assistant/SKILL.md</div>
+        <div class="expect">看到 "合法来源" / "不合法 <code>event_id</code> 来源（**禁止**）" / 提到 <code>summary.recent_events[*].ID</code> 是 DB 行号</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c3-2">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>upstream troubleshooter 提示 build_logs tail/grep</strong>
+        <div class="verify-cmd">grep "tail=500\|grep=\"ERROR\"" \
+  ~/code/rainbond-skills/rainbond-fullstack-troubleshooter/SKILL.md</div>
+        <div class="expect">命中：polling 段提到 build_logs 支持 tail/grep 参数</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c3-3">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>vendor 与 upstream 一致</strong>
+        <div class="verify-cmd">cd ~/code/rainbond-copilot
+diff ~/code/rainbond-skills/rainbond-app-assistant/SKILL.md \
+     skills-src/rainbond/rainbond-app-assistant/SKILL.md
+<span class="comment"># troubleshooter 因有 mode/yaml 机器块需用智能同步，差异是预期的；
+# 用 npm run skills:sync 的逻辑校验即可</span>
+npm run skills:sync -- rainbond-fullstack-troubleshooter 2&gt;&amp;1 | tail -3</div>
+        <div class="expect">app-assistant: diff 无输出（完全一致）<br>troubleshooter: <code>synced ... (preserved mode:-, 0 machine block(s))</code></div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c3-4">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>~/.claude/skills/ 也同步了</strong>（CLI 客户端读这里）
+        <div class="verify-cmd">diff ~/code/rainbond-copilot/skills-src/rainbond/rainbond-app-assistant/SKILL.md \
+     ~/.claude/skills/rainbond-app-assistant/SKILL.md
+diff ~/code/rainbond-copilot/skills-src/rainbond/rainbond-fullstack-troubleshooter/SKILL.md \
+     ~/.claude/skills/rainbond-fullstack-troubleshooter/SKILL.md</div>
+        <div class="expect">两个 diff 都无输出</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c3-5">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>rainagent server 重启后加载新 skill</strong>（如果当前在运行）
+        <div class="note">skill-registry 在 server 启动时一次性加载，无热重载。重启 server 后让 AI 调一次 troubleshooter 流程，看 system prompt 里 skill narrative 是否含新加的 event_id provenance 段。</div>
+      </div>
+    </label>
+  </div>
+</div>
+
+<!-- ============ Commit 4: cache-hit hint ============ -->
+<div class="commit">
+  <div class="commit-header">
+    <span class="repo">rainbond-copilot</span>
+    <span class="branch">main</span>
+    <span class="sha">c0e309d</span>
+    fix(runtime): warn LLM about cached tool results with refine hint
+  </div>
+  <h2>4. copilot cache 命中时附加 hint，让 LLM 知道这是缓存</h2>
+
+  <div class="check-item" data-id="c4-1">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>单测全过</strong>：4 个 case
+        <div class="verify-cmd">cd ~/code/rainbond-copilot
+npx vitest run tests/server/runtime/tool-cache-hit-hint.test.ts</div>
+        <div class="expect">4 passed</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c4-2">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>tsc 无新错误</strong>
+        <div class="verify-cmd">cd ~/code/rainbond-copilot
+npx tsc --noEmit 2&gt;&amp;1 | grep -v retryCreateAppOnNameCollision</div>
+        <div class="expect">无输出（pre-existing 的 retryCreate 警告已忽略）</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="c4-3">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>集成生效</strong>：rainagent 真实会话里同 run 内复发相同 args
+        <div class="note">让 AI 在同一 user turn 内调 <code>rainbond_get_component_summary</code>（或其它）然后再调一次相同 args。第二次 tool_result 末尾应含：<br><code>[cache hit: this exact ... ran Ns ago in the same run ... reuse this content directly, or change arguments to refetch different content]</code></div>
+      </div>
+    </label>
+  </div>
+</div>
+
+<!-- ============ E2E 复测 ============ -->
+<div class="commit e2e">
+  <h2>5. 端到端：复测原始回归 case</h2>
+
+  <div class="check-item" data-id="e2e-1">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>触发一次 Maven monorepo 源码构建失败</strong>
+        <div class="note">用 yudao-cloud 或同等量级 Maven 多模块项目，让构建失败一次（任何编译错都行）。</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="e2e-2">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>让 rainagent 排障</strong>：用 "为什么构建失败" 之类提示
+        <div class="expect">AI 应先 <code>rainbond_get_component_events</code> 拿真实 <strong>UUID</strong> <code>event_id</code>，而不是从 summary 抓 <code>recent_events[*].ID</code>（4-6 位整数）</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="e2e-3">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>AI 主动用 tail/grep 调 build_logs</strong>
+        <div class="expect">日志大时（&gt; 几百行），AI 第一次调 build_logs 应带 <code>tail=500</code> 或 <code>grep="ERROR"</code> / <code>"BUILD FAILURE"</code>；不应裸调拉全量</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="e2e-4">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>AI 能引用具体错误行</strong>
+        <div class="expect">最终回复里 AI 能引用具体的 Maven <code>[ERROR]</code> / <code>BUILD FAILURE</code> / <code>Caused by</code> 行，而不是"日志太长被截断，相信用户的诊断"</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="e2e-5">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>不再 3 次重复相同调用</strong>
+        <div class="expect">即便 AI 想重发，也应在第二次看到 cache-hit hint 或截断 hint 后改用 tail/grep；不应再出现"同 args build_logs 调 3 次"</div>
+      </div>
+    </label>
+  </div>
+</div>
+
+<!-- ============ 可选：push 与发布 ============ -->
+<div class="commit">
+  <h2>6. 可选：push 上线 + 公开镜像同步</h2>
+
+  <div class="check-item" data-id="push-1">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>push rainbond-console</strong>
+        <div class="verify-cmd">cd ~/code/rainbond-console &amp;&amp; git push origin main-agent</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="push-2">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>push rainbond-skills + 同步到 rainskills 公开镜像</strong>（触发 CDN 分发）
+        <div class="verify-cmd">cd ~/code/rainbond-skills &amp;&amp; git push origin main
+
+<span class="comment"># 同步到公开镜像</span>
+rsync -a --delete ~/code/rainbond-skills/rainbond-app-assistant/ \
+       ~/code/rainskills/rainbond-app-assistant/
+rsync -a --delete ~/code/rainbond-skills/rainbond-fullstack-troubleshooter/ \
+       ~/code/rainskills/rainbond-fullstack-troubleshooter/
+cd ~/code/rainskills
+git add . &amp;&amp; git commit -m "chore(skills): sync event_id provenance + build_logs tail/grep from upstream 484a86a"
+git push origin main</div>
+        <div class="expect">rainskills 仓库 Actions 触发，生成 tarball 推到 TOS CDN</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="push-3">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>push rainbond-copilot</strong>
+        <div class="verify-cmd">cd ~/code/rainbond-copilot &amp;&amp; git push origin main</div>
+      </div>
+    </label>
+  </div>
+
+  <div class="check-item" data-id="push-4">
+    <label>
+      <input type="checkbox">
+      <div class="check-text">
+        <strong>生产环境 rainagent server 重启</strong>，让新 skill registry + cache-hit hint 接入生效
+      </div>
+    </label>
+  </div>
+</div>
+
+<div class="footer-note">
+  共 5 commits in 3 repos · 1 设计笔记 + 4 测试文件 + 1 新 helper · 2 skill 文件被改 · ~415 行 net 增加。<br>
+  详细分析见 <code>docs/notes/2026-05-19-build-logs-troubleshoot-blocker.md</code>。<br>
+  本页勾选状态保存在浏览器 localStorage，刷新不丢；点"重置"清空。
+</div>
+
+<script>
+(function () {
+  const STORAGE_KEY = "build-logs-verification-2026-05-19";
+  const checkboxes = Array.from(document.querySelectorAll('.check-item input[type="checkbox"]'));
+  const totalCountEl = document.getElementById("total-count");
+  const doneCountEl = document.getElementById("done-count");
+  const progressFill = document.getElementById("progress-fill");
+  const resetBtn = document.getElementById("reset-btn");
+
+  totalCountEl.textContent = checkboxes.length;
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveState(state) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {}
+  }
+
+  function updateProgress() {
+    const done = checkboxes.filter((cb) => cb.checked).length;
+    doneCountEl.textContent = done;
+    const pct = checkboxes.length === 0 ? 0 : (done / checkboxes.length) * 100;
+    progressFill.style.width = pct + "%";
+  }
+
+  function syncRow(cb) {
+    const item = cb.closest(".check-item");
+    if (cb.checked) item.classList.add("done");
+    else item.classList.remove("done");
+  }
+
+  const state = loadState();
+  checkboxes.forEach((cb) => {
+    const item = cb.closest(".check-item");
+    const id = item.dataset.id;
+    if (state[id]) cb.checked = true;
+    syncRow(cb);
+    cb.addEventListener("change", () => {
+      const next = loadState();
+      if (cb.checked) next[id] = true;
+      else delete next[id];
+      saveState(next);
+      syncRow(cb);
+      updateProgress();
+    });
+  });
+
+  resetBtn.addEventListener("click", () => {
+    if (!confirm("清空所有勾选状态？")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    checkboxes.forEach((cb) => {
+      cb.checked = false;
+      syncRow(cb);
+    });
+    updateProgress();
+  });
+
+  updateProgress();
+})();
+</script>
+
+</body>
+</html>

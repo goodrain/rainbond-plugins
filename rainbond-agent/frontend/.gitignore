@@ -1,0 +1,4 @@
+node_modules
+dist
+.agents/
+.claude/knowledge/

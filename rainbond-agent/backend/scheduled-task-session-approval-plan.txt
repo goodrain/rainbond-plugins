@@ -1,0 +1,236 @@
+AI 定时任务会话隔离与审批中心计划
+
+一、背景与目标
+
+rainbond-agent 当前已经具备 AI 助手对话、MCP 工具调用、审批、审计和 Kubernetes 直连能力。接下来要做定时任务能力，但定时任务不能简单复用当前用户的 AI 对话 session。
+
+本文档主目标是设计定时任务执行模型、Task Run 可观测详情、定时任务审批中心，以及定时任务和用户对话的会话隔离。
+
+IM 相关内容只作为后续功能铺垫，不作为定时任务一期的主要架构。
+
+二、当前会话模型评估
+
+当前不是全局单会话，而是“每个用户一个活跃会话”。
+
+关键依据：
+
+1. src/shared/session-scope.ts
+   SHARED_SESSION_TENANT_ID = "shared"，注释说明为 one shared session per user across all teams。
+
+2. migrations/001_init.sql
+   copilot_session 存在 UNIQUE KEY uk_tenant_user (tenant_id, user_id)。tenant_id 固定为 shared 后，实际约束变成同一用户只能有一个活跃 session。
+
+3. src/server/services/copilot-session-service.ts
+   createSession() 发现已有活跃 session 时会返回已有 session。
+
+4. src/server/controllers/copilot-controller.ts
+   createMessageRun() 会检查 latestRunId。如果最近 run 仍处于 pending / running / waiting_approval，则返回 409 run_in_progress。
+
+当前模型：
+
+用户
+  -> shared session
+       -> latestRunId
+       -> pendingWorkflowAction
+       -> pendingLlmContinuation
+       -> pendingWorkflowContinuation
+       -> priorTurnMessages
+       -> compactionState
+
+这个模型适合当前用户对话，但不适合定时任务。
+
+三、复用用户会话的问题
+
+如果定时任务复用用户当前 session，会出现以下问题：
+
+1. 多任务互相阻塞。当前 controller 会用 latestRunId 拦截并发，返回 409。
+2. 上下文串扰。priorTurnMessages 会把用户之前的对话历史带入任务执行。
+3. pending 状态串扰。pendingWorkflowAction / pendingLlmContinuation 只能表达一个等待动作。
+4. 审批入口错误。当前审批卡片只在用户自己的 AI 助手抽屉里展示。
+5. 审批权限模型不适配。当前 CopilotApprovalService.decide() 要求 approval.requestedBy == 当前用户。定时任务通常由系统按计划触发，不一定有一个正在打开对话框的用户。
+
+四、核心需求
+
+1. 定时任务执行必须和用户当前对话 session 隔离。
+2. 定时任务触发的写操作、删除操作仍必须审批。
+3. 定时任务审批必须有独立入口，不能只依赖用户 AI 助手抽屉。
+4. 审批通过后恢复的是对应 task_run，不是用户当前 chat run。
+5. 操作记录必须能区分 chat、scheduled_task、scheduled_task_test。
+6. 企业管理员可以查看和处理定时任务审批。
+7. 手动测试定时任务时，必须能进入执行详情页，实时看到 AI 走到哪一步、调用了什么工具、等待什么审批、最终结果是什么。
+8. 后续 IM 接入时，可以把待审批任务或异常摘要推送到 IM，但这是扩展能力；平台内的 Task Run 详情页和审批中心仍是定时任务一期的主要交互入口。
+
+五、目标架构
+
+核心链路：
+
+Scheduler
+  -> 到达触发时间
+  -> 创建 copilot_scheduled_task_run
+  -> ScheduledTaskRunner 执行
+  -> 写入 task run event
+  -> Task Run 执行详情实时展示
+  -> 查询类操作直接执行
+  -> 写/删操作进入 copilot_approval
+  -> 审批中心或 Task Run 详情处理审批
+  -> approved 后恢复 ScheduledTaskRunner
+  -> 写入 operation log / trace
+  -> 完成 task_run
+
+定时任务主流程不依赖 IM。IM 通知和 IM 对话只作为后续扩展。
+
+六、关键设计原则
+
+1. 定时任务不复用用户当前 chat session。
+2. 每次触发生成独立 task_run。
+3. 查询类任务可直接执行。
+4. 写操作和删除操作先创建审批，再进入 waiting_approval。
+5. 审批通过后由 ScheduledTaskRunner 继续执行。
+6. 审批拒绝后 task run 标记为 rejected 或 cancelled。
+7. 同一个 task 默认禁止并发执行。
+8. 操作记录以审批动作为主，保留 task/run 关联。
+9. 每个 task run 必须有独立可观测事件流，用于展示 AI 执行计划、阶段、工具调用、审批等待和最终结果。
+10. IM 对话不是定时任务一期主流程，只预留与 task_run 关联的扩展字段和事件边界。
+
+七、数据模型建议
+
+1. copilot_scheduled_task
+用于保存任务配置，核心字段包括 task_id、enterprise_id、name、cron_expr、timezone、enabled、task_type、prompt、target_context、approval_policy、concurrency_policy、timeout_seconds、created_by、updated_by、created_at、updated_at。
+
+2. copilot_scheduled_task_run
+用于保存一次任务执行，核心字段包括 task_run_id、task_id、run_id、status、trigger_type、scheduled_at、started_at、finished_at、actor_snapshot、target_context、input_prompt、result_summary、error_message、created_at、updated_at。
+
+3. copilot_scheduled_task_run_event
+用于支持“测试执行后实时看到 AI 走到哪一步、干了什么”。核心字段包括 tenant_id、task_run_id、sequence、event_type、event_data、created_at。
+
+事件类型建议：
+task_run.started、ai.plan.created、ai.step.started、tool.started、tool.finished、tool.failed、approval.requested、approval.resolved、task_run.completed、task_run.failed、task_run.skipped。
+
+4. copilot_approval 扩展
+需要增加或通过关联表表达 source、task_id、task_run_id、approver_policy。
+
+source 建议支持 chat、scheduled_task、scheduled_task_test、feishu。其中 feishu / IM 来源仅用于兼容现有操作记录枚举和后续 IM 功能预留，不纳入定时任务一期验收范围。一期必须完成的是 scheduled_task 和 scheduled_task_test。
+
+八、API 设计
+
+定时任务管理 API：
+GET /api/v1/scheduled-tasks
+POST /api/v1/scheduled-tasks
+GET /api/v1/scheduled-tasks/:task_id
+PATCH /api/v1/scheduled-tasks/:task_id
+DELETE /api/v1/scheduled-tasks/:task_id
+POST /api/v1/scheduled-tasks/:task_id/enable
+POST /api/v1/scheduled-tasks/:task_id/disable
+POST /api/v1/scheduled-tasks/:task_id/test
+
+任务执行记录 API：
+GET /api/v1/scheduled-tasks/:task_id/runs
+GET /api/v1/scheduled-task-runs/:task_run_id
+POST /api/v1/scheduled-task-runs/:task_run_id/cancel
+POST /api/v1/scheduled-task-runs/:task_run_id/retry
+
+Task Run 实时追踪 API：
+GET /api/v1/scheduled-task-runs/:task_run_id/events
+GET /api/v1/scheduled-task-runs/:task_run_id/events/stream
+
+审批中心 API：
+GET /api/v1/approvals
+GET /api/v1/approvals/:approval_id
+POST /api/v1/approvals/:approval_id/decisions
+
+九、Task Run 可观测性
+
+手动测试任务或正式执行任务时，必须先创建 task_run，再进入 Task Run 执行详情页。详情页展示的是 task_run_event，不是用户当前对话消息。
+
+页面需要展示：
+
+1. 当前状态：pending / running / waiting_approval / completed / failed / skipped。
+2. AI 执行计划：AI 准备检查什么、按什么顺序执行。
+3. 阶段时间线：每一步开始、结束、失败时间。
+4. 工具调用：工具中文名、输入摘要、输出摘要、错误信息。
+5. 审批卡片：如果任务触发写操作，直接在详情页展示批准/拒绝。
+6. 最终结果：执行摘要、发现的问题、已执行的修复、失败原因。
+7. 操作记录链接：跳转到对应 operation log 详情。
+
+十、审批中心设计
+
+rainbond-agent-ui 增加审批中心：
+
+定时任务
+  -> 任务列表
+  -> 执行记录
+  -> 待审批
+
+审批中心
+  -> 待审批
+  -> 已审批
+  -> 已拒绝
+
+审批卡片展示操作内容、风险等级、来源、任务名称、执行时间、目标集群、namespace、kind、name、输入参数摘要、批准/拒绝按钮。
+
+现有 AI 助手抽屉审批卡片可以继续服务 chat 场景。
+
+十一、IM 对话扩展边界
+
+本章节只为后续 IM 功能做铺垫，不属于定时任务一期的主要功能架构。
+
+IM 的目标形态类似：
+
+定时任务发现问题
+  -> 推送异常摘要到 IM
+  -> 用户在 IM thread 中回复
+  -> AI 基于该 thread 继续分析和执行
+  -> 需要写操作时进入审批
+  -> 审批通过后继续执行并把结果回写 IM
+
+这个形态需要引入独立的 conversation 边界，例如 copilot_conversation，关联 source、external_channel、external_thread_id、linked_task_id、linked_task_run_id、target_context、status。
+
+但它不是定时任务一期的主线。定时任务一期只需要保证 task_run 有完整执行记录、task_run_event 能描述 AI 执行过程、审批中心能处理定时任务审批、数据模型预留 source / task_id / task_run_id。
+
+十二、实施计划
+
+Sprint 1：数据模型与审批中心基础
+1. 新增 copilot_scheduled_task 和 copilot_scheduled_task_run。
+2. 扩展 approval source、task_id、task_run_id、approver_policy。
+3. 新增审批列表 API，支持按 source/status/risk/task_id 过滤。
+
+Sprint 2：Task Run 可观测性与定时任务执行引擎
+1. 新增 task run event store。
+2. 支持事件追加、历史回放和 SSE stream。
+3. ScheduledTaskRunner 使用独立 task run 上下文。
+4. 执行过程写入 task run event。
+5. 写操作创建 approval，task run 进入 waiting_approval。
+6. 审批通过后恢复 task run。
+
+Sprint 3：Scheduler 与并发控制
+1. Scheduler 扫描 enabled task。
+2. 根据 cron 和 timezone 触发。
+3. 默认实现 forbid 并发策略。
+4. 多副本场景通过 MySQL 锁或唯一约束防重复触发。
+
+Sprint 4：rainbond-agent-ui 页面
+1. 定时任务列表。
+2. 任务编辑与测试。
+3. Task Run 执行详情。
+4. 审批中心。
+
+Sprint 5：通知与 IM 预留
+1. 任务进入 waiting_approval 时发内部事件。
+2. UI 可以订阅或轮询。
+3. IM 后续可以复用该事件，但本阶段不实现 IM 对话闭环。
+4. 预留 IM 审批链接或指令的身份和来源字段。
+
+十三、最终结论
+
+定时任务不应复用用户当前 AI 对话 session。
+
+正确方向是：
+
+1. 定时任务有独立 task_run。
+2. 定时任务执行上下文与用户聊天历史隔离。
+3. 定时任务有独立 Task Run 执行详情页，实时展示 AI 执行计划、阶段、工具调用、审批和结果。
+4. 写操作和删除操作仍统一进入 agent 审批。
+5. 审批入口从“用户对话抽屉”扩展为“平台审批中心”和 Task Run 详情页。
+6. 审批通过后恢复 task_run，而不是恢复用户 chat run。
+7. 操作记录以 source=scheduled_task 和 task_run_id 串联完整链路。
+8. IM conversation 只作为后续扩展铺垫，不作为定时任务一期主架构。

@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-server
+.worktrees
+__pycache__
+.copilot-data
+.copilot-data.bak
+.copilot-tmp
+.copilot-smoke-data
+.env
+.env.local
+.env.*.local
+.idea
+src/generated
+.rainbond/secrets.*.json
+.claude/*.lock
+

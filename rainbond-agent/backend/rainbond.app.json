@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "project": {
+    "team_name": "dhn9y6sk",
+    "region_name": "rainbond",
+    "app_name": "rainbond-copilot"
+  },
+  "components": [
+    {
+      "name": "mysql",
+      "role": "database",
+      "image": "docker.1ms.run/mysql:8.0",
+      "port": 3306,
+      "port_alias": "MYSQL",
+      "env": {
+        "MYSQL_DATABASE": "copilot",
+        "MYSQL_CHARACTER_SET_SERVER": "utf8mb4",
+        "MYSQL_COLLATION_SERVER": "utf8mb4_unicode_ci",
+        "TZ": "UTC"
+      },
+      "connection_envs": {
+        "COPILOT_MYSQL_HOST": "${MYSQL_HOST}",
+        "COPILOT_MYSQL_PORT": "${MYSQL_PORT}",
+        "COPILOT_MYSQL_USER": "root",
+        "COPILOT_MYSQL_DATABASE": "copilot"
+      }
+    },
+    {
+      "name": "api",
+      "role": "service",
+      "code_from": "git",
+      "git_url": "https://ghfast.top/https://github.com/yangkaa/rainbond-copilot.git",
+      "code_version": "main-5.7",
+      "port": 8787,
+      "env": {
+        "COPILOT_API_HOST": "0.0.0.0",
+        "COPILOT_API_PORT": "8787",
+        "COPILOT_STORE_MODE": "mysql",
+        "COPILOT_IDLE_SESSION_MS": "0",
+        "LLM_THINKING_ENABLED": "false",
+        "COPILOT_CONSOLE_BASE_URL": "http://rbd-app-ui.rbd-system:7070"
+      },
+      "depends_on": ["mysql"]
+    },
+    {
+      "name": "web",
+      "role": "frontend",
+      "code_from": "git",
+      "git_url": "https://ghfast.top/https://github.com/yangkaa/rainbond-copilot.git",
+      "code_version": "main-5.7",
+      "port": 5000,
+      "access_mode": "reverse-proxy",
+      "depends_on": ["api"]
+    }
+  ]
+}

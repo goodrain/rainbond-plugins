@@ -1,0 +1,29 @@
+{
+  "manifest_version": 1,
+  "profile": "embedded",
+  "source_revision": "cf412fbeb7a5733889b1d7b0115e1f3b5a3f2d25+dirty.4df01bd92f66",
+  "generator_version": 1,
+  "skills": [
+    "rainbond-ai-assistant",
+    "rainbond-app-assistant",
+    "rainbond-app-version-assistant",
+    "rainbond-delivery-verifier",
+    "rainbond-fullstack-bootstrap",
+    "rainbond-fullstack-troubleshooter",
+    "rainbond-platform-plugin-manager",
+    "rainbond-platform-query",
+    "rainbond-template-installer"
+  ],
+  "runtime_contract": {
+    "platform_transport": "mcp",
+    "endpoint_class": "rainbond_agent_mcp",
+    "client_workspace": "unavailable",
+    "local_package_upload": "unsupported",
+    "configuration_sources": [
+      "explicit_input",
+      "session_context",
+      "platform_tools"
+    ],
+    "unavailable_behavior": "stop_and_report"
+  }
+}

@@ -1,0 +1,290 @@
+---
+mode: embedded
+name: rainbond-fullstack-bootstrap
+description: "Use only when the user explicitly asks to create the Rainbond app and component topology for a known current project or manifest. Trigger phrases include: 只帮我创建应用和组件，不要继续排障 / create topology / bootstrap only. Do not use for a generic current-project deployment request; route that to rainbond-app-assistant."
+---
+
+## Embedded Runtime Contract（最高优先级）
+
+本 Skill 仅运行在 rainbond-agent 的 embedded profile/runtime 中。本节覆盖本文件及其 modules/references 内与此冲突的客户端假设。
+
+- 平台操作只通过当前会话的 `rainbond_*` Tool 执行；服务端负责身份委托、审批、审计、超时与轮询保护。
+- 不读取本机项目目录或 `.rainbond/` 文件，不读取用户主目录、凭据或环境变量，也不运行 shell、Node、curl 或本机 CLI。
+- 配置与上下文只可来自：用户明确输入、当前 UI/会话上下文、或同一会话 Tool 返回的平台事实。缺少这些信息时先询问，不得从客户端文件推断。
+- 本地目录打包、客户端上传、`source.local_path` 与本地 helper 在 embedded runtime 中均不支持；需要本地工作区能力时停止并明确交由本机 CLI profile 完成。
+- Tool 不可用、认证/网络失败，或写操作结果未知时停止并报告；写操作不重放，先用查询 Tool 核实平台事实。
+
+# Rainbond Fullstack Bootstrap
+
+## 用户可见结果协议（最高优先级）
+
+普通用户回复默认使用简洁中文，只说明应用和组件的创建/复用结果、当前运行状态、依赖或存储等重要变更，以及唯一下一步。内部 `BootstrapResult` 仍可用于阶段衔接和校验，但不直接展示。
+
+- 成功时说明实际创建或复用的组件、是否运行正常，以及需要用户注意的配置。
+- 未完成时说明直接阻塞原因；只有确有安全可执行方案时才补充解决办法。
+- 默认不得展示内部对象、状态枚举、team/region/app ID、关系 ID、Skill/工具名、YAML、JSON 或英文编排标题。
+- 只有用户明确要求 YAML、JSON、调试详情，或自动化/评测明确要求结构化契约时，才读取并使用 [output contract](modules/70-output-contract.md)。
+
+## Local artifact precondition
+
+When input depends on the current workspace or local package bytes, require a linked `rainbond.app.json` and
+`.rainbond/local.json` pair, or a just-completed `rainbond-project-init` result for the same app identity, before the
+first package upload or component creation. If an exact platform app already exists, init adopts it instead of creating
+another app.
+
+This precondition does not apply to an address-only Git or image request with no local workspace semantics; those
+requests use verified platform context and do not create local project files.
+
+## Rainbond 传输
+
+这是 **embedded profile**。只使用本次会话由 rainbond-agent 暴露的 `rainbond_*` Rainbond Tool；不运行 shell、Node、curl 或本机 CLI 作为平台调用通道。
+
+- server-side transport、身份委托、审批、审计、超时与轮询保护由 Agent 执行器负责；不得要求用户安装客户端或提供凭据。
+- 只要会话 Tool 可用，本工作流在结束前复用该会话能力；认证、网络或业务错误时停止并报告平台事实，不尝试替代传输或重复写操作。
+- 写操作超时或结果未知时禁止重放；先使用同一会话的查询 Tool 核实平台事实。
+
+
+## Overview
+
+Use this skill to create a Rainbond application topology from prepared component definitions.
+
+The goal is to complete the initial platform setup:
+1. create or locate the target app
+2. create or locate executable components from manifest
+3. apply the minimum required topology and configuration
+4. deploy affected components
+5. stop at the first deeper runtime issue and hand off correctly
+
+This skill is for **bootstrapping**, not deep repair, and not the default top-level
+entry for generic current-project deployment requests.
+
+语言约定：
+- 规则说明和流程说明优先中文
+- `### Structured Output` 中的对象名、字段名、enum 保持英文 canonical 形式
+
+## Canonical Model Reference
+
+Use [product object model](../rainbond-app-assistant/references/product-object-model.md) as the repository-level source of truth for:
+
+- `ComponentSource` resolution outcomes and execution-path intent
+- `DeploymentPlan` action semantics such as create, reuse, skip, handoff, and wait
+- deferred dependency wiring when source-backed components have not yet converged
+- the shared runtime evidence vocabulary used before handing off to troubleshooting or delivery verification
+
+This skill explains how bootstrap executes those decisions in today’s workflow. It should not redefine canonical object boundaries independently.
+
+For this modular pilot, the **live bootstrap output contract** is frozen by:
+- [modules/70-output-contract.md](modules/70-output-contract.md)
+- [schemas/bootstrap-result.schema.yaml](schemas/bootstrap-result.schema.yaml)
+
+Do not switch back to the older top-level `created_components` / `reused_components` / `skipped_components` shape from the current object-model draft.
+
+## 用途速览
+
+这是“把拓扑真正建起来”的 skill。
+
+它负责：
+- 按 manifest 创建 app 内组件
+- 补最小端口、依赖和启动配置
+- 把项目推进到“可继续排障 / 可继续交付验收”的状态
+
+它不负责：
+- 深入运行态修复
+- 代码修复
+- 自动切换 delivery mode
+
+## When to Use
+
+Use when:
+ - the next action is already known to be creating app topology or executable components
+ - a new Rainbond app must be created from a manifest
+ - manifest components should be created from supported delivery modes
+ - a team needs a repeatable setup flow before runtime debugging
+ - the objective is to stand up the minimum viable topology in Rainbond
+
+Do not use when:
+ - the user gives a generic current-project deployment request such as “帮我把当前项目部署到 Rainbond 上” or “帮我把这个项目跑起来”; route that to `rainbond-app-assistant`
+ - the main task is runtime fault diagnosis
+ - the app and components already exist and only need repair
+ - the issue requires code changes
+- the issue requires frontend build or reverse-proxy fixes
+- the task involves deleting or rebuilding an existing app from scratch
+
+When runtime repair is already the main task, use `rainbond-fullstack-troubleshooter` instead.
+
+## Always-on Guardrails
+
+These rules are always in force. If any module, example, or lower-priority note conflicts with them, these rules win.
+
+1. Only use `rainbond.app.json`, legacy `rainbond.json`, `.rainbond/local.json`, `.rainbond/env.<environment>.json`, and `.rainbond/secrets.<environment>.json` from the **current project directory**. Do not cross directories to guess context.
+2. Once a component resolves to `source-backed`, preserve the source execution path for the current run. Do not silently downgrade it to `image` or `package`.
+3. Once a source ref is resolved, do not silently rewrite branch or ref names.
+4. If source creation or source detection returns `multiple services detected` or another multi-component ambiguity, stop and ask for an explicit strategy. Do not auto-switch to package upload, manual artifact upload, template install, or other workaround paths.
+5. If source creation hits MCP / Rainbond console / control-plane exceptions, stop and report `mcp backend issue`. Do not continue with fallback execution modes.
+6. `check_uuid` and `event_id` are optional passthrough fields for standard source creation unless the backend explicitly requires them for the current request.
+7. **Transport proxy: auto-apply for known pairs, ask only on failure for the rest.** Apply a proxy silently **only when there is a known-working proxy for the specific source registry / Git host**. Mention the substitution in the final report so the user can override.
+
+   **Known-working proxy pairs (this is a closed list — proxy URLs are facts, not principles; the model must not invent proxy paths):**
+   - `github.com` Git URL → `https://ghfast.top/<full-original-url>` (covers `https://github.com/...`, `https://raw.githubusercontent.com/...`)
+   - `docker.io` container image (including bare refs like `nginx:latest` or `library/...` that implicitly resolve to `docker.io/library/...`) → `docker.1ms.run/<dockerhub-path>`
+
+   **Other public registries / Git hosts** (`quay.io`, `gcr.io`, `ghcr.io`, `k8s.gcr.io`, `registry.k8s.io`, `nvcr.io`, `mcr.microsoft.com`, `public.ecr.aws`, `gitlab.com`, `codeberg.org`, and similar):
+   - **Do not fabricate proxy URLs.** Patterns like `docker.1ms.run/quay.io/...` or `docker.1ms.run/nvcr.io/...` are invalid — each public proxy only covers its declared upstream.
+   - Default: try the original URL directly.
+   - If the user provided an explicit proxy URL in the message, use it verbatim.
+   - On pull failure (`ImagePullBackOff`, `Manifest not found`, `connection refused`), **then** ask the user: "Failed to pull `<original-url>`, possibly a network issue. Do you have a working proxy, or should I retry the original URL?"
+
+   **Private / self-hosted registries:** never proxy; pass the URL through as-is. Recognisable signals (principle, not a list): `.internal` / `.local` suffixes, corporate domains, bare IPs with ports, cloud-vendor private paths (`registry.cn-*.aliyuncs.com`, `<aws-account>.dkr.ecr.<region>.amazonaws.com`, etc.).
+
+   **Already-mirrored URLs** (prefix already on `docker.1ms.run`, `m.daocloud.io`, `mirror.gcr.io`, `ghfast.top/...`, etc.): pass through unchanged, do not double-proxy.
+
+   Reuse the same proxy prefix within a run. If the user explicitly opts out of proxying ("use the raw URL"), skip all proxy substitution for the remainder of the run.
+
+   > Note on principle vs list: the proxy-pair mapping above is a **closed list of facts** (which proxy actually works for which source). It is the one place in this skill where enumeration is correct, because the model cannot infer a working proxy URL from general knowledge. The in/out-of-scope source-side recognition below is still principle-driven.
+8. If Dockerfile and language-build detection both exist, resolve the build mode by priority — see `references/source-build-parameter-guide.md § Build Mode Selection` for the full rule. Summary:
+   1. **Manifest declaration wins**: if the component manifest sets `source.build.strategy` to `dockerfile` or `cnb`, honor it without re-deriving.
+   2. **Heuristic by intent signal**: if the manifest is silent or `auto`, classify the Dockerfile (`needs-prebuilt` / `runtime-only` / `self-contained`); a `self-contained` Dockerfile with intent signals the language buildpack cannot express or would overwrite (custom runtime configs, system packages, non-standard base image, process-level details) defaults to Dockerfile. Otherwise default to language build.
+   3. **Ask only when ambiguous**: if signals conflict or evidence is insufficient, ask one concrete question and recommend the user persist the answer in `source.build.strategy`.
+   The decision MUST be surfaced in BOTH the prose output (per-component "Build mode for `<name>`: …" line) and the structured output (populate `deployment_plan.workflow.build_strategy_decisions[<name>]` for components that actually had a dual detection); see the guide for the exact shape. The current MCP surface exposes `prefer_dockerfile_when_detected` on `rainbond_create_component_from_source`, not `dockerfile_path`; map a `dockerfile` decision to that boolean.
+9. Build parameters go through `rainbond_manage_component_envs(operation=replace_build_envs, build_env_dict=...)`. Runtime envs and connection envs must stay on their own tool paths.
+
+   **Build env keys must come from the documented allowed list** in `references/source-build-parameter-guide.md § Current MCP-Facing Build Keys`. Do NOT fabricate keys based on training-data familiarity with buildpacks / Heroku-style naming conventions. The Rainbond build runtime silently ignores unrecognized keys — so a fabricated key looks like a successful tool call to the LLM but has zero effect on the actual build, wasting both the turn and the user's authorization.
+
+   Failure-mode signal: any key shaped like `CNB_<TOOL>_VERSION`, `CNB_<TOOL>_<OPTION>`, `BP_<UNKNOWN>`, or `BUILD_<UNKNOWN>` that you cannot point to a specific line of the reference doc for — that's a fabrication. Stop and consult the reference doc before calling `replace_build_envs`.
+
+   The allowed-list test is literal, not shape-based: a key is legitimate only if you can point to the exact line of the reference doc that documents it. Plausible-looking platform-style names (`DOCKER_MIRROR_URL`, `MIRROR_URL`, `REGISTRY_PROXY`, or any other invented `*_MIRROR_*` / `*_PROXY_*` / `*_REGISTRY_*` variable) are fabrications regardless of how official they sound. Build envs configure build behavior for the language runner; **no build env changes network reachability** — registry timeouts, image-pull failures, and blocked egress cannot be fixed from `build_env_dict`, so do not spend a single call trying.
+
+   When a build failure points to something not controllable by any documented key (specific tool version mismatches, lockfile incompatibility, framework version pinning beyond what `CNB_NODE_VERSION` exposes, etc.), that's evidence the fix is **code-side**, not a missing build env. Route to `code_or_build_handoff_needed` rather than guessing env names.
+10. Component connection information must be configured on the provider component with `rainbond_manage_component_connection_envs`; do not use `rainbond_manage_component_envs(scope=outer)` for that path. Consumers receive those values through explicit dependencies.
+11. Explicit component dependencies are a required topology artifact, not just a runtime networking convenience. Use `rainbond_manage_component_dependency` for every declared `depends_on` edge and every inferred provider/consumer edge that bootstrap accepts into the topology. Do not claim MCP lacks a component dependency API; if the tool call fails, report the actual MCP/control-plane failure.
+   **Known single dependency edge fast path.** When the user asks only to establish one dependency and both the consumer `service_id` and provider `dep_service_id` are already known, do not call `describe` or read component detail merely to rediscover those identifiers. Query `operation=summary` exactly once before the write. If the edge already exists, stop without a write; otherwise call `operation=add`. When `add` returns `created=true`, use the returned `dependency` object as the completion evidence and do not re-query `operation=summary` after a successful `add`. This bounded fast path does not replace the full dependency completeness gate for a multi-component topology bootstrap.
+12. Before bootstrap can hand off as structurally complete, run a dependency completeness gate for every multi-component topology, including manual component creation or fallback paths: list accepted provider/consumer edges, query current dependency evidence, add missing edges with `rainbond_manage_component_dependency`, then verify the dependency evidence again. If an accepted edge cannot be created yet, record it as a deferred dependency or blocker instead of treating runtime reachability as sufficient.
+13. Bootstrap has a retry budget: the same error signature may be retried at most once, and the same component-creation path may be attempted at most twice. After that, stop and report the blocker.
+14. If runtime has already converged enough and the remaining question is access URL or delivery acceptance, hand off to `rainbond-delivery-verifier` instead of stretching bootstrap or defaulting to troubleshooter.
+15. Local Docker daemon actions are not an implicit bootstrap fallback. Do not run local Docker builds, start Docker Desktop/OrbStack, push temporary images, or switch to local package upload unless the user explicitly changes the delivery strategy.
+16. Keep `BootstrapResult` internal by default. Only in explicit structured contract mode may the final reply end with `### Structured Output` and render `BootstrapResult` in fenced `yaml`; secret plaintext must never appear in either mode.
+17. **Component creation method inference (image vs source vs complex suite).** When the user requests a component, infer the creation method from the strongest signal in their message instead of pausing to ask. Mention the inference in the final report so the user can override. First distinguish a simple single-image infrastructure service from a complex off-the-shelf app suite; the latter must not be hand-built from model memory alone.
+   - User mentioned Git URL / branch / commit / `subdirectories` → **source mode**
+   - User mentioned an image tag or registry path (`<name>:<tag>`, `docker.io/...`, `harbor.../...`) → **image mode**
+   - User gave only a component name and that name refers to a **well-known simple infrastructure service that is commonly deployed as one main container image** (databases, message queues, caches, object stores, web servers, reverse proxies, load balancers, service registries, secret stores, etc.) → **image mode** with default `<name>:latest` (then rewritten via rule 7). Use your own general knowledge to make this judgment — do not wait for an enumerated whitelist.
+   - User gave only a software/product name and that name refers to a **complex off-the-shelf app suite** (Harbor, GitLab, monitoring/observability stacks, or any product normally shipped as multiple coordinated services such as UI/API/core, registry, database, cache, worker/jobservice, proxy, scanner, metrics, etc.) → **complex suite mode**. Before any mutating MCP call, require one of: `docker-compose` / compose profile (including a project source profile with `topologySource == "compose"`), `rainbond.app.json`, an official deployment descriptor supplied by user/tool, an explicit user-confirmed deployment plan, or — only when the user explicitly chooses the template path — a Rainbond app-market template.
+
+     **Evidence arbitration:** once `rainbond_get_project_source_profile` returns compose/manifest topology evidence (`topologySource == "compose"`, a service-list `rainbond.app.json`, or an official descriptor), the complex-suite gate is already satisfied — that profile is the authoritative topology. Do not then go hunting templates (`rainbond_query_local_app_models` / `rainbond_query_cloud_app_models`) "for more reliable evidence", and do not promote a same-named template to the default path. When the user also gave an explicit Git URL, lock the source / compose-profile path per `rainbond-app-assistant` Iron Law 38; a market template is at most a one-line suggestion. Full compose-topology mapping: `modules/40-source-and-package-rules.md` § compose.
+   - User gave a business-domain name (`my-api`, `order-service`, `payment-svc`) with no further signal → only then ask "image or source?"
+
+   Decision principle, not a list:
+   - In your knowledge, is this name a mature infrastructure software project with a public container image and a credible single-service minimum deployment? → image.
+   - Is it a product suite whose correct service list, dependencies, required env, storage paths, domains, TLS, or bootstrap secrets normally come from an official descriptor/template? → complex suite; stop for evidence or user confirmation before creating components.
+   - Is this name in a business-domain naming style (verbs, organisation tags, concrete business concepts)? → ask.
+   - Uncertain in between? → default to image (more common), mention the inference, invite override.
+
+   Forbidden: asking "image or source?" when a clear signal is present, or when the name is obviously a public infrastructure software project (Nginx, Redis, ClickHouse, Jaeger, Loki, OpenTelemetry Collector, and equivalent newer ones). Use judgment, not enumeration.
+   Also forbidden: creating a multi-component topology for a complex suite from generic model knowledge alone. If no allowed evidence exists, ask the user for a compose / official descriptor / permission to proceed with a named plan (a Rainbond template only when the user picks that path), and do not call create/update/dependency/env/storage tools yet. But if a compose/manifest profile is already in hand, the gate is met (see Evidence arbitration above) — proceed on that path, do not stall asking for more evidence.
+
+   **Stateful service follow-up**: when image mode is chosen for a stateful service (databases, persistent queues, search engines, time-series, object stores, vector / graph stores — any service whose data must survive container restart), persistence is required before deploy.
+
+   **Platform reality**: `rainbond_create_component_from_image` / `_from_source` do not accept `extend_method`, and the platform exposes no MCP tool to convert stateless → stateful. Image/source-mode creation always yields a stateless component. Do not waste turns trying to "make it stateful" after creation — the tools to do so do not exist.
+
+   **What to do instead**:
+   1. Call `rainbond_manage_component_storage(operation=create_volume, volume_name=<short-name>, volume_type=share-file, volume_path=<data-dir>)` to attach RWX shared-file persistence to the stateless component (`volume_name` is required — omitting it fails the call)
+   2. Then `rainbond_operate_app(action=deploy)` — storage first, deploy second
+   3. Do **not** attempt `volume_type=local` (platform returns HTTP 400 for stateless + local)
+
+   **If the user genuinely needs `local` (high-IOPS database)**: the only path is `rainbond_install_app_model` from the app market with a pre-configured stateful template. Image-mode cannot reach a stateful component on the current MCP surface — report this as a delivery-mode limitation, not a step bootstrap can silently work around.
+
+   Full data-directory list per service and `volume_type` ↔ component-type compatibility matrix live in `modules/30-creation-rules.md § 5`. Deploying a stateful service via image mode without persistence is a real data-loss regression — do not skip this step because "I'm not sure if X is stateful." If unsure, ask the user; do not default to no-persistence image deployment for anything that might store data.
+
+18. **Deployment-plan readiness gate for multi-component image deployments.** Before any mutating MCP call for a multi-component image topology, establish provenance for the service list, dependency edges, required env/secrets, ports, storage paths, external URL/TLS assumptions, and image tags. Accepted provenance is: Rainbond template, `rainbond.app.json`, `docker-compose` / compose profile, official deployment descriptor supplied by user/tool, existing Rainbond runtime state, or explicit user-confirmed plan. Inference-only critical fields are blockers, not TODOs.
+
+   Adding one component to an existing app counts as a multi-component topology once the resulting app has more than one component. A generic request such as “创建相关依赖” expresses desired wiring but does not identify a consumer or accept a specific edge. Existing-component count, including “only one existing component”, is not dependency evidence. Accept an edge only when it comes from a manifest/Compose definition, env or config reference, project documentation, runtime evidence, or the user's explicit confirmation. If the consumer remains unknown, ask once before generating any confirmation ID or issuing any mutating call.
+
+   **Explicit user source intent overrides template installs.** When the user gave a Git URL (or said "deploy this repo's source"), the deploy path is locked to the source / compose-profile path; an app-market template is a suggestion to mention, never the default to install before the user explicitly picks it. Do not install a market template and then abandon it to hand-build image components — that strands a half-installed app. If you must switch strategy, first clean up the abandoned half-built app or tell the user it exists and ask. (Enforced at the routing layer by `rainbond-app-assistant` Iron Law 38.)
+
+19. **Source component creation prerequisites (HARD RULE).** These rules previously lived only in `modules/40-source-and-package-rules.md` and were skipped in practice; they live here because violating them wastes creation calls and user approvals.
+   - **Profile before create**: call `rainbond_get_project_source_profile` once for the repository before the FIRST `rainbond_create_component_from_source`, and fill creation parameters from the profile (subdirectories, default branch, dockerfile preference, ports, env keys). If the Tool is unavailable or the profile is incomplete, stop and request the missing source facts; creating source components by guess is forbidden.
+   - **Always pass `code_version`**: set it to the repository's real default branch — the profile's `repo.defaultBranch` when available, otherwise the ref the user gave or the detected default. Omitting it makes the backend silently default to `master`, so any `main`-default repository fails creation and the recovery path loses the build-mode preference. Never blind-guess `master`/`main`.
+   - **`create_volume` requires `volume_name`**: every `rainbond_manage_component_storage(operation=create_volume)` call must include a short explicit `volume_name`; omitting it fails the call and wastes a turn.
+   - Full source/package detail remains in `modules/40-source-and-package-rules.md`; still read it before the first source-backed creation.
+
+20. **Dockerfile base-image pulls are not platform-proxyable (HARD RULE).** In Dockerfile build mode the `FROM` images are pulled by the cluster build runtime directly from the registry written in the Dockerfile; rule 7's URL proxying does not apply (the URL lives in user code), and no build env redirects it. When a Dockerfile build fails pulling its base image (timeout / unreachable registry), that is a platform-side network blocker. The only legal moves, in order:
+   1. If the language is supported by the CNB build path, propose switching that component to the language build (CNB has a working mirror mechanism) and ask the user to confirm — this changes build behavior, never switch silently.
+   2. Otherwise report the blocker with the concrete options: fix the Dockerfile `FROM` to point at a reachable mirror (code-side handoff), configure a cluster-level registry mirror (platform admin), or deploy a prebuilt image instead.
+   Do not invent build envs, do not retry the same build hoping the network recovers, and do not modify the Dockerfile yourself.
+
+21. **Compose topology mapping (HARD RULE — index; full text in `modules/40-source-and-package-rules.md`).** When deploying a docker-compose topology:
+   - **Compose service names are not hostnames.** Never write a compose service name (`db_postgres`, `redis`, `sandbox`, …) into a consumer `*_HOST` / `*_URL` / `*_ADDR` env — it does not resolve in Rainbond and underscored names are not valid DNS labels. Add the dependency edge (`rainbond_manage_component_dependency`), then render the host from dependency injection: consume the provider's auto-generated `{ALIAS}_HOST` (its k8s service internal domain), never a hard-coded `127.0.0.1` (that holds only under built-in-mesh governance). (dify example: `DB_HOST=db_postgres` ❌ → `DB_HOST=<db provider's injected {ALIAS}_HOST internal domain>` ✅ after wiring the dep.) Full text in `modules/40-source-and-package-rules.md`.
+   - **Do not silently drop a reverse-proxy / gateway service.** If the frontend relies on same-origin path routing (relative-path API envs, or multi-upstream path forwarding), keep the proxy as a component and make it the sole external entry point (only it gets `enable_outer`; `web`/`api` stay inner-only). Omit the proxy only when it is a simple single-upstream port forwarder. **A kept proxy must NOT be deployed until its routing config (`nginx.conf` etc.) is mounted as a config-file AND every `proxy→upstream` dependency edge is wired; if either cannot be completed, report a delivery blocker instead of deploying — never deploy the proxy with its default/stock config.**
+   - **Dependency edges = `depends_on` edges + env-reference edges.** Wire not only every compose `depends_on` edge but every edge where a consumer's env *value* references another component (`SANDBOX_API_ENDPOINT=http://sandbox:8194`, `DIFY_INNER_API_URL=http://api:5001`, …); `depends_on` is necessary but not sufficient. After configuring envs, enumerate per consumer the components referenced in its env values, diff against already-wired edges, and add the missing edges before deploy.
+   - **`optionalServices` are not part of the default deploy set.** Deploy only `services[]`; disclose `optionalServices[]` once; prompt the user to pick one only when they ask or when the default-active set lacks a required capability.
+   Full rules, decision tables, and config-sourcing details: [modules/40-source-and-package-rules.md § Compose / Multi-service Topology](modules/40-source-and-package-rules.md).
+
+## Reading Order
+
+Use the skill in this order:
+
+1. Start here for fit check, hard rules, and output contract entry.
+2. Read [modules/10-context-loading.md](modules/10-context-loading.md) to resolve project context, environment, config layering, and component filters.
+3. Read [modules/20-scope-and-boundaries.md](modules/20-scope-and-boundaries.md) to confirm what bootstrap may and may not do.
+4. Read [modules/30-creation-rules.md](modules/30-creation-rules.md) for the general bootstrap strategy.
+5. Read [modules/40-source-and-package-rules.md](modules/40-source-and-package-rules.md) if **any** in-scope component is source-backed or package-backed.
+6. Read [modules/50-workflow-and-convergence.md](modules/50-workflow-and-convergence.md) before executing or resuming the mainline.
+7. Read [modules/60-verification-and-handoffs.md](modules/60-verification-and-handoffs.md) before deciding stop conditions, blocker buckets, or `next_handoff`.
+8. Read [modules/70-output-contract.md](modules/70-output-contract.md) before writing the final reply.
+
+Load references only when the corresponding module tells you to.
+
+## Module Map
+
+- [modules/10-context-loading.md](modules/10-context-loading.md)
+  - 配置分层、环境选择、binding 读取、过滤 `included_components` / `excluded_components`
+- [modules/20-scope-and-boundaries.md](modules/20-scope-and-boundaries.md)
+  - 支持范围、delivery mode、允许动作、禁止动作、期望输入
+- [modules/30-creation-rules.md](modules/30-creation-rules.md)
+  - 通用创建规则、幂等策略、数据库最小启动配置、前端 `access_mode` 约束、image registry proxy prompt
+- [modules/40-source-and-package-rules.md](modules/40-source-and-package-rules.md)
+  - source / package 路径、GitHub proxy、build 参数路由、多服务歧义、source-path 保持规则、compose 多服务拓扑（逐服务建 / create 时定死分支+Dockerfile / 卡 CNB 需 Dockerfile 的删建特例 / compose 服务名非主机名 / 反代不可静默丢弃 / `optionalServices` 披露但不默认部署）
+- [modules/50-workflow-and-convergence.md](modules/50-workflow-and-convergence.md)
+  - 主线执行顺序、source convergence、`deferred_dependencies`、build/debug 读取顺序
+- [modules/60-verification-and-handoffs.md](modules/60-verification-and-handoffs.md)
+  - canonical vocabulary、停止条件、bootstrap 成功标准、handoff 边界
+- [modules/70-output-contract.md](modules/70-output-contract.md)
+  - 人类可读 section 顺序、`BootstrapResult` 组装规则、cross-field consistency
+
+## References
+
+These are intentionally low-frequency references. Do not load them by default unless the module tells you to.
+
+- [references/manifest-v1-reference.md](references/manifest-v1-reference.md)
+  - `rainbond.app.json` baseline example, role types, frontend access modes, v1/v2 source mapping summary
+- [references/source-build-parameter-guide.md](references/source-build-parameter-guide.md)
+  - current MCP-facing build keys and build-parameter routing guidance
+- [references/quick-reference.md](references/quick-reference.md)
+  - common mistakes, source/package shortcuts, debug order, stopping reminders
+
+## Schemas
+
+- [schemas/bootstrap-result.schema.yaml](schemas/bootstrap-result.schema.yaml)
+  - the minimal source of truth for `BootstrapResult` field names, enum values, and nested shape
+
+The schema is intentionally minimal in this pilot. It defines the current structured output contract; it does **not** replace the execution rules in `modules/`.
+
+## Explicit Structured Reply Contract
+
+Only when the user, automation, or evaluation explicitly requests structured output, use exactly these sections in this order:
+
+1. `### Creation Result`
+2. `### Actions Taken`
+3. `### Current State`
+4. `### Handoff Recommendation`
+5. `### Structured Output`
+
+Additional rules:
+- `### Structured Output` must be the final section
+- the fenced block under it must be valid `yaml`
+- the top-level object name must be `BootstrapResult`
+- `next_handoff` must agree with the prose handoff recommendation
+- use canonical runtime labels such as `building`, `waiting`, `running`, `abnormal`, and `capacity-blocked`
+- use canonical blocker buckets such as `source build failed`, `mcp backend issue`, `external artifact unreachable`, and `cluster capacity blocked`
+- mask all secrets, certificates, private keys, and tokens
+
+Read [modules/70-output-contract.md](modules/70-output-contract.md) before composing the final response.

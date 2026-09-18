@@ -1,0 +1,8 @@
+{
+  "type": "page-app",
+  "name": "rainbond-agent",
+  "id": "rainbond-agent",
+  "version": "%VERSION%",
+  "updated": "%TODAY%",
+  "to": "/plugins/%PLUGIN_ID%"
+}

@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>rainbond-ui 改动说明 — 插件后端代理改造（变更 4）</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #1f2329; --muted: #6b7280;
+    --line: #e3e6ea; --blue: #2f6feb; --green: #1a7f37; --green-bg: #e6f4ea;
+    --red: #c0392b; --red-bg: #fdecea; --amber: #b06f00; --amber-bg: #fff4e0;
+    --code-bg: #1e2430; --code-ink: #d6deeb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.7; font-size: 15px;
+  }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 32px 24px 80px; }
+  header h1 { font-size: 24px; margin: 0 0 6px; }
+  header .sub { color: var(--muted); font-size: 14px; }
+  .tldr {
+    background: var(--green-bg); border-left: 4px solid var(--green);
+    padding: 14px 18px; border-radius: 6px; margin: 22px 0 8px;
+  }
+  .tldr b { color: var(--green); }
+  section { margin-top: 34px; }
+  h2 {
+    font-size: 18px; margin: 0 0 14px; padding-bottom: 8px;
+    border-bottom: 2px solid var(--line);
+  }
+  h2 .n {
+    display: inline-block; width: 26px; height: 26px; line-height: 26px;
+    text-align: center; background: var(--blue); color: #fff;
+    border-radius: 50%; font-size: 14px; margin-right: 8px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 18px 20px; margin: 14px 0;
+  }
+  p { margin: 8px 0; }
+  .muted { color: var(--muted); }
+  code.inline {
+    background: #eef0f3; padding: 1px 6px; border-radius: 4px;
+    font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 13px;
+  }
+  pre {
+    background: var(--code-bg); color: var(--code-ink);
+    border-radius: 8px; padding: 16px 18px; overflow-x: auto;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.6; margin: 12px 0;
+  }
+  pre .add { background: rgba(46,160,67,.22); display: block;
+    margin: 0 -18px; padding: 0 18px; border-left: 3px solid #2ea043; }
+  pre .cmt { color: #6b7d99; }
+  pre .key { color: #9ecbff; }
+  pre .str { color: #c3e88d; }
+  /* 流程图 */
+  .stack {
+    border: 2px solid var(--blue); border-radius: 10px; padding: 14px;
+    background: #f0f5ff; margin: 8px 0;
+  }
+  .stack .lbl { font-weight: 600; color: var(--blue); font-size: 13px; margin-bottom: 8px; }
+  .nest {
+    border: 2px dashed #7a9bd6; border-radius: 8px; padding: 12px;
+    background: #fff; margin: 6px 0;
+  }
+  .nest .lbl { color: #4a6ea9; }
+  .plugin {
+    border: 2px solid var(--green); border-radius: 8px; padding: 12px;
+    background: var(--green-bg); text-align: center; font-weight: 600;
+    color: var(--green);
+  }
+  /* 数据流 */
+  .flow { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
+  .flow .box {
+    flex: 1; min-width: 200px; border: 1px solid var(--line);
+    border-radius: 8px; padding: 12px 14px; background: #fff;
+  }
+  .flow .box h4 { margin: 0 0 6px; font-size: 14px; }
+  .arrow { align-self: center; font-size: 22px; color: var(--blue); font-weight: 700; }
+  ul.fields { margin: 6px 0; padding-left: 20px; }
+  ul.fields li { margin: 3px 0; }
+  ul.fields .new {
+    background: var(--green-bg); color: var(--green); font-weight: 600;
+    border-radius: 4px; padding: 1px 6px;
+  }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; }
+  th { background: #f0f2f5; }
+  .pill {
+    display: inline-block; padding: 1px 9px; border-radius: 10px;
+    font-size: 12px; font-weight: 600;
+  }
+  .pill.low { background: var(--green-bg); color: var(--green); }
+  .pill.mid { background: var(--amber-bg); color: var(--amber); }
+  .badcase, .goodcase {
+    border-radius: 6px; padding: 10px 14px; margin: 8px 0; font-size: 14px;
+  }
+  .badcase { background: var(--red-bg); border-left: 4px solid var(--red); }
+  .goodcase { background: var(--green-bg); border-left: 4px solid var(--green); }
+  .verdict {
+    background: var(--green-bg); border: 1px solid var(--green);
+    border-radius: 8px; padding: 16px 20px; margin-top: 16px;
+  }
+  .verdict h3 { margin: 0 0 6px; color: var(--green); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>rainbond-ui 改动说明 · 变更 4</h1>
+  <div class="sub">Copilot 插件后端代理改造 — 给评估风险用 · 2026-05-21</div>
+</header>
+
+<div class="tldr">
+  <b>一句话：</b>这个改动只是往一个传给插件的 JS 对象里 <b>新增一个字段 <code class="inline">region_name</code></b>。
+  不改任何现有字段、不改任何行为、其它插件完全无感。是典型的「加性改动」，风险低。
+</div>
+
+<!-- 1 -->
+<section>
+  <h2><span class="n">1</span>背景：copilot 是怎么跑在控制台里的</h2>
+  <div class="card">
+    <p>copilot（rainagent）不是独立网站，它是一个 <b>JSInject 插件</b>：一段 <code class="inline">main.js</code>，
+      被 Rainbond 控制台（rainbond-ui）在运行时加载进来、跑在控制台页面内部。</p>
+
+    <div class="stack">
+      <div class="lbl">浏览器里的 Rainbond 控制台（rainbond-ui）</div>
+      <div class="nest">
+        <div class="lbl">插件容器组件 &lt;AppPagePlugin&gt;（宿主提供）</div>
+        <div class="plugin">copilot main.js（被注入运行的插件代码）</div>
+      </div>
+    </div>
+
+    <p class="muted">宿主 = rainbond-ui，负责把 <code class="inline">main.js</code> 下载下来、用 SystemJS 执行、
+      渲染成页面。插件 = copilot 的 main.js，跑在宿主给它的容器里。</p>
+  </div>
+</section>
+
+<!-- 2 -->
+<section>
+  <h2><span class="n">2</span>宿主和插件之间的「数据信封」：baseInfo</h2>
+  <div class="card">
+    <p>宿主加载插件时，会通过一个叫 <code class="inline">baseInfo</code> 的 JS 对象，把插件运行需要的
+      信息「装进信封」递给它。这是 React 的 props 传参，本质就是一个普通对象。</p>
+
+    <div class="flow">
+      <div class="box">
+        <h4>宿主 rainbond-ui</h4>
+        <p class="muted">组装 baseInfo 对象</p>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="box" style="background:#f0f5ff;">
+        <h4>baseInfo（信封）</h4>
+        <ul class="fields">
+          <li><code class="inline">token</code> 登录凭证</li>
+          <li><code class="inline">currentUser</code> 当前用户</li>
+          <li><code class="inline">cluster_info</code> 集群信息</li>
+          <li><code class="inline">pluginsList</code> 插件列表</li>
+          <li><code class="inline">appDetail</code> 应用详情</li>
+          <li class="muted">… 等</li>
+        </ul>
+      </div>
+      <div class="arrow">&rarr;</div>
+      <div class="box">
+        <h4>插件 copilot main.js</h4>
+        <p class="muted">读 baseInfo 里的字段干活</p>
+      </div>
+    </div>
+
+    <p><b>问题就在这里：</b>现在这个信封里<b>没有装 <code class="inline">region_name</code></b>（集群名）。
+      而 copilot 要拼后端 API 地址，恰恰需要这个值。</p>
+  </div>
+</section>
+
+<!-- 3 -->
+<section>
+  <h2><span class="n">3</span>改动本身：往信封里加一行</h2>
+  <div class="card">
+    <p class="muted">文件：<code class="inline">src/components/RBDPluginsCom/index.js</code>（以及其它挂载
+      JSInject 插件、构造 baseInfo 的组件）</p>
+
+    <p><b>改之前</b> —— baseInfo 里没有 region_name：</p>
+<pre>&lt;AppPagePlugin
+  baseInfo={{
+    <span class="key">token</span>:        cookie.get(<span class="str">'token'</span>),
+    <span class="key">currentUser</span>:  this.props.currentUser,
+    <span class="key">cluster_info</span>: this.props.cluster_info,
+    <span class="key">pluginsList</span>:  this.props.pluginsList,
+    <span class="key">appDetail</span>:    this.props.appDetail,
+  }}
+/&gt;</pre>
+
+    <p><b>改之后</b> —— 只多了绿色这一行：</p>
+<pre>&lt;AppPagePlugin
+  baseInfo={{
+    <span class="key">token</span>:        cookie.get(<span class="str">'token'</span>),
+    <span class="key">currentUser</span>:  this.props.currentUser,
+    <span class="key">cluster_info</span>: this.props.cluster_info,
+    <span class="key">pluginsList</span>:  this.props.pluginsList,
+    <span class="key">appDetail</span>:    this.props.appDetail,
+<span class="add">    <span class="key">region_name</span>:  regionName,  <span class="cmt">// 新增：宿主加载该插件时用的 region</span></span>
+  }}
+/&gt;</pre>
+
+    <p class="muted">这里的 <code class="inline">regionName</code> 是宿主<b>已经持有</b>的值——它下载插件
+      <code class="inline">main.js</code>、拉插件列表用的就是这个 region，不需要新去查、新去算，直接放进信封即可。</p>
+  </div>
+</section>
+
+<!-- 4 -->
+<section>
+  <h2><span class="n">4</span>为什么必须由宿主传，插件自己取不行？</h2>
+  <div class="card">
+    <p>插件理论上能调宿主工具 <code class="inline">globalUtile.getCurrRegionName()</code> 自己取 region。
+      但那个方法是<b>从浏览器地址栏 URL 里用正则 <code class="inline">/region\/([^/]+)/</code> 抠</b>的，对 copilot 不可靠：</p>
+
+    <div class="badcase">
+      <b>问题 A — URL 里压根没有 region：</b>copilot 插件的页面路由是
+      <code class="inline">/plugins/rainbond-ai-engine</code>，地址里没有 <code class="inline">/region/xxx/</code> 这一段，
+      正则匹配不到 → 取到空值 → API 地址拼不出来。
+    </div>
+
+    <div class="badcase">
+      <b>问题 B — 取到的是「错」的 region：</b>就算 URL 里有 region，那也是「用户当下在看哪个集群」。
+      而 copilot 的后端是固定部署在<b>某一个集群</b>里的。用户切去看集群 B 时，copilot 后端还在集群 A——
+      用 URL 的 region 会把 API 打到错误的集群。
+    </div>
+
+    <div class="goodcase">
+      <b>正解：</b>宿主加载 copilot 插件时，本来就明确知道「这个插件属于哪个 region」
+      （它就是按某个 region 去拉的插件列表、按某个 region 去下的 main.js）。
+      把这个<b>确定无疑的值</b>放进 baseInfo 信封交给插件，插件直接用，不用猜。
+    </div>
+  </div>
+</section>
+
+<!-- 5 -->
+<section>
+  <h2><span class="n">5</span>风险评估</h2>
+  <div class="card">
+    <table>
+      <tr><th>评估维度</th><th>结论</th></tr>
+      <tr>
+        <td>改动类型</td>
+        <td><b>加性改动</b>——只往对象里<b>新增</b>一个 key，不修改、不删除任何现有字段。</td>
+      </tr>
+      <tr>
+        <td>对其它插件的影响</td>
+        <td><span class="pill low">无</span> 其它插件拿到的 baseInfo 多了个 <code class="inline">region_name</code>
+          字段，用不到就忽略，JS 对象多一个 key 不会有任何副作用。</td>
+      </tr>
+      <tr>
+        <td>对宿主行为的影响</td>
+        <td><span class="pill low">无</span> 没有改变 rainbond-ui 的任何渲染逻辑、路由、状态。
+          值来自宿主已持有的变量，不新增请求、不新增计算。</td>
+      </tr>
+      <tr>
+        <td>代码量</td>
+        <td>核心约 <b>1 行</b>。若有多处挂载 JSInject 插件的组件，则每处各加 1 行。</td>
+      </tr>
+      <tr>
+        <td>回归范围</td>
+        <td><span class="pill mid">小</span> 需确认所有「挂载 JSInject 插件、构造 baseInfo」的组件
+          都补上了（可能不止 <code class="inline">RBDPluginsCom</code>，还有 <code class="inline">AppPublishSetting</code> 等）。
+          这是「别漏了某个入口」的问题，不是「改坏了什么」的问题。</td>
+      </tr>
+      <tr>
+        <td>回滚</td>
+        <td>删掉新增那行即可，无数据迁移、无状态残留。</td>
+      </tr>
+    </table>
+
+    <div class="verdict">
+      <h3>结论：低风险</h3>
+      <p>这是 4 个仓库改动里<b>最轻、最安全</b>的一个。它不碰任何现有逻辑，只是把宿主早就知道的
+        一个值，多塞进交给插件的信封里。唯一要留意的不是「会不会改坏」，而是「<b>有没有把所有插件
+        挂载入口都覆盖到</b>」——这个在测试计划里用「其它 JSInject 插件回归」一条来兜。</p>
+    </div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,138 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+
+  .content {
+    flex: 1;
+    margin-top: 16px;
+    overflow: auto;
+  }
+}
+
+.tabBarStyle {
+  overflow: visible !important;
+
+  :global {
+    .rainagent-ui-tabs-nav-container {
+      overflow: visible !important;
+      height: 38px !important;
+    }
+    .rainagent-ui-tabs-nav-wrap{
+      border-bottom: 1px solid #E2E2E2 !important;
+    }
+    .rainagent-ui-tabs-tab {
+      height: 38px !important;
+      background-color: #fff !important;
+      line-height: 12px;
+      margin: 0px !important;
+      border-radius: 0 !important;
+      border: 1px solid #E2E2E2 !important;
+      border-bottom: 0 !important;
+      border-left: none !important;
+      box-sizing: border-box;
+      padding: 12px;
+      margin: 0;
+
+    }
+    .rainagent-ui-tabs-ink-bar{
+      height: 0 !important;
+    }
+
+    .rainagent-ui-tabs-tab:first-child {
+      border-left: 1px solid #E2E2E2 !important;
+    }
+
+    .rainagent-ui-tabs-bar {
+      margin: 0;
+    }
+
+    .rainagent-ui-tabs-ink-bar {
+      bottom: -1px !important;
+    }
+
+    .rainagent-ui-tabs-top-content {
+      border-radius: 5px;
+    }
+
+    .rainagent-ui-tabs-card-content {
+      background-color: #fff;
+      padding: 12px 0;
+    }
+
+    .rainagent-ui-tabs-nav-scroll {
+      overflow: visible !important;
+    }
+
+    .rainagent-ui-tabs-nav-container-scrolling {
+      overflow: visible !important;
+    }
+  }
+}
+
+:global {
+  .rainagent-ui-alert-info {
+    border: none !important;
+  }
+
+  .rainagent-ui-table-thead>tr>th {
+    background-color: var(--rbd-background-color) !important;
+    padding: 6px !important;
+    color: var(--text-color) !important;
+    border: none !important;
+  }
+
+  .rainagent-ui-table-thead>tr>td {
+    background-color: var(--rbd-background-color) !important;
+    padding: 10px 6px !important;
+    color: var(--text-color-secondary) !important;
+  }
+
+  .rainagent-ui-table-thead>tr>td:hover {
+    background-color: var(--rbd-background-color) !important;
+  }
+
+  .rainagent-ui-card-head {
+    background: none !important;
+    border: 0 !important;
+    padding: 0 12px !important;
+
+    .rainagent-ui-card-head-title {
+      padding: 16px 0 0 !important;
+    }
+
+    .rainagent-ui-card-extra {
+      padding: 16px 0 0 !important;
+    }
+  }
+
+  .rainagent-ui-card>.rainagent-ui-card-body {
+    padding: 4px 12px 12px;
+  }
+
+  .rainagent-ui-card-bordered {
+    border-radius: 12px !important;
+  }
+
+  .rainagent-ui-pagination-disabled>.rainagent-ui-pagination-item-link {
+    background-color: var(--rbd-background-color);
+  }
+
+  .rainagent-ui-pagination-item-active {
+    background-color: var(--primary-color);
+
+    &>a {
+      color: #fff;
+    }
+  }
+
+  .rainagent-ui-pagination-item-active:focus {
+    background-color:var(--primary-color);
+
+    &>a {
+      color: #fff;
+    }
+  }
+}

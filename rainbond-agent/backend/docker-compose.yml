@@ -1,0 +1,36 @@
+# Local dev MySQL for the copilot persistence layer.
+# See docs/dev-setup.md for full setup steps.
+#
+# Quick start:
+#   docker compose up -d mysql
+#   COPILOT_MYSQL_HOST=127.0.0.1 \
+#   COPILOT_MYSQL_PORT=3306 \
+#   COPILOT_MYSQL_USER=root \
+#   COPILOT_MYSQL_PASSWORD=copilot \
+#   COPILOT_MYSQL_DATABASE=copilot \
+#     npm run db:migrate -- up
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: copilot-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: copilot
+      MYSQL_DATABASE: copilot
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+00:00
+    ports:
+      - "3306:3306"
+    volumes:
+      - copilot-mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pcopilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  copilot-mysql-data:

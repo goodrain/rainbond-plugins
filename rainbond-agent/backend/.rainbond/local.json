@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "binding": {
+    "team_name": "dhn9y6sk",
+    "region_name": "rainbond",
+    "app_name": "rainbond-copilot",
+    "app_id": "3009"
+  },
+  "mcp": {
+    "server_name": "rainbond"
+  },
+  "preferences": {
+    "default_environment": "production",
+    "auto_use_manifest": true
+  },
+  "metadata": {
+    "linked_at": "2026-05-11T16:41:06Z",
+    "linked_by": "yangk",
+    "status": "linked"
+  },
+  "runtime_components": {}
+}

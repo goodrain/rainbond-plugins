@@ -1,3 +1,11 @@
 .DS_Store
 rainbond-vm/backend/plugin
 rainbond-vm/docs/vm-guide/归档.zip
+
+# Local planning artifacts for the combined Rainbond Agent workspace.
+/rainbond-agent/backend/.claude/
+/rainbond-agent/backend/docs/plans/
+/rainbond-agent/backend/docs/specs/
+/rainbond-agent/frontend/.claude/
+/rainbond-agent/frontend/docs/plans/
+/rainbond-agent/frontend/docs/specs/
