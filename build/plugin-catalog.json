@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "registry": "registry.cn-hangzhou.aliyuncs.com/rbd-plugins",
+  "platforms": [
+    "linux/amd64",
+    "linux/arm64"
+  ],
+  "plugins": {
+    "rainbond-agent": {
+      "plugin_id": "rainbond-agent",
+      "display_name": "AI助手",
+      "distribution": "opensource",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-agent/frontend",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-enterprise-alarm": {
+      "plugin_id": "rainbond-enterprise-alarm",
+      "display_name": "告警中心",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "spa",
+        "directory": "rainbond-enterprise-alarm",
+        "package_manager": "npm",
+        "output_dir": "pub",
+        "node_version": "16.15.0"
+      }
+    },
+    "rainbond-enterprise-base": {
+      "plugin_id": "rainbond-enterprise-base",
+      "display_name": "基础功能扩展",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-enterprise-base",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-enterprise-logs": {
+      "plugin_id": "rainbond-enterprise-logs",
+      "display_name": "日志中心",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-enterprise-logs",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-enterprise-pipeline": {
+      "plugin_id": "rainbond-enterprise-pipeline",
+      "display_name": "流水线",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "spa",
+        "directory": "rainbond-enterprise-pipeline/workflow-studio",
+        "package_manager": "npm",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-gpu": {
+      "plugin_id": "rainbond-gpu",
+      "display_name": "GPU管理",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-gpu/frontend",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-hub": {
+      "plugin_id": "rainbond-hub",
+      "display_name": "镜像仓库",
+      "distribution": "opensource",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-hub/ui",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-kb": {
+      "plugin_id": "rainbond-kb",
+      "display_name": "KubeBlocks适配器",
+      "distribution": "opensource",
+      "frontend": {
+        "enabled": false
+      }
+    },
+    "rainbond-observability": {
+      "plugin_id": "rainbond-observability",
+      "display_name": "监控中心",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-observability",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-recovery": {
+      "plugin_id": "rainbond-recovery",
+      "display_name": "灾备恢复",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-recovery/ui",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-security-center": {
+      "plugin_id": "rainbond-security-center",
+      "display_name": "安全中心",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-security-center/ui",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-sourcescan": {
+      "plugin_id": "rainbond-sourcescan",
+      "display_name": "源码扫描",
+      "distribution": "enterprise",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-sourcescan/ui",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    },
+    "rainbond-vm": {
+      "plugin_id": "rainbond-vm",
+      "display_name": "虚拟机",
+      "distribution": "opensource",
+      "frontend": {
+        "enabled": true,
+        "type": "plugin-js",
+        "directory": "rainbond-vm/ui",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      }
+    }
+  }
+}

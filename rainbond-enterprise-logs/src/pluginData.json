@@ -1,7 +1,7 @@
 {
   "type": "page-app",
-  "name": "rainbod-demo",
-  "id": "rainbod-demo",
+  "name": "rainbond-enterprise-logs",
+  "id": "rainbond-enterprise-logs",
   "version": "%VERSION%",
   "updated": "%TODAY%",
   "to": "/plugins/%PLUGIN_ID%"

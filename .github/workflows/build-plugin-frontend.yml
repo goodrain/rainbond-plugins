@@ -1,0 +1,149 @@
+name: Build Plugin Frontend Image
+
+run-name: Build frontend · ${{ github.event.inputs.plugin || github.event.client_payload.plugin || 'invalid-request' }} · ${{ github.event.client_payload.request_id || github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin to build
+        required: true
+        type: choice
+        options:
+          # BEGIN PLUGIN OPTIONS
+          - rainbond-agent
+          - rainbond-enterprise-alarm
+          - rainbond-enterprise-base
+          - rainbond-enterprise-logs
+          - rainbond-enterprise-pipeline
+          - rainbond-gpu
+          - rainbond-hub
+          - rainbond-observability
+          - rainbond-recovery
+          - rainbond-security-center
+          - rainbond-sourcescan
+          - rainbond-vm
+          # END PLUGIN OPTIONS
+      image_tag:
+        description: Optional image tag; defaults to sha-<12 character commit>
+        required: false
+        type: string
+  repository_dispatch:
+    types: [build-plugin-frontend]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate build request
+        id: resolve
+        env:
+          MANUAL_PLUGIN: ${{ github.event.inputs.plugin }}
+          MANUAL_IMAGE_TAG: ${{ github.event.inputs.image_tag }}
+          REMOTE_PLUGIN: ${{ github.event.client_payload.plugin }}
+          REMOTE_IMAGE_TAG: ${{ github.event.client_payload.image_tag }}
+          REMOTE_REQUEST_ID: ${{ github.event.client_payload.request_id }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            plugin="${MANUAL_PLUGIN}"
+            image_tag="${MANUAL_IMAGE_TAG}"
+            request_id="manual-${GITHUB_RUN_ID}"
+          else
+            plugin="${REMOTE_PLUGIN}"
+            image_tag="${REMOTE_IMAGE_TAG}"
+            request_id="${REMOTE_REQUEST_ID}"
+          fi
+
+          resolved="$(./scripts/resolve-plugin-frontend.sh "${plugin}" "${image_tag}" "${GITHUB_SHA}" "${request_id}")"
+          {
+            echo "plugin_id=$(jq -r '.plugin_id' <<<"${resolved}")"
+            echo "display_name=$(jq -r '.display_name' <<<"${resolved}")"
+            echo "distribution=$(jq -r '.distribution' <<<"${resolved}")"
+            echo "node_version=$(jq -r '.frontend.node_version' <<<"${resolved}")"
+            echo "package_manager=$(jq -r '.frontend.package_manager' <<<"${resolved}")"
+            echo "lock_file=$(jq -r '.frontend.directory + "/" + (if .frontend.package_manager == "yarn" then "yarn.lock" else "package-lock.json" end)' <<<"${resolved}")"
+            echo "image_tag=$(jq -r '.image_tag' <<<"${resolved}")"
+            echo "image=$(jq -r '.image' <<<"${resolved}")"
+            echo "registry_host=$(jq -r '.registry_host' <<<"${resolved}")"
+            echo "request_id=$(jq -r '.request_id' <<<"${resolved}")"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.resolve.outputs.node_version }}
+          cache: ${{ steps.resolve.outputs.package_manager }}
+          cache-dependency-path: ${{ steps.resolve.outputs.lock_file }}
+
+      - name: Build and package frontend
+        id: package
+        env:
+          PLUGIN_ID: ${{ steps.resolve.outputs.plugin_id }}
+          IMAGE_TAG: ${{ steps.resolve.outputs.image_tag }}
+          REQUEST_ID: ${{ steps.resolve.outputs.request_id }}
+        run: |
+          stage_dir="${RUNNER_TEMP}/plugin-frontend-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ./scripts/build-plugin-frontend.sh \
+            --plugin "${PLUGIN_ID}" \
+            --image-tag "${IMAGE_TAG}" \
+            --commit "${GITHUB_SHA}" \
+            --request-id "${REQUEST_ID}" \
+            --destination "${stage_dir}"
+          echo "stage_dir=${stage_dir}" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Aliyun Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.resolve.outputs.registry_host }}
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Build and push multi-architecture image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ steps.package.outputs.stage_dir }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.resolve.outputs.image }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.resolve.outputs.image_tag }}
+            io.rainbond.plugin.id=${{ steps.resolve.outputs.plugin_id }}
+            io.rainbond.plugin.distribution=${{ steps.resolve.outputs.distribution }}
+            io.rainbond.build.request-id=${{ steps.resolve.outputs.request_id }}
+
+      - name: Publish build summary
+        env:
+          DISPLAY_NAME: ${{ steps.resolve.outputs.display_name }}
+          PLUGIN_ID: ${{ steps.resolve.outputs.plugin_id }}
+          DISTRIBUTION: ${{ steps.resolve.outputs.distribution }}
+          IMAGE: ${{ steps.resolve.outputs.image }}
+          REQUEST_ID: ${{ steps.resolve.outputs.request_id }}
+          STAGE_DIR: ${{ steps.package.outputs.stage_dir }}
+        run: |
+          {
+            echo "## Plugin frontend image"
+            echo
+            echo "- Name: ${DISPLAY_NAME}"
+            echo "- Plugin ID: \`${PLUGIN_ID}\`"
+            echo "- Distribution: \`${DISTRIBUTION}\`"
+            echo "- Image: \`${IMAGE}\`"
+            echo "- Request ID: \`${REQUEST_ID}\`"
+            if [[ -f "${STAGE_DIR}/site/static/manifest.json" ]]; then
+              entry="$(jq -r '.entry' "${STAGE_DIR}/site/static/manifest.json")"
+              echo "- Hashed entry: \`/static/${entry}\`"
+              echo "- Compatibility entry: \`/static/main.js\` (no-store)"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
