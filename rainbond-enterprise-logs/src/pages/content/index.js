@@ -15,7 +15,7 @@ import styles from './index.less'
 const MAX_CONDITIONS = 4
 const REMOTE_VALUE_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const QUERY_FILTER_LABELS = ['stream', 'namespace', 'service_alias', 'container']
-const REQUIRED_QUERY_LABELS = ['namespace', 'service_alias', 'container']
+const REQUIRED_QUERY_LABELS = ['service_alias']
 const LOKI_DATASOURCE_UID = 'P8E80F9AEF21F6940'
 const DEFAULT_MAX_LINES = 500
 
@@ -267,15 +267,17 @@ export default class Index extends Component {
   constructor(props) {
     super(props)
     this.remoteValueRequestKeys = {}
+    this.teamComponentRequestKeys = {}
     this.autoRefreshTimer = null
     this.queryInFlight = false
     this.lastQuerySnapshot = null
     this.state = {
       conditions: [createCondition()],
       teamAliasByNamespace: {},
+      teamMetaByNamespace: {},
       teamLoading: false,
-      serviceAliasDisplayByAlias: {},
-      teamComponentsLoading: false,
+      componentDisplayByTeamKey: {},
+      componentLoadingByTeamKey: {},
       remoteValueOptions: {},
       remoteValueLoading: {},
       remoteValueLoadedKeys: {},
@@ -312,13 +314,15 @@ export default class Index extends Component {
     const page = 1
     const page_size = 9999
     const name = ''
+    const currentRegionName =
+      this.props?.globalUtile?.getCurrRegionName?.() ||
+      this.props?.globalUtil?.getCurrRegionName?.()
 
     if (typeof dispatch !== 'function' || !eid) {
       this.setState({
         teamAliasByNamespace: {},
+        teamMetaByNamespace: {},
         teamLoading: false,
-        serviceAliasDisplayByAlias: {},
-        teamComponentsLoading: false,
       })
       return
     }
@@ -350,104 +354,124 @@ export default class Index extends Component {
             }
             return acc
           }, {})
+          const teamMetaByNamespace = teamList.reduce((acc, item) => {
+            const namespace = item.namespace || item.team_name || item.tenant_name
+            const teamName = item.team_name || item.tenant_name
+            const regionName = currentRegionName || item.region
+
+            if (namespace && teamName && regionName) {
+              acc[namespace] = {
+                teamName,
+                regionName,
+              }
+            }
+            return acc
+          }, {})
 
           this.setState({
             teamAliasByNamespace,
+            teamMetaByNamespace,
             teamLoading: false,
-          })
-          this.loadAllTeamComponents(teamList)
+          }, () => this.loadSelectedTeamComponents())
           return
         }
 
         this.setState({
           teamAliasByNamespace: {},
+          teamMetaByNamespace: {},
           teamLoading: false,
-          serviceAliasDisplayByAlias: {},
-          teamComponentsLoading: false,
         })
       },
     })
   }
 
-  loadAllTeamComponents = teamList => {
-    const { dispatch } = this.props
-    const currentRegionName =
-      this.props?.globalUtile?.getCurrRegionName?.() ||
-      this.props?.globalUtil?.getCurrRegionName?.()
-
-    if (typeof dispatch !== 'function' || !Array.isArray(teamList) || teamList.length === 0) {
-      this.setState({
-        serviceAliasDisplayByAlias: {},
-        teamComponentsLoading: false,
-      })
-      return
-    }
-
-    const requestList = teamList
-      .map(item => ({
-        teamName: item.team_name || item.tenant_name,
-        regionName: item.region || currentRegionName,
-      }))
-      .filter(item => item.teamName && item.regionName)
-
-    if (!requestList.length) {
-      this.setState({
-        serviceAliasDisplayByAlias: {},
-        teamComponentsLoading: false,
-      })
-      return
-    }
-
-    this.setState({
-      teamComponentsLoading: true,
-    })
-
-    Promise.all(
-      requestList.map(
-        item =>
-          new Promise(resolve => {
-            dispatch({
-              type: 'index/fetchTeamComponents',
-              payload: {
-                team_name: item.teamName,
-                region_name: item.regionName,
-              },
-              callback: res => {
-                resolve((res && res.list) || [])
-              },
-              handleError: () => {
-                resolve([])
-              },
-            })
-          })
-      )
+  getSelectedTeamContext = (conditions = this.state.conditions) => {
+    const teamCondition = conditions.find(
+      item => item.label === 'namespace' && item.value
     )
-      .then(resultList => {
-        const serviceAliasDisplayByAlias = resultList
-          .flat()
-          .reduce((acc, item) => {
-            const serviceAlias = item?.service_alias
-            if (!serviceAlias || acc[serviceAlias]) {
-              return acc
-            }
+    const namespace = teamCondition?.value
+    const teamMeta = namespace
+      ? this.state.teamMetaByNamespace[namespace]
+      : undefined
 
-            const serviceName = item?.service_cname || serviceAlias
-            const groupName = item?.group_name
-            acc[serviceAlias] = groupName ? `${serviceName}（${groupName}）` : serviceName
-            return acc
-          }, {})
+    if (!namespace || !teamMeta?.teamName || !teamMeta?.regionName) {
+      return null
+    }
 
-        this.setState({
-          serviceAliasDisplayByAlias,
-          teamComponentsLoading: false,
-        })
-      })
-      .catch(() => {
-        this.setState({
-          serviceAliasDisplayByAlias: {},
-          teamComponentsLoading: false,
-        })
-      })
+    return {
+      namespace,
+      ...teamMeta,
+      cacheKey: `${teamMeta.regionName}/${teamMeta.teamName}`,
+    }
+  }
+
+  loadSelectedTeamComponents = (conditions = this.state.conditions) => {
+    const { dispatch } = this.props
+    const teamContext = this.getSelectedTeamContext(conditions)
+
+    if (typeof dispatch !== 'function' || !teamContext) {
+      return
+    }
+
+    const { cacheKey, regionName, teamName } = teamContext
+    const hasCachedComponents = Object.prototype.hasOwnProperty.call(
+      this.state.componentDisplayByTeamKey,
+      cacheKey
+    )
+
+    if (hasCachedComponents || this.teamComponentRequestKeys[cacheKey]) {
+      return
+    }
+
+    this.teamComponentRequestKeys[cacheKey] = true
+    this.setState(prevState => ({
+      componentLoadingByTeamKey: {
+        ...prevState.componentLoadingByTeamKey,
+        [cacheKey]: true,
+      },
+    }))
+
+    const finishLoading = componentList => {
+      const componentDisplayMap = componentList.reduce((acc, item) => {
+        const serviceAlias = item?.service_alias
+        if (!serviceAlias) {
+          return acc
+        }
+
+        const serviceName = item?.service_cname || serviceAlias
+        const groupName = item?.group_name
+        acc[serviceAlias] = groupName
+          ? `${serviceName}（${groupName}）`
+          : serviceName
+        return acc
+      }, {})
+
+      delete this.teamComponentRequestKeys[cacheKey]
+      this.setState(prevState => ({
+        componentDisplayByTeamKey: {
+          ...prevState.componentDisplayByTeamKey,
+          [cacheKey]: componentDisplayMap,
+        },
+        componentLoadingByTeamKey: {
+          ...prevState.componentLoadingByTeamKey,
+          [cacheKey]: false,
+        },
+      }))
+    }
+
+    dispatch({
+      type: 'index/fetchTeamComponents',
+      payload: {
+        team_name: teamName,
+        region_name: regionName,
+      },
+      callback: res => {
+        finishLoading((res && res.list) || [])
+      },
+      handleError: () => {
+        finishLoading([])
+      },
+    })
   }
 
   isRemoteValueLabel = label => REMOTE_VALUE_LABELS.includes(label)
@@ -697,21 +721,49 @@ export default class Index extends Component {
         : item
     )
 
+  canUseLabelAtIndex = (label, targetIndex, conditions = this.state.conditions) => {
+    const hasCompletedLabelBefore = requiredLabel =>
+      conditions
+        .slice(0, targetIndex)
+        .some(item => item.label === requiredLabel && item.value)
+
+    switch (label) {
+      case 'namespace':
+        return targetIndex === 0
+      case 'service_alias':
+        return hasCompletedLabelBefore('namespace')
+      case 'container':
+      case 'stream':
+        return hasCompletedLabelBefore('service_alias')
+      default:
+        return false
+    }
+  }
+
   getAvailableLabelOptions = condition => {
     const selectedLabels = this.getSelectedLabels()
+    const targetIndex = this.getConditionIndex(condition.id)
 
     return LABEL_OPTIONS.map(option => ({
       ...option,
       disabled:
-        selectedLabels.includes(option.value) &&
-        option.value !== condition.label,
+        !this.canUseLabelAtIndex(option.value, targetIndex) ||
+        (
+          selectedLabels.includes(option.value) &&
+          option.value !== condition.label
+        ),
     }))
   }
 
   getRemainingLabelOptions = (conditions = this.state.conditions) => {
     const selectedLabels = this.getSelectedLabels(conditions)
+    const targetIndex = conditions.length
 
-    return LABEL_OPTIONS.filter(option => !selectedLabels.includes(option.value))
+    return LABEL_OPTIONS.filter(
+      option =>
+        !selectedLabels.includes(option.value) &&
+        this.canUseLabelAtIndex(option.value, targetIndex, conditions)
+    )
   }
 
   getValueSelectMeta = condition => {
@@ -725,6 +777,46 @@ export default class Index extends Component {
     }
 
     if (this.isRemoteValueLabel(condition.label)) {
+      if (condition.label === 'service_alias') {
+        const teamContext = this.getSelectedTeamContext()
+
+        if (!teamContext) {
+          return {
+            options: [],
+            placeholder: '请先选择团队',
+            disabled: true,
+            loading: false,
+          }
+        }
+
+        const componentDisplayMap =
+          this.state.componentDisplayByTeamKey[teamContext.cacheKey] || {}
+        const componentMetadataLoaded = Object.prototype.hasOwnProperty.call(
+          this.state.componentDisplayByTeamKey,
+          teamContext.cacheKey
+        )
+        const options = componentMetadataLoaded
+          ? (this.state.remoteValueOptions.service_alias || []).map(item => {
+            const value = item?.value || item?.label || ''
+            return {
+              ...item,
+              value,
+              label: componentDisplayMap[value] || item?.label || value,
+            }
+          })
+          : []
+
+        return {
+          options,
+          placeholder: VALUE_PLACEHOLDERS.service_alias,
+          disabled: false,
+          loading:
+            Boolean(this.state.remoteValueLoading.service_alias) ||
+            Boolean(this.state.componentLoadingByTeamKey[teamContext.cacheKey]) ||
+            !componentMetadataLoaded,
+        }
+      }
+
       const options =
         condition.label === 'namespace'
           ? (this.state.remoteValueOptions.namespace || []).map(item => {
@@ -735,15 +827,6 @@ export default class Index extends Component {
               label: this.state.teamAliasByNamespace[value] || item?.label || value,
             }
           })
-          : condition.label === 'service_alias'
-            ? (this.state.remoteValueOptions.service_alias || []).map(item => {
-              const value = item?.value || item?.label || ''
-              return {
-                ...item,
-                value,
-                label: this.state.serviceAliasDisplayByAlias[value] || item?.label || value,
-              }
-            })
           : this.state.remoteValueOptions[condition.label] || []
 
       return {
@@ -752,8 +835,7 @@ export default class Index extends Component {
         disabled: false,
         loading:
           Boolean(this.state.remoteValueLoading[condition.label]) ||
-          (condition.label === 'namespace' && this.state.teamLoading) ||
-          (condition.label === 'service_alias' && this.state.teamComponentsLoading),
+          (condition.label === 'namespace' && this.state.teamLoading),
       }
     }
 
@@ -774,7 +856,10 @@ export default class Index extends Component {
     const targetCondition = nextConditions[targetIndex]
     const label = targetCondition?.label
 
-    if (!this.isRemoteValueLabel(label)) {
+    if (
+      !this.isRemoteValueLabel(label) ||
+      !this.canUseLabelAtIndex(label, targetIndex, nextConditions)
+    ) {
       return
     }
 
@@ -877,11 +962,26 @@ export default class Index extends Component {
       const targetIndex = this.getConditionIndex(id)
       const targetCondition = this.state.conditions[targetIndex]
 
-      if (targetIndex > -1 && this.isRemoteValueLabel(targetCondition?.label)) {
+      if (
+        field === 'label' &&
+        targetIndex > -1 &&
+        this.isRemoteValueLabel(targetCondition?.label)
+      ) {
+        if (targetCondition.label === 'service_alias') {
+          this.loadSelectedTeamComponents(this.state.conditions)
+        }
         this.loadLabelOptions(targetIndex, {
           force: true,
           conditions: this.state.conditions,
         })
+      }
+
+      if (
+        field === 'value' &&
+        targetCondition?.label === 'namespace' &&
+        targetCondition.value
+      ) {
+        this.loadSelectedTeamComponents(this.state.conditions)
       }
     })
   }
@@ -1026,7 +1126,7 @@ export default class Index extends Component {
 
     if (!hasRequiredQueryCondition) {
       if (showValidationMessage) {
-        message.warning('请至少选择团队、组件或容器中的一项后再运行查询')
+        message.warning('请先选择团队和组件后再运行查询')
       }
       return
     }

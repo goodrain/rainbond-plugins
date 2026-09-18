@@ -14,8 +14,7 @@ const prodConfig = {
   output: {
     clean: true,
     path: path.join(__dirname, '..', 'dist'),
-    // filename: '[name].[contenthash].js',
-    filename: '[name].js',
+    filename: '[contenthash].js',
 
     library: {
       type: 'amd',
