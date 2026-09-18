@@ -38,8 +38,8 @@ module.exports = merge(baseConfig, {
     compress: true,
     historyApiFallback: true,
     proxy: {
-      '/api/v1': {
-        target: 'http://14.103.232.255:32222',
+      '/console': {
+        target: 'http://14.103.233.199:7070/',
         changeOrigin: true,
       },
     },

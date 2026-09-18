@@ -7,18 +7,12 @@ export default class index extends Component {
   constructor(props) {
     super(props)
     this.state = {
-      activeKey: 'recharge',
     }
   }
 
   componentDidMount() {
   }
 
-  handleClick = (e) => {
-    this.setState({
-      activeKey: e.key,
-    })
-  }
 
   render() {
     return (

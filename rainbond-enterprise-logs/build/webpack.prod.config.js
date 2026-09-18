@@ -10,11 +10,13 @@ const { hasReadme, getPackageJsonInfo, getPluginId, getTodayDate } = require('./
 const REPORT = process.env.REPORT
 const prodConfig = {
   mode: 'production',
-  devtool: 'eval-source-map',
+  devtool: false,
   output: {
     clean: true,
     path: path.join(__dirname, '..', 'dist'),
-    filename: '[name].[contenthash].js',
+    // filename: '[name].[contenthash].js',
+    filename: '[name].js',
+
     library: {
       type: 'amd',
     },

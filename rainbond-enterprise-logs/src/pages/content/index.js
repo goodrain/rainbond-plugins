@@ -1,76 +1,1311 @@
 import React, { Component } from 'react'
+import dayjs from 'dayjs'
+import { message } from 'antd'
+import {
+  queryLabelValues,
+  queryLogsVolume,
+} from '../../api'
+import AddConditionCard from './components/AddConditionCard'
+import LogOutputPanel from './components/LogOutputPanel'
+import LokiFilterRow from './components/LokiFilterRow'
+import QueryConditionCard from './components/QueryConditionCard'
+import VolumePanel from './components/VolumePanel'
 import styles from './index.less'
 
-export default class index extends Component {
+const MAX_CONDITIONS = 4
+const REMOTE_VALUE_LABELS = ['stream', 'namespace', 'service_alias', 'container']
+const QUERY_FILTER_LABELS = ['stream', 'namespace', 'service_alias', 'container']
+const REQUIRED_QUERY_LABELS = ['namespace', 'service_alias', 'container']
+const LOKI_DATASOURCE_UID = 'P8E80F9AEF21F6940'
+const DEFAULT_MAX_LINES = 500
+
+const LABEL_OPTIONS = [
+  { label: '团队', value: 'namespace' },
+  { label: '组件', value: 'service_alias' },
+  { label: '容器', value: 'container' },
+  { label: '日志级别', value: 'stream' },
+]
+
+const VALUE_PLACEHOLDERS = {
+  stream: '请选择日志级别',
+  namespace: '请选择团队',
+  service_alias: '请选择组件',
+  container: '请选择容器',
+}
+
+const OPERATOR_OPTIONS = [
+  { label: '= 等于', value: '=' },
+  { label: '!= 不等于', value: '!=' },
+  { label: '=~ 正则匹配', value: '=~' },
+  { label: '! 不匹配正则', value: '!' },
+]
+
+const LOKI_FILTER_OPTIONS = [
+  { label: '行包含', value: 'line_contains' },
+  { label: '行不包含', value: 'line_not_contains' },
+  { label: '行包含（忽略大小写）', value: 'line_contains_ci' },
+  { label: '行不包含（忽略大小写）', value: 'line_not_contains_ci' },
+  { label: '行正则匹配', value: 'line_regex_match' },
+  { label: '行不匹配正则', value: 'line_not_regex_match' },
+  { label: 'IP 行过滤表达式', value: 'ip_line_filter_expression' },
+]
+
+const IP_FILTER_OPERATOR_OPTIONS = [
+  { label: '=', value: '=' },
+  { label: '!=', value: '!=' },
+]
+
+const LOKI_INPUT_PLACEHOLDERS = {
+  line_contains: '请输入需要包含的文本',
+  line_not_contains: '请输入需要排除的文本',
+  line_contains_ci: '请输入需要匹配的文本（忽略大小写）',
+  line_not_contains_ci: '请输入需要排除的文本（忽略大小写）',
+  line_regex_match: '请输入正则表达式',
+  line_not_regex_match: '请输入需要排除的正则表达式',
+  ip_line_filter_expression: '请输入 IP 行过滤表达式',
+}
+
+const LINE_COUNT_OPTIONS = [
+  { label: '展示50 行', value: 50 },
+  { label: '展示100 行', value: 100 },
+  { label: '展示200 行', value: 200 },
+  { label: '展示500 行', value: 500 },
+  { label: '展示1000 行', value: 1000 },
+  { label: '展示2000 行', value: 2000 },
+  { label: '展示5000 行', value: 5000 },
+]
+
+const TIME_RANGE_PRESET_OPTIONS = [
+  { label: '查询最近5分钟', value: '5m' },
+  { label: '查询最近15分钟', value: '15m' },
+  { label: '查询最近30分钟', value: '30m' },
+  { label: '查询最近1小时', value: '1h' },
+  { label: '查询最近3小时', value: '3h' },
+  { label: '查询最近6小时', value: '6h' },
+  { label: '查询最近12小时', value: '12h' },
+  { label: '查询最近24小时', value: '24h' },
+  { label: '查询最近两天', value: '2d' },
+  { label: '查询最近7天', value: '7d' },
+  { label: '自定义', value: 'custom' },
+]
+
+const AUTO_REFRESH_OPTIONS = [
+  { label: '关闭自动刷新', value: 'off', interval: 0 },
+  { label: '每5秒自动刷新', value: '5s', interval: 5000 },
+  { label: '每10秒自动刷新', value: '10s', interval: 10000 },
+  { label: '每30秒自动刷新', value: '30s', interval: 30000 },
+  { label: '每1分钟自动刷新', value: '1m', interval: 60000 },
+]
+
+let conditionSeed = 1
+
+const createCondition = () => ({
+  id: conditionSeed++,
+  label: undefined,
+  operator: undefined,
+  value: undefined,
+})
+
+const normalizeOption = item => {
+  if (typeof item === 'string') {
+    return {
+      label: item,
+      value: item,
+    }
+  }
+
+  return {
+    label:
+      item?.label ||
+      item?.name ||
+      item?.alias ||
+      item?.team_name ||
+      item?.team_alias ||
+      item?.tenant_name ||
+      item?.service_alias ||
+      item?.value ||
+      '',
+    value:
+      item?.value ||
+      item?.name ||
+      item?.alias ||
+      item?.team_name ||
+      item?.team_alias ||
+      item?.tenant_name ||
+      item?.service_alias ||
+      item?.label ||
+      '',
+  }
+}
+
+const normalizeOptions = payload => {
+  if (!payload) {
+    return []
+  }
+
+  if (Array.isArray(payload)) {
+    return payload.map(normalizeOption)
+  }
+
+  if (Array.isArray(payload?.data?.data)) {
+    return payload.data.data.map(normalizeOption)
+  }
+
+  if (Array.isArray(payload?.data)) {
+    return payload.data.map(normalizeOption)
+  }
+
+  if (Array.isArray(payload?.data?.values)) {
+    return payload.data.values.map(normalizeOption)
+  }
+
+  if (Array.isArray(payload?.data?.list)) {
+    return payload.data.list.map(normalizeOption)
+  }
+
+  if (Array.isArray(payload?.values)) {
+    return payload.values.map(normalizeOption)
+  }
+
+  if (Array.isArray(payload?.list)) {
+    return payload.list.map(normalizeOption)
+  }
+
+  return []
+}
+
+const normalizeLogLevel = labels => {
+  const rawLevel = labels?.level || labels?.detected_level || 'INFO'
+  return String(rawLevel).toUpperCase()
+}
+
+const normalizeLogFrames = frames => {
+  const lines = []
+
+  frames.forEach(frame => {
+    const fieldNames = (frame?.schema?.fields || []).map(field => field.name)
+    const values = frame?.data?.values || []
+    const rowCount = Math.max(...values.map(item => (Array.isArray(item) ? item.length : 0)), 0)
+
+    if (!rowCount) {
+      return
+    }
+
+    const labelsIndex = fieldNames.indexOf('labels')
+    const timeIndex = fieldNames.indexOf('Time')
+    const lineIndex = fieldNames.indexOf('Line')
+    const tsNsIndex = fieldNames.indexOf('tsNs')
+    const idIndex = fieldNames.indexOf('id')
+
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+      const labels = labelsIndex > -1 ? values[labelsIndex]?.[rowIndex] || {} : {}
+      const timestamp = timeIndex > -1 ? Number(values[timeIndex]?.[rowIndex] || 0) : 0
+      const tsNs = tsNsIndex > -1 ? values[tsNsIndex]?.[rowIndex] || '' : ''
+      const id = idIndex > -1 ? values[idIndex]?.[rowIndex] || `${timestamp}-${rowIndex}` : `${timestamp}-${rowIndex}`
+
+      lines.push({
+        id,
+        tsNs,
+        timestamp,
+        time: timestamp ? dayjs(timestamp).format('YYYY-MM-DD HH:mm:ss.SSS') : '-',
+        level: normalizeLogLevel(labels),
+        message: lineIndex > -1 ? values[lineIndex]?.[rowIndex] || '' : '',
+        labels,
+        tooltipText: Object.keys(labels || {}).length
+          ? `${values[lineIndex]?.[rowIndex] || ''}\n${Object.entries(labels).map(([key, value]) => `${key}: ${value}`).join('\n')}`
+          : values[lineIndex]?.[rowIndex] || '',
+      })
+    }
+  })
+
+  return lines.sort((left, right) => {
+    const leftTs = Number(left.tsNs || 0) || left.timestamp || 0
+    const rightTs = Number(right.tsNs || 0) || right.timestamp || 0
+    return rightTs - leftTs
+  })
+}
+
+const getDefaultRange = () => {
+  const end = dayjs()
+  return [end.subtract(1, 'hour'), end]
+}
+
+const getRangeByPreset = preset => {
+  const end = dayjs()
+
+  switch (preset) {
+    case '5m':
+      return [end.subtract(5, 'minute'), end]
+    case '15m':
+      return [end.subtract(15, 'minute'), end]
+    case '30m':
+      return [end.subtract(30, 'minute'), end]
+    case '3h':
+      return [end.subtract(3, 'hour'), end]
+    case '6h':
+      return [end.subtract(6, 'hour'), end]
+    case '12h':
+      return [end.subtract(12, 'hour'), end]
+    case '24h':
+      return [end.subtract(24, 'hour'), end]
+    case '2d':
+      return [end.subtract(2, 'day'), end]
+    case '7d':
+      return [end.subtract(7, 'day'), end]
+    case 'custom':
+      return null
+    case '1h':
+    default:
+      return [end.subtract(1, 'hour'), end]
+  }
+}
+
+const toNanoTimestamp = value => value.valueOf() * 1000000
+const toMilliTimestampString = value => String(value.valueOf())
+
+export default class Index extends Component {
   constructor(props) {
     super(props)
+    this.remoteValueRequestKeys = {}
+    this.autoRefreshTimer = null
+    this.queryInFlight = false
+    this.lastQuerySnapshot = null
     this.state = {
-      activeKey: 'orderManagement',
+      conditions: [createCondition()],
+      teamAliasByNamespace: {},
+      teamLoading: false,
+      serviceAliasDisplayByAlias: {},
+      teamComponentsLoading: false,
+      remoteValueOptions: {},
+      remoteValueLoading: {},
+      remoteValueLoadedKeys: {},
+      logVolumeFrames: [],
+      logVolumeLoading: false,
+      logFrames: [],
+      logLines: [],
+      logLoading: false,
+      lineCountPreset: DEFAULT_MAX_LINES,
+      logKeyword: '',
+      volumeCollapsedManually: false,
+      volumeCollapsed: true,
+      timeRangePreset: '1h',
+      timeRange: undefined,
+      lokiFilterType: undefined,
+      lokiFilterValue: '',
+      ipFilterOperator: '=',
+      autoRefreshValue: 'off',
     }
-    this.iframeRef = React.createRef()
   }
 
   componentDidMount() {
-    this.injectStyles()
+    this.loadTeamOptions()
+    this.bootstrapConditionOptions()
   }
 
-  injectStyles = () => {
-    const iframe = this.iframeRef.current
-    if (!iframe) return
+  componentWillUnmount() {
+    this.clearAutoRefreshTimer()
+  }
 
-    // 初始隐藏 iframe，避免闪烁
-    iframe.style.opacity = '0'
-    iframe.style.transition = 'opacity 0.3s ease'
+  loadTeamOptions = () => {
+    const { dispatch } = this.props
+    const eid = this.props?.globalUtile?.getCurrEnterpriseId?.()
+    const page = 1
+    const page_size = 9999
+    const name = ''
 
-    iframe.onload = () => {
-      try {
-        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document
-        const style = iframeDoc.createElement('style')
-        style.textContent = `
-          /* 隐藏指定路径的 nav div */
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:first-child > nav > div:first-child > nav > div > div,
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:first-child > nav > div:nth-child(2) > div:first-child,
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:first-child > nav > div:nth-child(2) > div:nth-child(2),
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:first-child > nav > div:nth-child(2) > div:nth-child(5),
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:first-child > nav > div:nth-child(2) > div:nth-child(6) > div > div,
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:nth-child(2) > div > div:nth-child(2) > div > div > div:first-child > div > div:first-child > div > div > div > div:first-child > div > div:first-child > div > em,
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:nth-child(2) > div > div:nth-child(2) > div > div > div:first-child > div > div:first-child > div > div > div > div:first-child > div > div:nth-child(2) > div:first-child > button,
-          body > div:first-child > div > div:first-child > div > div > main > div:nth-child(2) > div > div > div:first-child > div > div:nth-child(2) > div > div:nth-child(2) > div > div > div:first-child > div > div:first-child > div > div > div > div:nth-child(2) > div,
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:nth-child(2) > div > div:nth-child(2) > div > div > div:first-child > div > div:nth-child(2),
-          .query-editor-row > div:first-child > div:first-child,
-          #pageContent > div:nth-child(2) > div > div > div:first-child > div > div:nth-child(2) > div > div:first-child {
-            display: none !important;
-          }
-        `
-        iframeDoc.head.appendChild(style)
-        // 注入样式后显示 iframe
-        iframe.style.opacity = '1'
-      } catch (e) {
-        console.warn('无法注入样式到 iframe，可能存在跨域限制:', e)
-        // 即使注入失败也显示 iframe
-        iframe.style.opacity = '1'
-      }
+    if (typeof dispatch !== 'function' || !eid) {
+      this.setState({
+        teamAliasByNamespace: {},
+        teamLoading: false,
+        serviceAliasDisplayByAlias: {},
+        teamComponentsLoading: false,
+      })
+      return
+    }
+
+    this.setState({
+      teamLoading: true,
+    })
+
+    dispatch({
+      type: 'global/fetchEnterpriseTeams',
+      payload: {
+        page,
+        page_size,
+        enterprise_id: eid,
+        name,
+      },
+      callback: res => {
+        const statusCode = res?.status_code || res?.code
+        const teamList =
+          (res?.bean && res.bean.list) ||
+          (res?.data?.bean && res.data.bean.list) ||
+          []
+
+        if (statusCode === 200) {
+          const teamAliasByNamespace = teamList.reduce((acc, item) => {
+            const namespace = item.namespace || item.team_name || item.tenant_name
+            if (namespace) {
+              acc[namespace] = item.team_alias || item.tenant_alias || namespace
+            }
+            return acc
+          }, {})
+
+          this.setState({
+            teamAliasByNamespace,
+            teamLoading: false,
+          })
+          this.loadAllTeamComponents(teamList)
+          return
+        }
+
+        this.setState({
+          teamAliasByNamespace: {},
+          teamLoading: false,
+          serviceAliasDisplayByAlias: {},
+          teamComponentsLoading: false,
+        })
+      },
+    })
+  }
+
+  loadAllTeamComponents = teamList => {
+    const { dispatch } = this.props
+    const currentRegionName =
+      this.props?.globalUtile?.getCurrRegionName?.() ||
+      this.props?.globalUtil?.getCurrRegionName?.()
+
+    if (typeof dispatch !== 'function' || !Array.isArray(teamList) || teamList.length === 0) {
+      this.setState({
+        serviceAliasDisplayByAlias: {},
+        teamComponentsLoading: false,
+      })
+      return
+    }
+
+    const requestList = teamList
+      .map(item => ({
+        teamName: item.team_name || item.tenant_name,
+        regionName: item.region || currentRegionName,
+      }))
+      .filter(item => item.teamName && item.regionName)
+
+    if (!requestList.length) {
+      this.setState({
+        serviceAliasDisplayByAlias: {},
+        teamComponentsLoading: false,
+      })
+      return
+    }
+
+    this.setState({
+      teamComponentsLoading: true,
+    })
+
+    Promise.all(
+      requestList.map(
+        item =>
+          new Promise(resolve => {
+            dispatch({
+              type: 'index/fetchTeamComponents',
+              payload: {
+                team_name: item.teamName,
+                region_name: item.regionName,
+              },
+              callback: res => {
+                resolve((res && res.list) || [])
+              },
+              handleError: () => {
+                resolve([])
+              },
+            })
+          })
+      )
+    )
+      .then(resultList => {
+        const serviceAliasDisplayByAlias = resultList
+          .flat()
+          .reduce((acc, item) => {
+            const serviceAlias = item?.service_alias
+            if (!serviceAlias || acc[serviceAlias]) {
+              return acc
+            }
+
+            const serviceName = item?.service_cname || serviceAlias
+            const groupName = item?.group_name
+            acc[serviceAlias] = groupName ? `${serviceName}（${groupName}）` : serviceName
+            return acc
+          }, {})
+
+        this.setState({
+          serviceAliasDisplayByAlias,
+          teamComponentsLoading: false,
+        })
+      })
+      .catch(() => {
+        this.setState({
+          serviceAliasDisplayByAlias: {},
+          teamComponentsLoading: false,
+        })
+      })
+  }
+
+  isRemoteValueLabel = label => REMOTE_VALUE_LABELS.includes(label)
+  isQueryFilterLabel = label => QUERY_FILTER_LABELS.includes(label)
+  hasRequiredQueryCondition = (conditions = this.state.conditions) =>
+    conditions.some(item => REQUIRED_QUERY_LABELS.includes(item.label) && item.value)
+
+  getConditionIndex = id =>
+    this.state.conditions.findIndex(item => item.id === id)
+
+  getSelectedLabels = (conditions = this.state.conditions) =>
+    conditions
+      .map(item => item.label)
+      .filter(Boolean)
+
+  cloneTimeRange = timeRange =>
+    Array.isArray(timeRange)
+      ? timeRange.map(item => (dayjs.isDayjs(item) ? item.clone() : item))
+      : timeRange
+
+  createQuerySnapshot = () => ({
+    conditions: this.state.conditions.map(item => ({
+      id: item.id,
+      label: item.label,
+      operator: item.operator,
+      value: item.value,
+    })),
+    lineCountPreset: this.state.lineCountPreset,
+    timeRangePreset: this.state.timeRangePreset,
+    timeRange: this.cloneTimeRange(this.state.timeRange),
+    lokiFilterType: this.state.lokiFilterType,
+    lokiFilterValue: this.state.lokiFilterValue,
+    ipFilterOperator: this.state.ipFilterOperator,
+  })
+
+  getQueryRange = ({
+    timeRange = this.state.timeRange,
+    timeRangePreset = this.state.timeRangePreset,
+  } = {}) => {
+    const resolvedRange =
+      timeRangePreset === 'custom'
+        ? timeRange
+        : getRangeByPreset(timeRangePreset)
+    const [startValue, endValue] = Array.isArray(resolvedRange) && resolvedRange[0] && resolvedRange[1]
+      ? resolvedRange
+      : getDefaultRange()
+
+    return {
+      start: toNanoTimestamp(startValue),
+      end: toNanoTimestamp(endValue),
+      cacheKey: `${toNanoTimestamp(startValue)}-${toNanoTimestamp(endValue)}`,
     }
   }
 
-  getIframeUrl = () => {
-    const { protocol, hostname, port } = window.location
-    const baseUrl = port ? `${protocol}//${hostname}:${port}` : `${protocol}//${hostname}`
-    const path = '/console/regions/rainbond/proxy/plugins/rainbond-enterprise-logs/explore'
-    const params = '?orgId=1&kiosk&left=%7B%22datasource%22:%22P8E80F9AEF21F6940%22,%22queries%22:%5B%7B%22refId%22:%22A%22,%22datasource%22:%7B%22type%22:%22loki%22,%22uid%22:%22P8E80F9AEF21F6940%22%7D%7D%5D,%22range%22:%7B%22from%22:%22now-1h%22,%22to%22:%22now%22%7D%7D'
-    return `${baseUrl}${path}${params}`
+  getQueryRangeMillis = ({
+    timeRange = this.state.timeRange,
+    timeRangePreset = this.state.timeRangePreset,
+  } = {}) => {
+    const resolvedRange =
+      timeRangePreset === 'custom'
+        ? timeRange
+        : getRangeByPreset(timeRangePreset)
+    const [startValue, endValue] = Array.isArray(resolvedRange) && resolvedRange[0] && resolvedRange[1]
+      ? resolvedRange
+      : getDefaultRange()
+
+    return {
+      from: toMilliTimestampString(startValue),
+      to: toMilliTimestampString(endValue),
+    }
+  }
+
+  getNormalizedOperator = operator => {
+    if (operator === '!=' || operator === '=~') {
+      return operator
+    }
+
+    if (operator === '!' || operator === '!~') {
+      return '!~'
+    }
+
+    return '='
+  }
+
+  escapeQueryValue = value =>
+    String(value)
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+
+  escapeRegexValue = value =>
+    String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+  normalizeIpFilterOperand = value => {
+    const normalizedValue = String(value).trim()
+
+    if (!normalizedValue) {
+      return '``'
+    }
+
+    if (
+      (normalizedValue.startsWith('`') && normalizedValue.endsWith('`')) ||
+      (normalizedValue.startsWith('"') && normalizedValue.endsWith('"')) ||
+      /^[a-zA-Z_][\w-]*\(.+\)$/.test(normalizedValue)
+    ) {
+      return normalizedValue
+    }
+
+    return `\`${normalizedValue.replace(/`/g, '\\`')}\``
+  }
+
+  buildLabelQuery = (targetIndex, conditions = this.state.conditions) => {
+    const selectors = conditions
+      .slice(0, targetIndex)
+      .filter(item => this.isQueryFilterLabel(item.label) && item.value)
+      .map(item => `${item.label}${this.getNormalizedOperator(item.operator)}"${this.escapeQueryValue(item.value)}"`)
+
+    if (!selectors.length) {
+      return undefined
+    }
+
+    return `{${selectors.join(', ')}}`
+  }
+
+  buildSelectorExpression = (conditions = this.state.conditions) => {
+    const selectors = conditions
+      .filter(item => this.isQueryFilterLabel(item.label) && item.value)
+      .map(item => `${item.label}${this.getNormalizedOperator(item.operator)}"${this.escapeQueryValue(item.value)}"`)
+
+    if (!selectors.length) {
+      return '{}'
+    }
+
+    return `{${selectors.join(', ')}}`
+  }
+
+  buildLokiLineFilterExpression = ({
+    lokiFilterType = this.state.lokiFilterType,
+    lokiFilterValue = this.state.lokiFilterValue,
+    ipFilterOperator = this.state.ipFilterOperator,
+  } = {}) => {
+
+    if (!lokiFilterType || !lokiFilterValue) {
+      return ''
+    }
+
+    const escapedValue = this.escapeQueryValue(lokiFilterValue)
+    const escapedRegexValue = this.escapeRegexValue(lokiFilterValue)
+    const ipFilterOperand = this.normalizeIpFilterOperand(lokiFilterValue)
+
+    switch (lokiFilterType) {
+      case 'line_contains':
+        return ` |= "${escapedValue}"`
+      case 'line_not_contains':
+        return ` != "${escapedValue}"`
+      case 'line_contains_ci':
+        return ` |~ "(?i)${escapedRegexValue}"`
+      case 'line_not_contains_ci':
+        return ` !~ "(?i)${escapedRegexValue}"`
+      case 'line_regex_match':
+        return ` |~ "${escapedValue}"`
+      case 'line_not_regex_match':
+        return ` !~ "${escapedValue}"`
+      case 'ip_line_filter_expression':
+        return ipFilterOperator === '='
+          ? ` |= ip(${ipFilterOperand})`
+          : ` != ip(${ipFilterOperand})`
+      default:
+        return ''
+    }
+  }
+
+  getLogVolumeRangeDuration = ({
+    from,
+    to,
+    intervalMs = 60000,
+    maxDataPoints = 1298,
+  } = {}) => {
+    const fromMs = Number(from)
+    const toMs = Number(to)
+    const rangeMs =
+      Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs
+        ? toMs - fromMs
+        : intervalMs
+    const sampledIntervalMs = Math.ceil(rangeMs / Math.max(1, maxDataPoints))
+    const effectiveIntervalMs = Math.max(intervalMs, sampledIntervalMs, 1000)
+
+    return `${Math.ceil(effectiveIntervalMs / 1000)}s`
+  }
+
+  buildLogVolumeExpression = (querySnapshot = {}, rangeDuration = '60s') => {
+    const selectorExpression = this.buildSelectorExpression(querySnapshot.conditions)
+    const lineFilterExpression = this.buildLokiLineFilterExpression(querySnapshot)
+
+    return `sum by (level, detected_level) (count_over_time(${selectorExpression}${lineFilterExpression} [${rangeDuration}]))`
+  }
+
+  getMaxLines = (lineCountPreset = this.state.lineCountPreset) => {
+
+    if (typeof lineCountPreset === 'number') {
+      return lineCountPreset
+    }
+
+    return DEFAULT_MAX_LINES
+  }
+
+  getAutoRefreshOption = (value = this.state.autoRefreshValue) =>
+    AUTO_REFRESH_OPTIONS.find(item => item.value === value) || AUTO_REFRESH_OPTIONS[0]
+
+  clearAutoRefreshTimer = () => {
+    if (this.autoRefreshTimer) {
+      clearInterval(this.autoRefreshTimer)
+      this.autoRefreshTimer = null
+    }
+  }
+
+  syncAutoRefreshTimer = (value = this.state.autoRefreshValue) => {
+    this.clearAutoRefreshTimer()
+
+    const currentOption = this.getAutoRefreshOption(value)
+    if (!currentOption.interval) {
+      return
+    }
+
+    this.autoRefreshTimer = setInterval(() => {
+      if (!this.lastQuerySnapshot) {
+        return
+      }
+
+      this.handleStartQuery({
+        showValidationMessage: false,
+        silentRefresh: true,
+        querySnapshot: this.lastQuerySnapshot,
+        persistSnapshot: false,
+      })
+    }, currentOption.interval)
+  }
+
+  resetConditionsAfterIndex = (conditions, index) =>
+    conditions.map((item, itemIndex) =>
+      itemIndex > index
+        ? {
+          ...item,
+          label: undefined,
+          operator: undefined,
+          value: undefined,
+        }
+        : item
+    )
+
+  getAvailableLabelOptions = condition => {
+    const selectedLabels = this.getSelectedLabels()
+
+    return LABEL_OPTIONS.map(option => ({
+      ...option,
+      disabled:
+        selectedLabels.includes(option.value) &&
+        option.value !== condition.label,
+    }))
+  }
+
+  getRemainingLabelOptions = (conditions = this.state.conditions) => {
+    const selectedLabels = this.getSelectedLabels(conditions)
+
+    return LABEL_OPTIONS.filter(option => !selectedLabels.includes(option.value))
+  }
+
+  getValueSelectMeta = condition => {
+    if (!condition.label) {
+      return {
+        options: [],
+        placeholder: '请先选择规则',
+        disabled: true,
+        loading: false,
+      }
+    }
+
+    if (this.isRemoteValueLabel(condition.label)) {
+      const options =
+        condition.label === 'namespace'
+          ? (this.state.remoteValueOptions.namespace || []).map(item => {
+            const value = item?.value || item?.label || ''
+            return {
+              ...item,
+              value,
+              label: this.state.teamAliasByNamespace[value] || item?.label || value,
+            }
+          })
+          : condition.label === 'service_alias'
+            ? (this.state.remoteValueOptions.service_alias || []).map(item => {
+              const value = item?.value || item?.label || ''
+              return {
+                ...item,
+                value,
+                label: this.state.serviceAliasDisplayByAlias[value] || item?.label || value,
+              }
+            })
+          : this.state.remoteValueOptions[condition.label] || []
+
+      return {
+        options,
+        placeholder: VALUE_PLACEHOLDERS[condition.label],
+        disabled: false,
+        loading:
+          Boolean(this.state.remoteValueLoading[condition.label]) ||
+          (condition.label === 'namespace' && this.state.teamLoading) ||
+          (condition.label === 'service_alias' && this.state.teamComponentsLoading),
+      }
+    }
+
+    return {
+      options: [],
+      placeholder: '待后续接口接入',
+      disabled: true,
+      loading: false,
+    }
+  }
+
+  bootstrapConditionOptions = () => {
+    this.refreshSelectedRemoteOptions()
+  }
+
+  loadLabelOptions = async (targetIndex, { force = false, timeRange, conditions } = {}) => {
+    const nextConditions = conditions || this.state.conditions
+    const targetCondition = nextConditions[targetIndex]
+    const label = targetCondition?.label
+
+    if (!this.isRemoteValueLabel(label)) {
+      return
+    }
+
+    const { start, end, cacheKey } = this.getQueryRange(timeRange)
+    const query = this.buildLabelQuery(targetIndex, nextConditions)
+    const currentLoading = this.state.remoteValueLoading[label]
+    const currentLoadedKey = this.state.remoteValueLoadedKeys[label]
+    const nextLoadedKey = `${label}:${cacheKey}:${query || 'all'}`
+
+    if (currentLoading || (!force && currentLoadedKey === nextLoadedKey)) {
+      return
+    }
+
+    this.remoteValueRequestKeys[label] = nextLoadedKey
+
+    this.setState(prevState => ({
+      remoteValueLoading: {
+        ...prevState.remoteValueLoading,
+        [label]: true,
+      },
+    }))
+
+    try {
+      const payload = await queryLabelValues(label, { start, end, query })
+      const options = normalizeOptions(payload)
+
+      if (this.remoteValueRequestKeys[label] !== nextLoadedKey) {
+        return
+      }
+
+      this.setState(prevState => ({
+        remoteValueOptions: {
+          ...prevState.remoteValueOptions,
+          [label]: options,
+        },
+        remoteValueLoading: {
+          ...prevState.remoteValueLoading,
+          [label]: false,
+        },
+        remoteValueLoadedKeys: {
+          ...prevState.remoteValueLoadedKeys,
+          [label]: nextLoadedKey,
+        },
+      }))
+    } catch (error) {
+      if (this.remoteValueRequestKeys[label] !== nextLoadedKey) {
+        return
+      }
+
+      this.setState(prevState => ({
+        remoteValueOptions: {
+          ...prevState.remoteValueOptions,
+          [label]: [],
+        },
+        remoteValueLoading: {
+          ...prevState.remoteValueLoading,
+          [label]: false,
+        },
+        remoteValueLoadedKeys: {
+          ...prevState.remoteValueLoadedKeys,
+          [label]: nextLoadedKey,
+        },
+      }))
+    }
+  }
+
+  refreshSelectedRemoteOptions = (
+    timeRange = this.state.timeRange,
+    force = true,
+    conditions = this.state.conditions
+  ) => {
+    conditions.forEach((condition, index) => {
+      if (this.isRemoteValueLabel(condition.label)) {
+        this.loadLabelOptions(index, { force, timeRange, conditions })
+      }
+    })
+  }
+
+  updateConditionWithCascade = (id, field, value) => {
+    this.setState(prevState => {
+      const targetIndex = prevState.conditions.findIndex(item => item.id === id)
+      if (targetIndex === -1) {
+        return null
+      }
+
+      const nextConditions = prevState.conditions.map((item, index) =>
+        index === targetIndex
+          ? {
+            ...item,
+            [field]: value,
+            ...(field === 'label' ? { value: undefined } : {}),
+          }
+          : item
+      )
+
+      return {
+        conditions: this.resetConditionsAfterIndex(nextConditions, targetIndex),
+      }
+    }, () => {
+      const targetIndex = this.getConditionIndex(id)
+      const targetCondition = this.state.conditions[targetIndex]
+
+      if (targetIndex > -1 && this.isRemoteValueLabel(targetCondition?.label)) {
+        this.loadLabelOptions(targetIndex, {
+          force: true,
+          conditions: this.state.conditions,
+        })
+      }
+    })
+  }
+
+  handleConditionChange = (id, field) => value => {
+    if (field === 'label' || field === 'operator' || field === 'value') {
+      this.updateConditionWithCascade(id, field, value)
+      return
+    }
+
+    this.setState(prevState => ({
+      conditions: prevState.conditions.map(item =>
+        item.id === id
+          ? {
+            ...item,
+            [field]: value,
+          }
+          : item
+      ),
+    }))
+  }
+
+  handleAddCondition = () => {
+    this.setState(prevState => {
+      const remainingOptions = this.getRemainingLabelOptions(prevState.conditions)
+
+      if (
+        prevState.conditions.length >= MAX_CONDITIONS ||
+        remainingOptions.length === 0
+      ) {
+        return null
+      }
+
+      return {
+        conditions: [...prevState.conditions, createCondition()],
+      }
+    })
+  }
+
+  handleRemoveCondition = id => {
+    this.setState(prevState => {
+      if (prevState.conditions.length === 1) {
+        return null
+      }
+
+      const removedIndex = prevState.conditions.findIndex(item => item.id === id)
+      const nextConditions = prevState.conditions
+        .filter(item => item.id !== id)
+        .map((item, index) =>
+          removedIndex > -1 && index >= removedIndex
+            ? {
+              ...item,
+              label: undefined,
+              operator: undefined,
+              value: undefined,
+            }
+            : item
+        )
+
+      return {
+        conditions: nextConditions,
+      }
+    }, () => {
+      this.refreshSelectedRemoteOptions(this.state.timeRange, true, this.state.conditions)
+    })
+  }
+
+  handleLokiFilterTypeChange = value => {
+    this.setState({
+      lokiFilterType: value,
+      ipFilterOperator: '=',
+    })
+  }
+
+  handleLokiFilterValueChange = e => {
+    this.setState({
+      lokiFilterValue: e.target.value,
+    })
+  }
+
+  handleIpFilterOperatorChange = value => {
+    this.setState({
+      ipFilterOperator: value,
+    })
+  }
+
+  handleTimeRangeChange = value => {
+    this.setState({
+      timeRange: value,
+    }, () => {
+      this.refreshSelectedRemoteOptions(value, true)
+    })
+  }
+
+  handleTimeRangePresetChange = value => {
+    this.setState({
+      timeRangePreset: value,
+      ...(value !== 'custom' ? { timeRange: undefined } : {}),
+    }, () => {
+      this.refreshSelectedRemoteOptions(this.state.timeRange, true)
+    })
+  }
+
+  handleLogKeywordChange = e => {
+    this.setState({
+      logKeyword: e.target.value,
+    })
+  }
+
+  handleLineCountPresetChange = value => {
+    this.setState({
+      lineCountPreset: value,
+    })
+  }
+
+  handleAutoRefreshChange = value => {
+    this.setState({
+      autoRefreshValue: value,
+    }, () => {
+      this.syncAutoRefreshTimer(value)
+    })
+  }
+
+  handleStartQuery = async ({
+    showValidationMessage = true,
+    silentRefresh = false,
+    querySnapshot,
+    persistSnapshot = true,
+  } = {}) => {
+    if (this.queryInFlight) {
+      return
+    }
+
+    const effectiveQuerySnapshot =
+      querySnapshot || this.createQuerySnapshot()
+
+    if (!effectiveQuerySnapshot) {
+      return
+    }
+
+    const hasRequiredQueryCondition = this.hasRequiredQueryCondition(effectiveQuerySnapshot.conditions)
+
+    if (!hasRequiredQueryCondition) {
+      if (showValidationMessage) {
+        message.warning('请至少选择团队、组件或容器中的一项后再运行查询')
+      }
+      return
+    }
+
+    if (persistSnapshot) {
+      this.lastQuerySnapshot = effectiveQuerySnapshot
+    }
+
+    this.queryInFlight = true
+    const { from, to } = this.getQueryRangeMillis({
+      timeRange: effectiveQuerySnapshot.timeRange,
+      timeRangePreset: effectiveQuerySnapshot.timeRangePreset,
+    })
+    const expr = `${this.buildSelectorExpression(effectiveQuerySnapshot.conditions)}${this.buildLokiLineFilterExpression(effectiveQuerySnapshot)}`
+    const maxLines = this.getMaxLines(effectiveQuerySnapshot.lineCountPreset)
+    const logVolumeRangeDuration = this.getLogVolumeRangeDuration({
+      from,
+      to,
+      intervalMs: 60000,
+      maxDataPoints: 1298,
+    })
+    const logVolumeExpr = this.buildLogVolumeExpression(effectiveQuerySnapshot, logVolumeRangeDuration)
+
+    const baseQuery = {
+      datasource: {
+        type: 'loki',
+        uid: LOKI_DATASOURCE_UID,
+      },
+      datasourceId: 1,
+      direction: 'backward',
+      editorMode: 'builder',
+      expr,
+      intervalMs: 2000,
+      legendFormat: '',
+      maxDataPoints: 1298,
+      maxLines,
+      queryType: 'range',
+      step: '',
+    }
+
+    const logVolumePayload = {
+      from,
+      to,
+      queries: [
+        {
+          datasource: baseQuery.datasource,
+          datasourceId: baseQuery.datasourceId,
+          direction: baseQuery.direction,
+          editorMode: baseQuery.editorMode,
+          refId: 'log-volume-A',
+          expr: logVolumeExpr,
+          intervalMs: 60000,
+          legendFormat: baseQuery.legendFormat,
+          maxDataPoints: baseQuery.maxDataPoints,
+          queryType: baseQuery.queryType,
+          step: logVolumeRangeDuration,
+          supportingQueryType: 'logsVolume',
+        },
+      ],
+    }
+
+    const logPayload = {
+      from,
+      to,
+      queries: [
+        {
+          ...baseQuery,
+          refId: 'A',
+        },
+      ],
+    }
+
+
+    if (!silentRefresh) {
+      this.setState({
+        logVolumeLoading: true,
+        logLoading: true,
+      })
+    }
+
+    try {
+      const logVolumeResponse = await queryLogsVolume(logVolumePayload, {
+        dsType: 'loki',
+        requestId: 'explore_0sv_1',
+      })
+
+      const logVolumeFrames =
+        logVolumeResponse?.data?.results?.['log-volume-A']?.frames ||
+        logVolumeResponse?.results?.['log-volume-A']?.frames ||
+        []
+      const hasLogVolumeData = Array.isArray(logVolumeFrames) && logVolumeFrames.length > 0
+
+      this.setState(prevState => ({
+        logVolumeFrames,
+        logVolumeLoading: false,
+        volumeCollapsed: hasLogVolumeData
+          ? prevState.volumeCollapsedManually
+          : true,
+        volumeCollapsedManually: hasLogVolumeData
+          ? prevState.volumeCollapsedManually
+          : false,
+      }))
+
+      const logResponse = await queryLogsVolume(logPayload, {
+        dsType: 'loki',
+        requestId: 'explore_0sv_1',
+      })
+
+      const logFrames =
+        logResponse?.data?.results?.A?.frames ||
+        logResponse?.results?.A?.frames ||
+        []
+      this.setState({
+        logFrames,
+        logLines: normalizeLogFrames(logFrames),
+        logLoading: false,
+      })
+    } catch (error) {
+      this.setState({
+        logVolumeFrames: [],
+        logVolumeLoading: false,
+        logFrames: [],
+        logLines: [],
+        logLoading: false,
+        volumeCollapsed: true,
+        volumeCollapsedManually: false,
+      })
+      console.error('loki query error', error)
+    } finally {
+      this.queryInFlight = false
+    }
+  }
+
+  handleDownloadLogs = logItems => {
+    if (!Array.isArray(logItems) || logItems.length === 0) {
+      message.warning('当前没有可下载的日志')
+      return
+    }
+
+    const content = logItems
+      .map(item => `${item.time} [${item.level}] ${item.message || ''}`)
+      .join('\r\n')
+
+    const blob = new Blob([`\uFEFF${content}`], {
+      type: 'text/plain;charset=utf-8',
+    })
+    const downloadUrl = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+
+    link.href = downloadUrl
+    link.download = `logs-${dayjs().format('YYYYMMDD-HHmmss')}.txt`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(downloadUrl)
+  }
+
+  handleToggleVolumeCollapse = () => {
+    this.setState(prevState => ({
+      volumeCollapsed: !prevState.volumeCollapsed,
+      volumeCollapsedManually: prevState.volumeCollapsed
+        ? false
+        : true,
+    }))
   }
 
   render() {
+    const {
+      conditions,
+      lineCountPreset,
+      logLines,
+      logLoading,
+      logVolumeFrames,
+      logVolumeLoading,
+      logKeyword,
+      timeRange,
+      timeRangePreset,
+      lokiFilterType,
+      lokiFilterValue,
+      ipFilterOperator,
+      autoRefreshValue,
+      volumeCollapsed,
+    } = this.state
+    const canDeleteCondition = conditions.length > 1
+    const canAddCondition =
+      conditions.length < MAX_CONDITIONS &&
+      this.getRemainingLabelOptions().length > 0
+    const filteredLogLines = logLines.filter(item => {
+      if (!logKeyword) {
+        return true
+      }
+
+      const keyword = logKeyword.toLowerCase()
+      const labelsText = Object.entries(item.labels || {})
+        .map(([key, value]) => `${key}:${value}`)
+        .join(' ')
+        .toLowerCase()
+
+      return (
+        String(item.message || '').toLowerCase().includes(keyword) ||
+        String(item.level || '').toLowerCase().includes(keyword) ||
+        String(item.time || '').toLowerCase().includes(keyword) ||
+        labelsText.includes(keyword)
+      )
+    })
+    const queryLoading = logVolumeLoading || logLoading
+
     return (
       <div className={styles.container}>
-        <iframe
-          ref={this.iframeRef}
-          src={this.getIframeUrl()}
-          className={styles.iframe}
-          title="Explore"
-          frameBorder="0"
-          allowFullScreen
+        <section className={styles.section}>
+          <div className={styles.queryTitleWrap}>
+            <h2 className={styles.queryTitle}>查询条件</h2>
+          </div>
+          <div className={styles.queryBody}>
+            <div className={styles.conditionsViewport}>
+              <div className={styles.conditionsWrap}>
+                {conditions.map(condition => {
+                  const valueMeta = this.getValueSelectMeta(condition)
+
+                  return (
+                    <QueryConditionCard
+                      key={condition.id}
+                      condition={condition}
+                      canDelete={canDeleteCondition}
+                      labelOptions={this.getAvailableLabelOptions(condition)}
+                      operatorOptions={OPERATOR_OPTIONS}
+                      valueOptions={valueMeta.options}
+                      valuePlaceholder={valueMeta.placeholder}
+                      valueDisabled={valueMeta.disabled}
+                      valueLoading={valueMeta.loading}
+                      onChange={this.handleConditionChange}
+                      onRemove={this.handleRemoveCondition}
+                    />
+                  )
+                })}
+                <AddConditionCard
+                  disabled={!canAddCondition}
+                  onAdd={this.handleAddCondition}
+                />
+              </div>
+            </div>
+            <LokiFilterRow
+              lokiFilterOptions={LOKI_FILTER_OPTIONS}
+              ipFilterOperatorOptions={IP_FILTER_OPERATOR_OPTIONS}
+              lokiInputPlaceholders={LOKI_INPUT_PLACEHOLDERS}
+              lineCountOptions={LINE_COUNT_OPTIONS}
+              timeRangePresetOptions={TIME_RANGE_PRESET_OPTIONS}
+              autoRefreshOptions={AUTO_REFRESH_OPTIONS}
+              lokiFilterType={lokiFilterType}
+              lokiFilterValue={lokiFilterValue}
+              ipFilterOperator={ipFilterOperator}
+              lineCountPreset={lineCountPreset}
+              timeRangePreset={timeRangePreset}
+              timeRange={timeRange}
+              autoRefreshValue={autoRefreshValue}
+              onLokiFilterTypeChange={this.handleLokiFilterTypeChange}
+              onLokiFilterValueChange={this.handleLokiFilterValueChange}
+              onIpFilterOperatorChange={this.handleIpFilterOperatorChange}
+              onLineCountPresetChange={this.handleLineCountPresetChange}
+              onTimeRangePresetChange={this.handleTimeRangePresetChange}
+              onTimeRangeChange={this.handleTimeRangeChange}
+              onAutoRefreshChange={this.handleAutoRefreshChange}
+              onStartQuery={this.handleStartQuery}
+              queryLoading={queryLoading}
+            />
+          </div>
+        </section>
+        <VolumePanel
+          collapsed={volumeCollapsed}
+          frames={logVolumeFrames}
+          loading={logVolumeLoading}
+          onToggleCollapse={this.handleToggleVolumeCollapse}
+        />
+        <LogOutputPanel
+          logKeyword={logKeyword}
+          onLogKeywordChange={this.handleLogKeywordChange}
+          onDownloadLogs={() => this.handleDownloadLogs(filteredLogLines)}
+          logLines={filteredLogLines}
+          logLoading={logLoading}
         />
       </div>
     )

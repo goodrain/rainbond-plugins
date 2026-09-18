@@ -15,8 +15,9 @@ export default class index extends Component {
   constructor(props) {
     super(props);
     const { baseInfo } = props || {};
+    const defaultPrimaryColor = '#155aef';
     this.state = {
-      colorPrimary: baseInfo?.colorPrimary || '#1677ff',
+      colorPrimary: baseInfo?.colorPrimary || defaultPrimaryColor,
       currentLocale: baseInfo?.currentLocale || 'zh',
       initDone: false,
       antdLocale: zhCN
@@ -68,10 +69,10 @@ export default class index extends Component {
           className: 'custom-class',
           style: {
             marginBottom: 0,
-            backgroundColor: 'red',
           }
         }}
         locale={antdLocale}
+        prefixCls='demo-ant'
       >
         {initDone && <Other {...this.props} />}
       </ConfigProvider>

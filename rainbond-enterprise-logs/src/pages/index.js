@@ -15,8 +15,9 @@ const locales = {
 export default class index extends Component {
   constructor(props) {
     super(props);
+    const defaultPrimaryColor = '#155aef';
     this.state = {
-      colorPrimary: this.props?.baseInfo?.colorPrimary || '#1677ff',
+      colorPrimary: this.props?.baseInfo?.colorPrimary || defaultPrimaryColor,
       currentLocale: this.props?.baseInfo?.currentLocale || 'zh',
       initDone: false,
       antdLocale: zhCN
@@ -65,6 +66,7 @@ export default class index extends Component {
           }
         }}
         locale={antdLocale}
+        prefixCls='demo-ant'
       >
         {this.state.initDone &&
           <Tabs
