@@ -70,101 +70,6 @@
   gap: 18px;
 }
 
-.conditionsViewport {
-  width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-
-.conditionsWrap {
-  --card-gap: 10px;
-  --add-card-width: 34px;
-  display: flex;
-  align-items: stretch;
-  gap: var(--card-gap);
-  min-width: calc(4 * 280px + var(--add-card-width) + 4 * var(--card-gap));
-}
-
-.conditionCard {
-  flex: 0 0 calc((100% - var(--add-card-width) - 4 * var(--card-gap)) / 4);
-  max-width: calc((100% - var(--add-card-width) - 4 * var(--card-gap)) / 4);
-  min-width: 280px;
-  box-sizing: border-box;
-}
-
-.addConditionSlot {
-  flex: 0 0 var(--add-card-width);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.addConditionCard {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border: 1px solid var(--rbd-border-color-base);
-  border-radius: 999px;
-  background: #fff;
-  color: var(--rbd-text-color-secondary);
-  cursor: pointer;
-  box-sizing: border-box;
-}
-
-.addConditionCardDisabled {
-  cursor: not-allowed;
-  color: var(--rbd-label-color-secondary);
-  background: var(--rbd-background-color);
-  border-color: var(--rbd-border-color-base);
-}
-
-.addConditionIcon {
-  font-size: var(--rbd-content-size);
-}
-
-.deleteButton {
-  color: var(--rbd-label-color-secondary);
-}
-
-.conditionFields {
-  width: 100%;
-}
-
-.conditionSelect {
-  min-width: 0;
-}
-
-.conditionLabelSelect,
-.conditionValueSelect {
-  width: 0;
-}
-
-.conditionLabelSelect {
-  flex: 0 0 88px;
-  width: 88px;
-}
-
-.conditionOperatorSelect {
-  flex: 0 0 52px;
-  width: 52px;
-}
-
-.conditionValueSelect {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.compactDeleteButton {
-  flex: 0 0 34px;
-  width: 34px;
-  min-width: 34px;
-  padding-inline: 0 !important;
-  color: var(--rbd-label-color-secondary) !important;
-  box-shadow: none !important;
-}
-
 .conditionOptionText {
   display: block;
   overflow: hidden;
@@ -172,6 +77,59 @@
   white-space: nowrap;
 }
 
+.simpleConditionRow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.simpleConditionField {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.simpleConditionLabel {
+  color: var(--rbd-text-color-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.simpleConditionRequirement {
+  color: var(--rbd-label-color-secondary);
+}
+
+.simpleConditionSelect {
+  width: 100%;
+}
+
+.simpleRunButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 110px;
+}
+
+@media (max-width: 1100px) {
+  .simpleConditionRow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .simpleRunButton {
+    justify-self: end;
+  }
+}
+
+@media (max-width: 720px) {
+  .simpleConditionRow {
+    grid-template-columns: 1fr;
+  }
+
+  .simpleRunButton {
+    justify-self: stretch;
+  }
+}
 
 .lokiFilterWrap {
   width: 100%;
@@ -182,14 +140,7 @@
   align-items: center;
   gap: 12px;
   width: 100%;
-  justify-content: space-between;
-}
-
-.lokiActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
+  justify-content: flex-start;
 }
 
 .ipFilterOperatorSelect {

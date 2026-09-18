@@ -12,6 +12,30 @@ const contentPagePath = join(
   'index.js'
 )
 const contentPageSource = readFileSync(contentPagePath, 'utf8')
+const scopePathSource = readFileSync(
+  join(
+    __dirname,
+    '..',
+    'src',
+    'pages',
+    'content',
+    'components',
+    'QueryScopePath.js'
+  ),
+  'utf8'
+)
+const lokiFilterRowSource = readFileSync(
+  join(
+    __dirname,
+    '..',
+    'src',
+    'pages',
+    'content',
+    'components',
+    'LokiFilterRow.js'
+  ),
+  'utf8'
+)
 const productionConfigSource = readFileSync(
   join(__dirname, '..', 'build', 'webpack.prod.config.js'),
   'utf8'
@@ -48,20 +72,53 @@ test('filter order requires team before component and component before descendan
   assert.match(contentPageSource, /case 'container':[\s\S]*case 'stream':[\s\S]*'service_alias'/)
 })
 
+test('query scope uses one simple fixed row without add, delete, or operator controls', () => {
+  assert.match(
+    contentPageSource,
+    /const CONDITION_DEFINITIONS = \[[\s\S]*'namespace'[\s\S]*'service_alias'[\s\S]*'container'[\s\S]*'stream'/
+  )
+  assert.match(contentPageSource, /QueryScopePath/)
+  assert.doesNotMatch(contentPageSource, /QueryConditionCard/)
+  assert.doesNotMatch(contentPageSource, /AddConditionCard/)
+  assert.doesNotMatch(contentPageSource, /handleAddCondition|handleRemoveCondition/)
+  assert.doesNotMatch(scopePathSource, /DeleteOutlined|condition\.operator|operatorOptions/)
+  assert.match(scopePathSource, /simpleConditionRow/)
+  assert.match(scopePathSource, /团队/)
+  assert.match(scopePathSource, /组件/)
+  assert.match(scopePathSource, /容器/)
+  assert.match(scopePathSource, /日志级别/)
+})
+
+test('team selection enables component without forcing a popup', () => {
+  assert.doesNotMatch(scopePathSource, /useEffect|setComponentOpen|componentOpen/)
+  assert.doesNotMatch(scopePathSource, /RightOutlined|TeamOutlined|AppstoreOutlined|FilterOutlined/)
+  assert.match(scopePathSource, /showSearch/)
+})
+
+test('run query action lives in the scope path instead of the secondary filters', () => {
+  assert.match(scopePathSource, /运行查询/)
+  assert.match(scopePathSource, /queryDisabled/)
+  assert.doesNotMatch(lokiFilterRowSource, /运行查询|CaretRightOutlined|onStartQuery/)
+})
+
+test('all structured conditions use equality and hide operator selection', () => {
+  assert.doesNotMatch(contentPageSource, /const OPERATOR_OPTIONS/)
+  assert.match(contentPageSource, /operator:\s*'='/)
+  assert.match(contentPageSource, /`\$\{item\.label\}="\$\{this\.escapeQueryValue\(item\.value\)\}"`/)
+})
+
 test('running a query requires a selected component', () => {
   assert.match(contentPageSource, /const REQUIRED_QUERY_LABELS = \['service_alias'\]/)
   assert.match(contentPageSource, /请先选择团队和组件后再运行查询/)
 })
 
-test('only label changes refresh the current condition candidates', () => {
-  const updateStart = contentPageSource.indexOf('updateConditionWithCascade')
-  const updateEnd = contentPageSource.indexOf('handleConditionChange', updateStart)
+test('upstream value changes automatically load the next condition candidates', () => {
+  const updateStart = contentPageSource.indexOf('handleConditionValueChange')
+  const updateEnd = contentPageSource.indexOf('handleLokiFilterTypeChange', updateStart)
   const updateBlock = contentPageSource.slice(updateStart, updateEnd)
 
-  assert.match(
-    updateBlock,
-    /field === 'label' &&[\s\S]*this\.isRemoteValueLabel\(targetCondition\?\.label\)/
-  )
+  assert.match(updateBlock, /label === 'namespace'[\s\S]*loadSelectedTeamComponents/)
+  assert.match(updateBlock, /label === 'service_alias'[\s\S]*'container'[\s\S]*'stream'/)
 })
 
 test('production JavaScript bundle uses a hash-only filename', () => {

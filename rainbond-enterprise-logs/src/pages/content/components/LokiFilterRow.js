@@ -1,6 +1,5 @@
 import React from 'react'
-import { Button, DatePicker, Input, Select, Space, Tooltip } from 'antd'
-import { CaretRightOutlined } from '@ant-design/icons'
+import { DatePicker, Input, Select, Space, Tooltip } from 'antd'
 import styles from '../index.less'
 
 const { RangePicker } = DatePicker
@@ -36,8 +35,6 @@ export default function LokiFilterRow({
   onTimeRangePresetChange,
   onTimeRangeChange,
   onAutoRefreshChange,
-  onStartQuery,
-  queryLoading,
 }) {
   const lokiInputPlaceholder =
     lokiInputPlaceholders[lokiFilterType] || '请输入过滤内容'
@@ -108,17 +105,6 @@ export default function LokiFilterRow({
             className={styles.autoRefreshSelect}
             onChange={onAutoRefreshChange}
           />
-        </div>
-        <div className={styles.lokiActions}>
-          <Button
-            type="primary"
-            className={styles.primaryActionButton}
-            onClick={onStartQuery}
-            loading={queryLoading}
-          >
-            <CaretRightOutlined />
-            <span>运行查询</span>
-          </Button>
         </div>
       </div>
     </div>

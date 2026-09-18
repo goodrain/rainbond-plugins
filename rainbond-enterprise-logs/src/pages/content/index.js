@@ -5,25 +5,51 @@ import {
   queryLabelValues,
   queryLogsVolume,
 } from '../../api'
-import AddConditionCard from './components/AddConditionCard'
 import LogOutputPanel from './components/LogOutputPanel'
 import LokiFilterRow from './components/LokiFilterRow'
-import QueryConditionCard from './components/QueryConditionCard'
+import QueryScopePath from './components/QueryScopePath'
 import VolumePanel from './components/VolumePanel'
 import styles from './index.less'
 
-const MAX_CONDITIONS = 4
 const REMOTE_VALUE_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const QUERY_FILTER_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const REQUIRED_QUERY_LABELS = ['service_alias']
 const LOKI_DATASOURCE_UID = 'P8E80F9AEF21F6940'
 const DEFAULT_MAX_LINES = 500
 
-const LABEL_OPTIONS = [
-  { label: '团队', value: 'namespace' },
-  { label: '组件', value: 'service_alias' },
-  { label: '容器', value: 'container' },
-  { label: '日志级别', value: 'stream' },
+const CONDITION_DEFINITIONS = [
+  {
+    id: 'namespace',
+    label: 'namespace',
+    stage: 1,
+    stageTitle: '团队',
+    required: true,
+    helperText: '选择后自动加载该团队组件',
+  },
+  {
+    id: 'service_alias',
+    label: 'service_alias',
+    stage: 2,
+    stageTitle: '组件',
+    required: true,
+    helperText: '显示组件名称，内部按组件别名查询',
+  },
+  {
+    id: 'container',
+    label: 'container',
+    stage: 3,
+    stageTitle: '容器',
+    required: false,
+    helperText: '不选则查询组件全部容器',
+  },
+  {
+    id: 'stream',
+    label: 'stream',
+    stage: 3,
+    stageTitle: '日志级别',
+    required: false,
+    helperText: '选择组件后即可筛选日志级别',
+  },
 ]
 
 const VALUE_PLACEHOLDERS = {
@@ -32,13 +58,6 @@ const VALUE_PLACEHOLDERS = {
   service_alias: '请选择组件',
   container: '请选择容器',
 }
-
-const OPERATOR_OPTIONS = [
-  { label: '= 等于', value: '=' },
-  { label: '!= 不等于', value: '!=' },
-  { label: '=~ 正则匹配', value: '=~' },
-  { label: '! 不匹配正则', value: '!' },
-]
 
 const LOKI_FILTER_OPTIONS = [
   { label: '行包含', value: 'line_contains' },
@@ -97,14 +116,12 @@ const AUTO_REFRESH_OPTIONS = [
   { label: '每1分钟自动刷新', value: '1m', interval: 60000 },
 ]
 
-let conditionSeed = 1
-
-const createCondition = () => ({
-  id: conditionSeed++,
-  label: undefined,
-  operator: undefined,
-  value: undefined,
-})
+const createConditions = () =>
+  CONDITION_DEFINITIONS.map(item => ({
+    ...item,
+    operator: '=',
+    value: undefined,
+  }))
 
 const normalizeOption = item => {
   if (typeof item === 'string') {
@@ -272,7 +289,7 @@ export default class Index extends Component {
     this.queryInFlight = false
     this.lastQuerySnapshot = null
     this.state = {
-      conditions: [createCondition()],
+      conditions: createConditions(),
       teamAliasByNamespace: {},
       teamMetaByNamespace: {},
       teamLoading: false,
@@ -482,11 +499,6 @@ export default class Index extends Component {
   getConditionIndex = id =>
     this.state.conditions.findIndex(item => item.id === id)
 
-  getSelectedLabels = (conditions = this.state.conditions) =>
-    conditions
-      .map(item => item.label)
-      .filter(Boolean)
-
   cloneTimeRange = timeRange =>
     Array.isArray(timeRange)
       ? timeRange.map(item => (dayjs.isDayjs(item) ? item.clone() : item))
@@ -544,18 +556,6 @@ export default class Index extends Component {
     }
   }
 
-  getNormalizedOperator = operator => {
-    if (operator === '!=' || operator === '=~') {
-      return operator
-    }
-
-    if (operator === '!' || operator === '!~') {
-      return '!~'
-    }
-
-    return '='
-  }
-
   escapeQueryValue = value =>
     String(value)
       .replace(/\\/g, '\\\\')
@@ -586,7 +586,7 @@ export default class Index extends Component {
     const selectors = conditions
       .slice(0, targetIndex)
       .filter(item => this.isQueryFilterLabel(item.label) && item.value)
-      .map(item => `${item.label}${this.getNormalizedOperator(item.operator)}"${this.escapeQueryValue(item.value)}"`)
+      .map(item => `${item.label}="${this.escapeQueryValue(item.value)}"`)
 
     if (!selectors.length) {
       return undefined
@@ -598,7 +598,7 @@ export default class Index extends Component {
   buildSelectorExpression = (conditions = this.state.conditions) => {
     const selectors = conditions
       .filter(item => this.isQueryFilterLabel(item.label) && item.value)
-      .map(item => `${item.label}${this.getNormalizedOperator(item.operator)}"${this.escapeQueryValue(item.value)}"`)
+      .map(item => `${item.label}="${this.escapeQueryValue(item.value)}"`)
 
     if (!selectors.length) {
       return '{}'
@@ -709,17 +709,23 @@ export default class Index extends Component {
     }, currentOption.interval)
   }
 
-  resetConditionsAfterIndex = (conditions, index) =>
-    conditions.map((item, itemIndex) =>
-      itemIndex > index
+  resetDependentConditionValues = (conditions, label) => {
+    const dependentLabels =
+      label === 'namespace'
+        ? ['service_alias', 'container', 'stream']
+        : label === 'service_alias'
+          ? ['container', 'stream']
+          : []
+
+    return conditions.map(item =>
+      dependentLabels.includes(item.label)
         ? {
           ...item,
-          label: undefined,
-          operator: undefined,
           value: undefined,
         }
         : item
     )
+  }
 
   canUseLabelAtIndex = (label, targetIndex, conditions = this.state.conditions) => {
     const hasCompletedLabelBefore = requiredLabel =>
@@ -740,37 +746,24 @@ export default class Index extends Component {
     }
   }
 
-  getAvailableLabelOptions = condition => {
-    const selectedLabels = this.getSelectedLabels()
-    const targetIndex = this.getConditionIndex(condition.id)
-
-    return LABEL_OPTIONS.map(option => ({
-      ...option,
-      disabled:
-        !this.canUseLabelAtIndex(option.value, targetIndex) ||
-        (
-          selectedLabels.includes(option.value) &&
-          option.value !== condition.label
-        ),
-    }))
-  }
-
-  getRemainingLabelOptions = (conditions = this.state.conditions) => {
-    const selectedLabels = this.getSelectedLabels(conditions)
-    const targetIndex = conditions.length
-
-    return LABEL_OPTIONS.filter(
-      option =>
-        !selectedLabels.includes(option.value) &&
-        this.canUseLabelAtIndex(option.value, targetIndex, conditions)
-    )
-  }
-
   getValueSelectMeta = condition => {
     if (!condition.label) {
       return {
         options: [],
         placeholder: '请先选择规则',
+        disabled: true,
+        loading: false,
+      }
+    }
+
+    const targetIndex = this.getConditionIndex(condition.id)
+    if (!this.canUseLabelAtIndex(condition.label, targetIndex)) {
+      return {
+        options: [],
+        placeholder:
+          condition.label === 'service_alias'
+            ? '请先选择团队'
+            : '请先选择组件',
         disabled: true,
         loading: false,
       }
@@ -938,114 +931,48 @@ export default class Index extends Component {
     })
   }
 
-  updateConditionWithCascade = (id, field, value) => {
+  handleConditionValueChange = label => value => {
     this.setState(prevState => {
-      const targetIndex = prevState.conditions.findIndex(item => item.id === id)
-      if (targetIndex === -1) {
-        return null
-      }
-
-      const nextConditions = prevState.conditions.map((item, index) =>
-        index === targetIndex
+      const nextConditions = prevState.conditions.map(item =>
+        item.label === label
           ? {
             ...item,
-            [field]: value,
-            ...(field === 'label' ? { value: undefined } : {}),
+            value,
           }
           : item
       )
 
       return {
-        conditions: this.resetConditionsAfterIndex(nextConditions, targetIndex),
+        conditions: this.resetDependentConditionValues(nextConditions, label),
       }
     }, () => {
-      const targetIndex = this.getConditionIndex(id)
-      const targetCondition = this.state.conditions[targetIndex]
+      const conditions = this.state.conditions
 
-      if (
-        field === 'label' &&
-        targetIndex > -1 &&
-        this.isRemoteValueLabel(targetCondition?.label)
-      ) {
-        if (targetCondition.label === 'service_alias') {
-          this.loadSelectedTeamComponents(this.state.conditions)
+      if (label === 'namespace') {
+        if (value) {
+          this.loadSelectedTeamComponents(conditions)
+          const componentIndex = conditions.findIndex(
+            item => item.label === 'service_alias'
+          )
+          this.loadLabelOptions(componentIndex, {
+            force: true,
+            conditions,
+          })
         }
-        this.loadLabelOptions(targetIndex, {
-          force: true,
-          conditions: this.state.conditions,
+        return
+      }
+
+      if (label === 'service_alias' && value) {
+        ['container', 'stream'].forEach(nextLabel => {
+          const targetIndex = conditions.findIndex(
+            item => item.label === nextLabel
+          )
+          this.loadLabelOptions(targetIndex, {
+            force: true,
+            conditions,
+          })
         })
       }
-
-      if (
-        field === 'value' &&
-        targetCondition?.label === 'namespace' &&
-        targetCondition.value
-      ) {
-        this.loadSelectedTeamComponents(this.state.conditions)
-      }
-    })
-  }
-
-  handleConditionChange = (id, field) => value => {
-    if (field === 'label' || field === 'operator' || field === 'value') {
-      this.updateConditionWithCascade(id, field, value)
-      return
-    }
-
-    this.setState(prevState => ({
-      conditions: prevState.conditions.map(item =>
-        item.id === id
-          ? {
-            ...item,
-            [field]: value,
-          }
-          : item
-      ),
-    }))
-  }
-
-  handleAddCondition = () => {
-    this.setState(prevState => {
-      const remainingOptions = this.getRemainingLabelOptions(prevState.conditions)
-
-      if (
-        prevState.conditions.length >= MAX_CONDITIONS ||
-        remainingOptions.length === 0
-      ) {
-        return null
-      }
-
-      return {
-        conditions: [...prevState.conditions, createCondition()],
-      }
-    })
-  }
-
-  handleRemoveCondition = id => {
-    this.setState(prevState => {
-      if (prevState.conditions.length === 1) {
-        return null
-      }
-
-      const removedIndex = prevState.conditions.findIndex(item => item.id === id)
-      const nextConditions = prevState.conditions
-        .filter(item => item.id !== id)
-        .map((item, index) =>
-          removedIndex > -1 && index >= removedIndex
-            ? {
-              ...item,
-              label: undefined,
-              operator: undefined,
-              value: undefined,
-            }
-            : item
-        )
-
-      return {
-        conditions: nextConditions,
-      }
-    }, () => {
-      this.refreshSelectedRemoteOptions(this.state.timeRange, true, this.state.conditions)
     })
   }
 
@@ -1293,6 +1220,34 @@ export default class Index extends Component {
     }))
   }
 
+  getConditionProgress = (conditions = this.state.conditions) => {
+    const teamSelected = conditions.some(
+      item => item.label === 'namespace' && item.value
+    )
+    const componentSelected = conditions.some(
+      item => item.label === 'service_alias' && item.value
+    )
+
+    if (!teamSelected) {
+      return {
+        ready: false,
+        text: '第 1 步：请选择团队',
+      }
+    }
+
+    if (!componentSelected) {
+      return {
+        ready: false,
+        text: '第 2 步：请选择组件',
+      }
+    }
+
+    return {
+      ready: true,
+      text: '必选条件已完成；可直接运行，或继续选择容器、日志级别',
+    }
+  }
+
   render() {
     const {
       conditions,
@@ -1310,10 +1265,11 @@ export default class Index extends Component {
       autoRefreshValue,
       volumeCollapsed,
     } = this.state
-    const canDeleteCondition = conditions.length > 1
-    const canAddCondition =
-      conditions.length < MAX_CONDITIONS &&
-      this.getRemainingLabelOptions().length > 0
+    const conditionProgress = this.getConditionProgress(conditions)
+    const conditionItems = conditions.map(condition => ({
+      condition,
+      ...this.getValueSelectMeta(condition),
+    }))
     const filteredLogLines = logLines.filter(item => {
       if (!logKeyword) {
         return true
@@ -1341,33 +1297,13 @@ export default class Index extends Component {
             <h2 className={styles.queryTitle}>查询条件</h2>
           </div>
           <div className={styles.queryBody}>
-            <div className={styles.conditionsViewport}>
-              <div className={styles.conditionsWrap}>
-                {conditions.map(condition => {
-                  const valueMeta = this.getValueSelectMeta(condition)
-
-                  return (
-                    <QueryConditionCard
-                      key={condition.id}
-                      condition={condition}
-                      canDelete={canDeleteCondition}
-                      labelOptions={this.getAvailableLabelOptions(condition)}
-                      operatorOptions={OPERATOR_OPTIONS}
-                      valueOptions={valueMeta.options}
-                      valuePlaceholder={valueMeta.placeholder}
-                      valueDisabled={valueMeta.disabled}
-                      valueLoading={valueMeta.loading}
-                      onChange={this.handleConditionChange}
-                      onRemove={this.handleRemoveCondition}
-                    />
-                  )
-                })}
-                <AddConditionCard
-                  disabled={!canAddCondition}
-                  onAdd={this.handleAddCondition}
-                />
-              </div>
-            </div>
+            <QueryScopePath
+              conditionItems={conditionItems}
+              onChange={this.handleConditionValueChange}
+              onStartQuery={this.handleStartQuery}
+              queryLoading={queryLoading}
+              queryDisabled={!conditionProgress.ready}
+            />
             <LokiFilterRow
               lokiFilterOptions={LOKI_FILTER_OPTIONS}
               ipFilterOperatorOptions={IP_FILTER_OPERATOR_OPTIONS}
@@ -1389,8 +1325,6 @@ export default class Index extends Component {
               onTimeRangePresetChange={this.handleTimeRangePresetChange}
               onTimeRangeChange={this.handleTimeRangeChange}
               onAutoRefreshChange={this.handleAutoRefreshChange}
-              onStartQuery={this.handleStartQuery}
-              queryLoading={queryLoading}
             />
           </div>
         </section>
