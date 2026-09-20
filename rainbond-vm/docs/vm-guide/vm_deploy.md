@@ -126,17 +126,6 @@
 - 如果不安装该驱动，Windows 虚拟机会存在部分功能缺陷
 - 默认可使用的驱动镜像为 `registry.cn-hangzhou.aliyuncs.com/zhangqihang/rainbond-plugins:vmqd`
 
-驱动镜像制作方式：
-
-- 驱动镜像目录：`rainbond-vm/virtio-win-containerdisk`
-- 当前镜像构建方式为将 `virtio-win-0.1.285.iso` 打包进容器镜像
-- `Dockerfile` 内容为：
-
-```dockerfile
-FROM scratch
-COPY virtio-win-0.1.285.iso /disk/virtio-win-0.1.285.iso
-```
-
 ### 虚拟机监控
 
 虚拟机支持在平台内查看组件级监控数据，用于观察当前虚拟机的资源和存储使用情况。
