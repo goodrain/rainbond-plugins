@@ -23,8 +23,11 @@ frontend_enabled="$(jq -r --arg id "${plugin_key}" '.plugins[$id].frontend.enabl
 [[ "${frontend_enabled}" == "true" ]] || fail "plugin does not have an enabled frontend: ${plugin_key}"
 
 if [[ -z "${image_tag}" ]]; then
-  [[ "${commit_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]] || fail "a valid commit SHA is required when image tag is empty"
-  image_tag="sha-$(printf '%s' "${commit_sha}" | tr '[:upper:]' '[:lower:]' | cut -c1-12)"
+  image_tag="${PLUGIN_BUILD_TIMESTAMP:-}"
+  if [[ -z "${image_tag}" ]]; then
+    image_tag="$(TZ=Asia/Shanghai date '+%Y%m%d-%H%M%S')"
+  fi
+  [[ "${image_tag}" =~ ^[0-9]{8}-[0-9]{6}$ ]] || fail "invalid build timestamp"
 fi
 
 [[ "${image_tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || fail "invalid OCI image tag"

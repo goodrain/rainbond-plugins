@@ -25,7 +25,7 @@ on:
           - rainbond-vm
           # END PLUGIN OPTIONS
       image_tag:
-        description: Optional image tag; defaults to sha-<12 character commit>
+        description: Optional image tag; defaults to Beijing time YYYYMMDD-HHMMSS
         required: false
         type: string
   repository_dispatch:

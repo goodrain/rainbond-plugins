@@ -21,8 +21,17 @@ resolved="$(PLUGIN_CATALOG="${CATALOG}" "${RESOLVER}" rainbond-agent release-1 d
   || fail "wrong image reference"
 [[ "$(jq -r '.request_id' <<<"${resolved}")" == "request-123" ]] || fail "wrong request ID"
 
-resolved="$(PLUGIN_CATALOG="${CATALOG}" "${RESOLVER}" rainbond-agent '' deadbeefcafebabefeedface)"
-[[ "$(jq -r '.image_tag' <<<"${resolved}")" == "sha-deadbeefcafe" ]] || fail "wrong default image tag"
+resolved="$(PLUGIN_CATALOG="${CATALOG}" PLUGIN_BUILD_TIMESTAMP="20260920-112235" \
+  "${RESOLVER}" rainbond-agent '' deadbeefcafebabefeedface)"
+[[ "$(jq -r '.image_tag' <<<"${resolved}")" == "20260920-112235" ]] || fail "wrong default image tag"
+[[ "$(jq -r '.image' <<<"${resolved}")" == "registry.cn-hangzhou.aliyuncs.com/rbd-plugins/rainbond-agent:20260920-112235" ]] \
+  || fail "wrong timestamp image reference"
+
+if PLUGIN_CATALOG="${CATALOG}" PLUGIN_BUILD_TIMESTAMP="2026/09/20 11:22:35" \
+  "${RESOLVER}" rainbond-agent '' deadbeef >/dev/null 2>&1
+then
+  fail "invalid build timestamp was accepted"
+fi
 
 if PLUGIN_CATALOG="${CATALOG}" "${RESOLVER}" rainbond-kb release-1 deadbeef >/dev/null 2>&1; then
   fail "frontend-disabled plugin was accepted"
