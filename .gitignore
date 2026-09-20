@@ -1,4 +1,6 @@
 .DS_Store
+__pycache__/
+*.py[cod]
 rainbond-vm/backend/plugin
 rainbond-vm/docs/vm-guide/归档.zip
 
