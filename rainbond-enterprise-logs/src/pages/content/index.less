@@ -16,6 +16,8 @@
 .queryTitleWrap {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 12px;
 }
 
@@ -25,6 +27,14 @@
   line-height: 22px;
   font-weight: 600;
   color: var(--rbd-heading-color);
+}
+
+.queryModeControl {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--rbd-text-color-secondary);
+  font-size: 12px;
 }
 
 .timeRangePicker {
@@ -68,6 +78,147 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.requiredMark {
+  color: var(--rbd-error-status);
+}
+
+.logqlPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.logqlQueryGrid {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.8fr) minmax(0, 3.2fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.logqlScopeColumn,
+.logqlEditorColumn {
+  min-width: 0;
+}
+
+.logqlScopeHint {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #dce9fb;
+  border-radius: 6px;
+  background: #f6f9fe;
+  color: var(--rbd-text-color-secondary);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.logqlScopeHint code {
+  color: var(--rbd-primary-color);
+}
+
+.logqlEditorHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  color: var(--rbd-text-color-secondary);
+  font-size: 12px;
+}
+
+.logqlEditorActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.logqlEditorActions :global(.ant-btn) {
+  height: 24px;
+  padding: 0 4px;
+}
+
+.logqlEditorShell {
+  overflow: hidden;
+  border: 1px solid var(--rbd-border-color-base);
+  border-radius: 6px;
+  background: #fbfcfe;
+}
+
+.logqlEditorShell:focus-within {
+  border-color: var(--rbd-primary-color);
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.1);
+}
+
+.logqlEditor {
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #fbfcfe !important;
+  box-shadow: none !important;
+  color: var(--rbd-heading-color) !important;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 13px;
+  line-height: 22px;
+  resize: vertical;
+}
+
+.logqlEditorFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  padding: 5px 10px 5px 12px;
+  border-top: 1px solid var(--rbd-border-color-base);
+  background: #fff;
+  color: var(--rbd-text-color-secondary);
+  font-size: 11px;
+}
+
+.logqlLanguageTag {
+  padding: 1px 8px;
+  border: 1px solid #f5d69c;
+  border-radius: 10px;
+  background: #fff7e8;
+  color: #8a5b14;
+  white-space: nowrap;
+}
+
+.logqlValidationError {
+  min-height: 20px;
+  padding-top: 4px;
+  color: var(--rbd-error-status);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.logqlControlRow {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.logqlControlGroup {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.logqlControlField {
+  display: grid;
+  gap: 6px;
+  color: var(--rbd-text-color-secondary);
+  font-size: 12px;
+}
+
+.logqlControlSelect {
+  width: 140px;
+}
+
+.logqlControlSelectWide {
+  width: 160px;
 }
 
 .conditionOptionText {
@@ -119,15 +270,44 @@
   .simpleRunButton {
     justify-self: end;
   }
+
+  .logqlQueryGrid {
+    grid-template-columns: minmax(180px, 0.9fr) minmax(0, 2.1fr);
+  }
 }
 
 @media (max-width: 720px) {
+  .queryTitleWrap {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
   .simpleConditionRow {
     grid-template-columns: 1fr;
   }
 
   .simpleRunButton {
     justify-self: stretch;
+  }
+
+  .logqlQueryGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .logqlControlRow {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .logqlControlGroup {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .logqlControlField,
+  .logqlControlSelect,
+  .logqlControlSelectWide {
+    width: 100%;
   }
 }
 

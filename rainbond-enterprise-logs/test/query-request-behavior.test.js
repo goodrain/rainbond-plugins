@@ -36,6 +36,18 @@ const lokiFilterRowSource = readFileSync(
   ),
   'utf8'
 )
+const logqlQueryPanelSource = readFileSync(
+  join(
+    __dirname,
+    '..',
+    'src',
+    'pages',
+    'content',
+    'components',
+    'LogQLQueryPanel.js'
+  ),
+  'utf8'
+)
 const productionConfigSource = readFileSync(
   join(__dirname, '..', 'build', 'webpack.prod.config.js'),
   'utf8'
@@ -127,4 +139,34 @@ test('production JavaScript bundle uses a hash-only filename', () => {
     /filename:\s*'\[contenthash\]\.js'/
   )
   assert.doesNotMatch(productionConfigSource, /filename:\s*'\[name\][^']*\.js'/)
+})
+
+test('query mode switch keeps visual query and LogQL query as separate inputs', () => {
+  assert.match(contentPageSource, /queryMode:\s*'visual'/)
+  assert.match(contentPageSource, /logqlQuery:\s*''/)
+  assert.match(contentPageSource, /handleQueryModeChange/)
+  assert.match(contentPageSource, /可视化查询/)
+  assert.match(contentPageSource, /LogQL 查询/)
+  assert.match(contentPageSource, /queryMode === 'visual'/)
+  assert.match(contentPageSource, /LogQLQueryPanel/)
+})
+
+test('LogQL panel exposes team scope, editor actions, shared controls, and keyboard execution', () => {
+  assert.match(logqlQueryPanelSource, /团队范围/)
+  assert.match(logqlQueryPanelSource, /LogQL 查询语句/)
+  assert.match(logqlQueryPanelSource, /使用示例/)
+  assert.match(logqlQueryPanelSource, /清空/)
+  assert.match(logqlQueryPanelSource, /event\.(ctrlKey|metaKey)/)
+  assert.match(logqlQueryPanelSource, /onStartQuery/)
+  assert.match(logqlQueryPanelSource, /lineCountOptions/)
+  assert.match(logqlQueryPanelSource, /timeRangePresetOptions/)
+  assert.match(logqlQueryPanelSource, /autoRefreshOptions/)
+})
+
+test('query execution uses the selected mode expression for logs and volume', () => {
+  assert.match(contentPageSource, /getEffectiveQueryExpression/)
+  assert.match(contentPageSource, /validateLogqlQuery/)
+  assert.match(contentPageSource, /buildLogVolumeExpression\(expr,/)
+  assert.match(contentPageSource, /queryMode:\s*this\.state\.queryMode/)
+  assert.match(contentPageSource, /logqlQuery:\s*this\.state\.logqlQuery/)
 })

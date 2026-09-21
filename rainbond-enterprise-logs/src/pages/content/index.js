@@ -1,21 +1,33 @@
 import React, { Component } from 'react'
 import dayjs from 'dayjs'
-import { message } from 'antd'
+import { Segmented, message } from 'antd'
 import {
   queryLabelValues,
   queryLogsVolume,
 } from '../../api'
 import LogOutputPanel from './components/LogOutputPanel'
+import LogQLQueryPanel from './components/LogQLQueryPanel'
 import LokiFilterRow from './components/LokiFilterRow'
 import QueryScopePath from './components/QueryScopePath'
 import VolumePanel from './components/VolumePanel'
 import styles from './index.less'
+
+const {
+  MAX_LOGQL_QUERY_LENGTH,
+  buildLogqlExample,
+  validateLogqlQuery,
+} = require('./logqlQuery.cjs')
 
 const REMOTE_VALUE_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const QUERY_FILTER_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const REQUIRED_QUERY_LABELS = ['service_alias']
 const LOKI_DATASOURCE_UID = 'P8E80F9AEF21F6940'
 const DEFAULT_MAX_LINES = 500
+
+const QUERY_MODE_OPTIONS = [
+  { label: '可视化查询', value: 'visual' },
+  { label: 'LogQL 查询', value: 'logql' },
+]
 
 const CONDITION_DEFINITIONS = [
   {
@@ -313,6 +325,10 @@ export default class Index extends Component {
       lokiFilterValue: '',
       ipFilterOperator: '=',
       autoRefreshValue: 'off',
+      queryMode: 'visual',
+      logqlQuery: '',
+      logqlInitialized: false,
+      logqlError: '',
     }
   }
 
@@ -517,6 +533,8 @@ export default class Index extends Component {
     lokiFilterType: this.state.lokiFilterType,
     lokiFilterValue: this.state.lokiFilterValue,
     ipFilterOperator: this.state.ipFilterOperator,
+    queryMode: this.state.queryMode,
+    logqlQuery: this.state.logqlQuery,
   })
 
   getQueryRange = ({
@@ -607,6 +625,14 @@ export default class Index extends Component {
     return `{${selectors.join(', ')}}`
   }
 
+  getEffectiveQueryExpression = (querySnapshot = {}) => {
+    if (querySnapshot.queryMode === 'logql') {
+      return String(querySnapshot.logqlQuery || '').trim()
+    }
+
+    return `${this.buildSelectorExpression(querySnapshot.conditions)}${this.buildLokiLineFilterExpression(querySnapshot)}`
+  }
+
   buildLokiLineFilterExpression = ({
     lokiFilterType = this.state.lokiFilterType,
     lokiFilterValue = this.state.lokiFilterValue,
@@ -661,12 +687,8 @@ export default class Index extends Component {
     return `${Math.ceil(effectiveIntervalMs / 1000)}s`
   }
 
-  buildLogVolumeExpression = (querySnapshot = {}, rangeDuration = '60s') => {
-    const selectorExpression = this.buildSelectorExpression(querySnapshot.conditions)
-    const lineFilterExpression = this.buildLokiLineFilterExpression(querySnapshot)
-
-    return `sum by (level, detected_level) (count_over_time(${selectorExpression}${lineFilterExpression} [${rangeDuration}]))`
-  }
+  buildLogVolumeExpression = (expr, rangeDuration = '60s') =>
+    `sum by (level, detected_level) (count_over_time(${expr} [${rangeDuration}]))`
 
   getMaxLines = (lineCountPreset = this.state.lineCountPreset) => {
 
@@ -976,6 +998,53 @@ export default class Index extends Component {
     })
   }
 
+  handleQueryModeChange = queryMode => {
+    this.setState(prevState => {
+      if (queryMode !== 'logql' || prevState.logqlInitialized) {
+        return {
+          queryMode,
+          logqlError: '',
+        }
+      }
+
+      return {
+        queryMode,
+        logqlQuery: buildLogqlExample(
+          prevState.conditions,
+          this.buildLokiLineFilterExpression(prevState)
+        ),
+        logqlInitialized: true,
+        logqlError: '',
+      }
+    })
+  }
+
+  handleLogqlQueryChange = event => {
+    this.setState({
+      logqlQuery: event.target.value,
+      logqlError: '',
+    })
+  }
+
+  handleUseLogqlExample = () => {
+    this.setState(prevState => ({
+      logqlQuery: buildLogqlExample(
+        prevState.conditions,
+        this.buildLokiLineFilterExpression(prevState)
+      ),
+      logqlInitialized: true,
+      logqlError: '',
+    }))
+  }
+
+  handleClearLogqlQuery = () => {
+    this.setState({
+      logqlQuery: '',
+      logqlInitialized: true,
+      logqlError: '',
+    })
+  }
+
   handleLokiFilterTypeChange = value => {
     this.setState({
       lokiFilterType: value,
@@ -1042,20 +1111,44 @@ export default class Index extends Component {
       return
     }
 
-    const effectiveQuerySnapshot =
+    let effectiveQuerySnapshot =
       querySnapshot || this.createQuerySnapshot()
 
     if (!effectiveQuerySnapshot) {
       return
     }
 
-    const hasRequiredQueryCondition = this.hasRequiredQueryCondition(effectiveQuerySnapshot.conditions)
+    if (effectiveQuerySnapshot.queryMode === 'logql') {
+      const selectedTeam = effectiveQuerySnapshot.conditions.find(
+        item => item.label === 'namespace'
+      )?.value
+      const validation = validateLogqlQuery(
+        effectiveQuerySnapshot.logqlQuery,
+        selectedTeam
+      )
 
-    if (!hasRequiredQueryCondition) {
-      if (showValidationMessage) {
-        message.warning('请先选择团队和组件后再运行查询')
+      if (!validation.valid) {
+        if (!silentRefresh) {
+          this.setState({ logqlError: validation.error })
+        }
+        return
       }
-      return
+
+      effectiveQuerySnapshot = {
+        ...effectiveQuerySnapshot,
+        logqlQuery: validation.query,
+      }
+    } else {
+      const hasRequiredQueryCondition = this.hasRequiredQueryCondition(
+        effectiveQuerySnapshot.conditions
+      )
+
+      if (!hasRequiredQueryCondition) {
+        if (showValidationMessage) {
+          message.warning('请先选择团队和组件后再运行查询')
+        }
+        return
+      }
     }
 
     if (persistSnapshot) {
@@ -1067,7 +1160,7 @@ export default class Index extends Component {
       timeRange: effectiveQuerySnapshot.timeRange,
       timeRangePreset: effectiveQuerySnapshot.timeRangePreset,
     })
-    const expr = `${this.buildSelectorExpression(effectiveQuerySnapshot.conditions)}${this.buildLokiLineFilterExpression(effectiveQuerySnapshot)}`
+    const expr = this.getEffectiveQueryExpression(effectiveQuerySnapshot)
     const maxLines = this.getMaxLines(effectiveQuerySnapshot.lineCountPreset)
     const logVolumeRangeDuration = this.getLogVolumeRangeDuration({
       from,
@@ -1075,7 +1168,7 @@ export default class Index extends Component {
       intervalMs: 60000,
       maxDataPoints: 1298,
     })
-    const logVolumeExpr = this.buildLogVolumeExpression(effectiveQuerySnapshot, logVolumeRangeDuration)
+    const logVolumeExpr = this.buildLogVolumeExpression(expr, logVolumeRangeDuration)
 
     const baseQuery = {
       datasource: {
@@ -1084,7 +1177,7 @@ export default class Index extends Component {
       },
       datasourceId: 1,
       direction: 'backward',
-      editorMode: 'builder',
+      editorMode: effectiveQuerySnapshot.queryMode === 'logql' ? 'code' : 'builder',
       expr,
       intervalMs: 2000,
       legendFormat: '',
@@ -1170,6 +1263,7 @@ export default class Index extends Component {
         logFrames,
         logLines: normalizeLogFrames(logFrames),
         logLoading: false,
+        logqlError: '',
       })
     } catch (error) {
       this.setState({
@@ -1180,7 +1274,16 @@ export default class Index extends Component {
         logLoading: false,
         volumeCollapsed: true,
         volumeCollapsedManually: false,
+        ...(effectiveQuerySnapshot.queryMode === 'logql' && !silentRefresh
+          ? { logqlError: '查询执行失败，请检查 LogQL 语句后重试' }
+          : {}),
       })
+      if (
+        showValidationMessage &&
+        effectiveQuerySnapshot.queryMode !== 'logql'
+      ) {
+        message.error('日志查询失败，请稍后重试')
+      }
       console.error('loki query error', error)
     } finally {
       this.queryInFlight = false
@@ -1264,6 +1367,9 @@ export default class Index extends Component {
       ipFilterOperator,
       autoRefreshValue,
       volumeCollapsed,
+      queryMode,
+      logqlQuery,
+      logqlError,
     } = this.state
     const conditionProgress = this.getConditionProgress(conditions)
     const conditionItems = conditions.map(condition => ({
@@ -1289,43 +1395,83 @@ export default class Index extends Component {
       )
     })
     const queryLoading = logVolumeLoading || logLoading
+    const selectedNamespace = conditions.find(
+      item => item.label === 'namespace'
+    )?.value
 
     return (
       <div className={styles.container}>
         <section className={styles.section}>
           <div className={styles.queryTitleWrap}>
             <h2 className={styles.queryTitle}>查询条件</h2>
+            <div className={styles.queryModeControl}>
+              <span>查询方式</span>
+              <Segmented
+                value={queryMode}
+                options={QUERY_MODE_OPTIONS}
+                onChange={this.handleQueryModeChange}
+              />
+            </div>
           </div>
           <div className={styles.queryBody}>
-            <QueryScopePath
-              conditionItems={conditionItems}
-              onChange={this.handleConditionValueChange}
-              onStartQuery={this.handleStartQuery}
-              queryLoading={queryLoading}
-              queryDisabled={!conditionProgress.ready}
-            />
-            <LokiFilterRow
-              lokiFilterOptions={LOKI_FILTER_OPTIONS}
-              ipFilterOperatorOptions={IP_FILTER_OPERATOR_OPTIONS}
-              lokiInputPlaceholders={LOKI_INPUT_PLACEHOLDERS}
-              lineCountOptions={LINE_COUNT_OPTIONS}
-              timeRangePresetOptions={TIME_RANGE_PRESET_OPTIONS}
-              autoRefreshOptions={AUTO_REFRESH_OPTIONS}
-              lokiFilterType={lokiFilterType}
-              lokiFilterValue={lokiFilterValue}
-              ipFilterOperator={ipFilterOperator}
-              lineCountPreset={lineCountPreset}
-              timeRangePreset={timeRangePreset}
-              timeRange={timeRange}
-              autoRefreshValue={autoRefreshValue}
-              onLokiFilterTypeChange={this.handleLokiFilterTypeChange}
-              onLokiFilterValueChange={this.handleLokiFilterValueChange}
-              onIpFilterOperatorChange={this.handleIpFilterOperatorChange}
-              onLineCountPresetChange={this.handleLineCountPresetChange}
-              onTimeRangePresetChange={this.handleTimeRangePresetChange}
-              onTimeRangeChange={this.handleTimeRangeChange}
-              onAutoRefreshChange={this.handleAutoRefreshChange}
-            />
+            {queryMode === 'visual' ? (
+              <>
+                <QueryScopePath
+                  conditionItems={conditionItems}
+                  onChange={this.handleConditionValueChange}
+                  onStartQuery={this.handleStartQuery}
+                  queryLoading={queryLoading}
+                  queryDisabled={!conditionProgress.ready}
+                />
+                <LokiFilterRow
+                  lokiFilterOptions={LOKI_FILTER_OPTIONS}
+                  ipFilterOperatorOptions={IP_FILTER_OPERATOR_OPTIONS}
+                  lokiInputPlaceholders={LOKI_INPUT_PLACEHOLDERS}
+                  lineCountOptions={LINE_COUNT_OPTIONS}
+                  timeRangePresetOptions={TIME_RANGE_PRESET_OPTIONS}
+                  autoRefreshOptions={AUTO_REFRESH_OPTIONS}
+                  lokiFilterType={lokiFilterType}
+                  lokiFilterValue={lokiFilterValue}
+                  ipFilterOperator={ipFilterOperator}
+                  lineCountPreset={lineCountPreset}
+                  timeRangePreset={timeRangePreset}
+                  timeRange={timeRange}
+                  autoRefreshValue={autoRefreshValue}
+                  onLokiFilterTypeChange={this.handleLokiFilterTypeChange}
+                  onLokiFilterValueChange={this.handleLokiFilterValueChange}
+                  onIpFilterOperatorChange={this.handleIpFilterOperatorChange}
+                  onLineCountPresetChange={this.handleLineCountPresetChange}
+                  onTimeRangePresetChange={this.handleTimeRangePresetChange}
+                  onTimeRangeChange={this.handleTimeRangeChange}
+                  onAutoRefreshChange={this.handleAutoRefreshChange}
+                />
+              </>
+            ) : (
+              <LogQLQueryPanel
+                conditionItems={conditionItems}
+                logqlQuery={logqlQuery}
+                logqlError={logqlError}
+                maxQueryLength={MAX_LOGQL_QUERY_LENGTH}
+                lineCountOptions={LINE_COUNT_OPTIONS}
+                timeRangePresetOptions={TIME_RANGE_PRESET_OPTIONS}
+                autoRefreshOptions={AUTO_REFRESH_OPTIONS}
+                lineCountPreset={lineCountPreset}
+                timeRangePreset={timeRangePreset}
+                timeRange={timeRange}
+                autoRefreshValue={autoRefreshValue}
+                queryLoading={queryLoading}
+                queryDisabled={!selectedNamespace || !logqlQuery.trim()}
+                onTeamChange={this.handleConditionValueChange('namespace')}
+                onQueryChange={this.handleLogqlQueryChange}
+                onUseExample={this.handleUseLogqlExample}
+                onClearQuery={this.handleClearLogqlQuery}
+                onLineCountPresetChange={this.handleLineCountPresetChange}
+                onTimeRangePresetChange={this.handleTimeRangePresetChange}
+                onTimeRangeChange={this.handleTimeRangeChange}
+                onAutoRefreshChange={this.handleAutoRefreshChange}
+                onStartQuery={this.handleStartQuery}
+              />
+            )}
           </div>
         </section>
         <VolumePanel
