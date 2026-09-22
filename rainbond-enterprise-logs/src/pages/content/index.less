@@ -315,6 +315,47 @@
   width: 100%;
 }
 
+.visualLogqlPreview {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rbd-border-color-base);
+  border-radius: 6px;
+  background: #fbfcfe;
+}
+
+.visualLogqlPreviewHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  margin-bottom: 4px;
+  color: var(--rbd-text-color-secondary);
+  font-size: 12px;
+}
+
+.visualLogqlPreviewHeader :global(.ant-btn) {
+  height: 24px;
+  padding: 0;
+}
+
+.visualLogqlCode,
+.visualLogqlPlaceholder {
+  display: block;
+  min-width: 0;
+  color: var(--rbd-heading-color);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.visualLogqlPlaceholder {
+  color: var(--rbd-text-color-secondary);
+  font-family: inherit;
+}
+
 .lokiRow {
   display: flex;
   align-items: center;

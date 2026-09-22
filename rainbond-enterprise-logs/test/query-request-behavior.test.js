@@ -169,6 +169,16 @@ test('query mode switch keeps visual query and LogQL query as separate inputs', 
   assert.match(contentPageSource, /LogQLQueryPanel/)
 })
 
+test('visual query previews its generated LogQL and can open it in the editor', () => {
+  assert.match(lokiFilterRowSource, /当前 LogQL/)
+  assert.match(lokiFilterRowSource, /在 LogQL 中编辑/)
+  assert.match(lokiFilterRowSource, /logqlExpression/)
+  assert.match(lokiFilterRowSource, /onEditLogql/)
+  assert.match(contentPageSource, /visualLogqlExpression/)
+  assert.match(contentPageSource, /handleEditGeneratedLogql/)
+  assert.match(contentPageSource, /logqlQuery:\s*visualLogqlExpression/)
+})
+
 test('LogQL panel exposes team scope, editor actions, shared controls, and keyboard execution', () => {
   assert.match(logqlQueryPanelSource, /团队范围/)
   assert.match(logqlQueryPanelSource, /LogQL 查询语句/)

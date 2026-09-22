@@ -1056,6 +1056,24 @@ export default class Index extends Component {
     }))
   }
 
+  handleEditGeneratedLogql = () => {
+    const visualLogqlExpression = buildLogqlExample(
+      this.state.conditions,
+      this.buildLokiLineFilterExpression()
+    )
+
+    if (!visualLogqlExpression) {
+      return
+    }
+
+    this.setState({
+      queryMode: 'logql',
+      logqlQuery: visualLogqlExpression,
+      logqlInitialized: true,
+      logqlError: '',
+    })
+  }
+
   handleClearLogqlQuery = () => {
     this.setState({
       logqlQuery: '',
@@ -1571,6 +1589,10 @@ export default class Index extends Component {
     const selectedNamespace = conditions.find(
       item => item.label === 'namespace'
     )?.value
+    const visualLogqlExpression = buildLogqlExample(
+      conditions,
+      this.buildLokiLineFilterExpression()
+    )
 
     return (
       <div className={styles.container}>
@@ -1610,6 +1632,7 @@ export default class Index extends Component {
                   timeRangePreset={timeRangePreset}
                   timeRange={timeRange}
                   autoRefreshValue={autoRefreshValue}
+                  logqlExpression={visualLogqlExpression}
                   onLokiFilterTypeChange={this.handleLokiFilterTypeChange}
                   onLokiFilterValueChange={this.handleLokiFilterValueChange}
                   onIpFilterOperatorChange={this.handleIpFilterOperatorChange}
@@ -1617,6 +1640,7 @@ export default class Index extends Component {
                   onTimeRangePresetChange={this.handleTimeRangePresetChange}
                   onTimeRangeChange={this.handleTimeRangeChange}
                   onAutoRefreshChange={this.handleAutoRefreshChange}
+                  onEditLogql={this.handleEditGeneratedLogql}
                 />
               </>
             ) : (

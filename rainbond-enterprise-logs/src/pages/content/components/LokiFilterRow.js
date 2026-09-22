@@ -1,5 +1,5 @@
 import React from 'react'
-import { DatePicker, Input, Select, Space, Tooltip } from 'antd'
+import { Button, DatePicker, Input, Select, Space, Tooltip } from 'antd'
 import styles from '../index.less'
 
 const { RangePicker } = DatePicker
@@ -28,6 +28,7 @@ export default function LokiFilterRow({
   timeRangePreset,
   timeRange,
   autoRefreshValue,
+  logqlExpression,
   onLokiFilterTypeChange,
   onLokiFilterValueChange,
   onIpFilterOperatorChange,
@@ -35,6 +36,7 @@ export default function LokiFilterRow({
   onTimeRangePresetChange,
   onTimeRangeChange,
   onAutoRefreshChange,
+  onEditLogql,
 }) {
   const lokiInputPlaceholder =
     lokiInputPlaceholders[lokiFilterType] || '请输入过滤内容'
@@ -42,6 +44,7 @@ export default function LokiFilterRow({
   const selectedLokiLabel = selectedLokiOption ? selectedLokiOption.label : null
   const isIpFilterExpression = lokiFilterType === 'ip_line_filter_expression'
   const isCustomTimeRange = timeRangePreset === 'custom'
+  const hasLogqlExpression = Boolean(logqlExpression)
 
   return (
     <div className={styles.lokiFilterWrap}>
@@ -106,6 +109,28 @@ export default function LokiFilterRow({
             onChange={onAutoRefreshChange}
           />
         </div>
+      </div>
+      <div className={styles.visualLogqlPreview}>
+        <div className={styles.visualLogqlPreviewHeader}>
+          <span>当前 LogQL</span>
+          <Button
+            type="link"
+            size="small"
+            disabled={!hasLogqlExpression}
+            onClick={onEditLogql}
+          >
+            在 LogQL 中编辑
+          </Button>
+        </div>
+        <code
+          className={
+            hasLogqlExpression
+              ? styles.visualLogqlCode
+              : styles.visualLogqlPlaceholder
+          }
+        >
+          {logqlExpression || '选择团队后将实时生成 LogQL 查询语句'}
+        </code>
       </div>
     </div>
   )
