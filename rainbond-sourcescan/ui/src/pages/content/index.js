@@ -17,15 +17,17 @@ import {
   getSourceScanStatus,
   getSourceScanReport,
 } from '../../api'
+import { resolveComponentContext } from './componentContext'
 import styles from './index.less'
 
 export default class SourceScanPage extends Component {
   constructor(props) {
     super(props)
+    const { componentId, componentName, region } = resolveComponentContext(props)
     this.state = {
-      COMPONENT_ID: this.props?.globalUtile?.getSlidePanelComponentID(),
-      REGION: this.props?.globalUtile?.getCurrRegionName(),
-      COMPONENT_NAME: this.props?.baseInfo?.appDetail?.service?.service_cname,
+      COMPONENT_ID: componentId,
+      REGION: region,
+      COMPONENT_NAME: componentName,
       // 页面加载状态
       pageLoading: true,
       // 开关操作中
