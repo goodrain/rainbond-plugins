@@ -4,8 +4,8 @@
 # 测试目录，默认递归所有目录
 TESTDIR ?= ./...
 
-# 镜像标签，默认 latest
-TAG ?= latest
+# 镜像标签，留空时由构建脚本生成北京时间戳
+TAG ?=
 
 # 构建 Docker 镜像
 .PHONY: image

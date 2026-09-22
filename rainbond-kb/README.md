@@ -53,7 +53,7 @@ Kubeblock Adapter for Rainbond Plugin <del>Block Mechanica</del> 是一个轻量
 
 ## Make
 
-- 构建 Docker 镜像（默认标签 latest）
+- 构建并推送 `linux/amd64`、`linux/arm64` 多架构 Docker 镜像（默认标签为北京时间 `YYYYMMDD-HHMMSS`）
 
   ```sh
   make image
@@ -64,6 +64,8 @@ Kubeblock Adapter for Rainbond Plugin <del>Block Mechanica</del> 是一个轻量
   ```sh
   make image TAG=v1.0.0
   ```
+
+  构建前需登录 `registry.cn-hangzhou.aliyuncs.com`。镜像名固定为 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins/rainbond-kb:<TAG>`。
 
 - 构建可执行文件到 bin/kb-adapter
 
