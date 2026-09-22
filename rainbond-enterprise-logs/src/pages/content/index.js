@@ -1,6 +1,6 @@
 import React, { Component } from 'react'
 import dayjs from 'dayjs'
-import { Segmented, message } from 'antd'
+import { Modal, Segmented, message } from 'antd'
 import {
   queryLabelValues,
   queryLogsVolume,
@@ -17,6 +17,12 @@ const {
   buildLogqlExample,
   validateLogqlQuery,
 } = require('./logqlQuery.cjs')
+const {
+  LOG_QUERY_LIMIT,
+  buildLogCountExpression,
+  collectCompleteLogRange,
+  parseLogCountFrames,
+} = require('./logDownload.cjs')
 
 const REMOTE_VALUE_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const QUERY_FILTER_LABELS = ['stream', 'namespace', 'service_alias', 'container']
@@ -300,6 +306,11 @@ export default class Index extends Component {
     this.autoRefreshTimer = null
     this.queryInFlight = false
     this.lastQuerySnapshot = null
+    this.lastExecutedQuery = null
+    this.lastOverflowPromptKey = null
+    this.overflowModal = null
+    this.downloadInFlight = false
+    this.unmounted = false
     this.state = {
       conditions: createConditions(),
       teamAliasByNamespace: {},
@@ -315,6 +326,10 @@ export default class Index extends Component {
       logFrames: [],
       logLines: [],
       logLoading: false,
+      logTotal: null,
+      logCountFailed: false,
+      downloadLoading: false,
+      downloadLoaded: 0,
       lineCountPreset: DEFAULT_MAX_LINES,
       logKeyword: '',
       volumeCollapsedManually: false,
@@ -338,6 +353,10 @@ export default class Index extends Component {
   }
 
   componentWillUnmount() {
+    this.unmounted = true
+    if (this.overflowModal?.destroy) {
+      this.overflowModal.destroy()
+    }
     this.clearAutoRefreshTimer()
   }
 
@@ -1219,15 +1238,45 @@ export default class Index extends Component {
       ],
     }
 
+    const logCountPayload = {
+      from,
+      to,
+      queries: [
+        {
+          datasource: baseQuery.datasource,
+          datasourceId: baseQuery.datasourceId,
+          editorMode: 'code',
+          refId: 'log-count-A',
+          expr: buildLogCountExpression(expr, from, to),
+          intervalMs: Math.max(1, Number(to) - Number(from)),
+          legendFormat: '',
+          maxDataPoints: 1,
+          instant: true,
+          range: false,
+          queryType: 'instant',
+        },
+      ],
+    }
+
 
     if (!silentRefresh) {
       this.setState({
         logVolumeLoading: true,
         logLoading: true,
+        logTotal: null,
+        logCountFailed: false,
       })
     }
 
     try {
+      const logCountPromise = queryLogsVolume(logCountPayload, {
+        dsType: 'loki',
+        requestId: 'log-count',
+      }).catch(error => {
+        console.error('loki count query error', error)
+        return null
+      })
+
       const logVolumeResponse = await queryLogsVolume(logVolumePayload, {
         dsType: 'loki',
         requestId: 'explore_0sv_1',
@@ -1259,19 +1308,51 @@ export default class Index extends Component {
         logResponse?.data?.results?.A?.frames ||
         logResponse?.results?.A?.frames ||
         []
+      const logLines = normalizeLogFrames(logFrames)
+      const logCountResponse = await logCountPromise
+      const logCountResult =
+        logCountResponse?.data?.results?.['log-count-A'] ||
+        logCountResponse?.results?.['log-count-A']
+      const logCountFailed = !logCountResult
+      const parsedLogTotal = parseLogCountFrames(logCountResult?.frames || [])
+      const logTotal = logCountFailed
+        ? null
+        : Math.max(logLines.length, parsedLogTotal)
+      const executedQuery = {
+        from: Number(from),
+        to: Number(to),
+        expr,
+        baseQuery,
+        total: logTotal,
+      }
+
+      this.lastExecutedQuery = executedQuery
       this.setState({
         logFrames,
-        logLines: normalizeLogFrames(logFrames),
+        logLines,
         logLoading: false,
+        logTotal,
+        logCountFailed,
         logqlError: '',
       })
+
+      if (
+        !silentRefresh &&
+        (logTotal > LOG_QUERY_LIMIT ||
+          (logCountFailed && logLines.length >= LOG_QUERY_LIMIT))
+      ) {
+        this.showLogOverflowPrompt(executedQuery, { countFailed: logCountFailed })
+      }
     } catch (error) {
+      this.lastExecutedQuery = null
       this.setState({
         logVolumeFrames: [],
         logVolumeLoading: false,
         logFrames: [],
         logLines: [],
         logLoading: false,
+        logTotal: null,
+        logCountFailed: false,
         volumeCollapsed: true,
         volumeCollapsedManually: false,
         ...(effectiveQuerySnapshot.queryMode === 'logql' && !silentRefresh
@@ -1290,7 +1371,29 @@ export default class Index extends Component {
     }
   }
 
-  handleDownloadLogs = logItems => {
+  showLogOverflowPrompt = (queryContext, { countFailed = false } = {}) => {
+    const promptKey = `${queryContext.expr}\u0000${queryContext.from}\u0000${queryContext.to}`
+
+    if (this.lastOverflowPromptKey === promptKey) {
+      return
+    }
+
+    this.lastOverflowPromptKey = promptKey
+    if (this.overflowModal?.destroy) {
+      this.overflowModal.destroy()
+    }
+    this.overflowModal = Modal.confirm({
+      title: '日志超过页面展示上限',
+      content: countFailed
+        ? `当前结果已达到 ${LOG_QUERY_LIMIT.toLocaleString()} 条，可能还有更多日志。是否下载当前查询范围的完整日志？`
+        : `当前时间范围约有 ${queryContext.total.toLocaleString()} 条日志，页面最多展示 ${LOG_QUERY_LIMIT.toLocaleString()} 条。是否下载当前查询范围的完整日志？`,
+      okText: '下载完整日志',
+      cancelText: `仅查看最近 ${LOG_QUERY_LIMIT.toLocaleString()} 条`,
+      onOk: () => this.handleDownloadLogs(queryContext),
+    })
+  }
+
+  saveLogFile = logItems => {
     if (!Array.isArray(logItems) || logItems.length === 0) {
       message.warning('当前没有可下载的日志')
       return
@@ -1312,6 +1415,71 @@ export default class Index extends Component {
     link.click()
     document.body.removeChild(link)
     window.URL.revokeObjectURL(downloadUrl)
+  }
+
+  handleDownloadLogs = async (queryContext = this.lastExecutedQuery) => {
+    if (!queryContext || this.downloadInFlight) {
+      if (!queryContext) {
+        message.warning('请先运行日志查询')
+      }
+      return
+    }
+
+    this.downloadInFlight = true
+    this.setState({
+      downloadLoading: true,
+      downloadLoaded: 0,
+    })
+
+    try {
+      const logItems = await collectCompleteLogRange({
+        from: queryContext.from,
+        to: queryContext.to,
+        limit: LOG_QUERY_LIMIT,
+        fetchRange: async range => {
+          const response = await queryLogsVolume({
+            from: String(range.from),
+            to: String(range.to),
+            queries: [
+              {
+                ...queryContext.baseQuery,
+                refId: 'A',
+                maxLines: range.limit,
+              },
+            ],
+          }, {
+            dsType: 'loki',
+            requestId: 'log-download',
+          })
+          const frames =
+            response?.data?.results?.A?.frames ||
+            response?.results?.A?.frames ||
+            []
+
+          return normalizeLogFrames(frames)
+        },
+        onProgress: downloadLoaded => {
+          if (!this.unmounted) {
+            this.setState({ downloadLoaded })
+          }
+        },
+      })
+
+      const sortedLogItems = logItems.sort((left, right) =>
+        (right.timestamp || 0) - (left.timestamp || 0)
+      )
+      if (!this.unmounted) {
+        this.saveLogFile(sortedLogItems)
+      }
+    } catch (error) {
+      console.error('download complete logs error', error)
+      message.error(error?.message || '完整日志下载失败，请稍后重试')
+    } finally {
+      this.downloadInFlight = false
+      if (!this.unmounted) {
+        this.setState({ downloadLoading: false })
+      }
+    }
   }
 
   handleToggleVolumeCollapse = () => {
@@ -1370,6 +1538,10 @@ export default class Index extends Component {
       queryMode,
       logqlQuery,
       logqlError,
+      logTotal,
+      logCountFailed,
+      downloadLoading,
+      downloadLoaded,
     } = this.state
     const conditionProgress = this.getConditionProgress(conditions)
     const conditionItems = conditions.map(condition => ({
@@ -1483,9 +1655,15 @@ export default class Index extends Component {
         <LogOutputPanel
           logKeyword={logKeyword}
           onLogKeywordChange={this.handleLogKeywordChange}
-          onDownloadLogs={() => this.handleDownloadLogs(filteredLogLines)}
+          onDownloadLogs={() => this.handleDownloadLogs()}
           logLines={filteredLogLines}
+          previewCount={logLines.length}
           logLoading={logLoading}
+          logTotal={logTotal}
+          logCountFailed={logCountFailed}
+          downloadLoading={downloadLoading}
+          downloadLoaded={downloadLoaded}
+          downloadDisabled={!this.lastExecutedQuery}
         />
       </div>
     )

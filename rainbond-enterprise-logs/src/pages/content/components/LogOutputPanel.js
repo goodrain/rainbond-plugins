@@ -104,7 +104,13 @@ export default function LogOutputPanel({
   onLogKeywordChange,
   onDownloadLogs,
   logLines,
+  previewCount,
   logLoading,
+  logTotal,
+  logCountFailed,
+  downloadLoading,
+  downloadLoaded,
+  downloadDisabled,
 }) {
   const panelRef = useRef(null)
   const searchInputRef = useRef(null)
@@ -216,6 +222,22 @@ export default function LogOutputPanel({
       <div className={styles.sectionHeader} style={{ marginBottom: 12 }}>
         <div className={styles.sectionHeaderLeft}>
           <h3 className={styles.sectionHeading}>日志</h3>
+          {Number.isFinite(logTotal) && (
+            <span className={styles.logResultSummary}>
+              当前范围共 {logTotal.toLocaleString()} 条，页面已加载 {previewCount.toLocaleString()} 条
+            </span>
+          )}
+          {logCountFailed && (
+            <span className={styles.logCountWarning}>
+              日志总量统计失败，完整下载仍会按时间范围分段获取
+            </span>
+          )}
+          {downloadLoading && (
+            <span className={styles.logDownloadProgress}>
+              正在获取 {downloadLoaded.toLocaleString()}
+              {Number.isFinite(logTotal) ? ` / ${logTotal.toLocaleString()}` : ''} 条
+            </span>
+          )}
         </div>
         <div className={styles.outputActions}>
           {searchOpen && (
@@ -235,11 +257,13 @@ export default function LogOutputPanel({
               onClick={() => setSearchOpen(prevState => !prevState)}
             />
           </Tooltip>
-          <Tooltip title="下载全部日志">
+          <Tooltip title="下载当前查询范围的完整日志">
             <Button
               className={styles.iconActionButton}
               icon={<DownloadOutlined />}
               onClick={onDownloadLogs}
+              loading={downloadLoading}
+              disabled={downloadDisabled}
             />
           </Tooltip>
         </div>

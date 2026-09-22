@@ -141,6 +141,15 @@ test('production JavaScript bundle uses a hash-only filename', () => {
   assert.doesNotMatch(productionConfigSource, /filename:\s*'\[name\][^']*\.js'/)
 })
 
+test('log line count keeps Loki requests at or below five thousand rows', () => {
+  assert.match(
+    contentPageSource,
+    /展示5000 行'[\s\S]*value:\s*5000/
+  )
+  assert.doesNotMatch(contentPageSource, /展示10000 行|展示20000 行/)
+  assert.match(contentPageSource, /LOG_QUERY_LIMIT/)
+})
+
 test('query mode switch keeps visual query and LogQL query as separate inputs', () => {
   assert.match(contentPageSource, /queryMode:\s*'visual'/)
   assert.match(contentPageSource, /logqlQuery:\s*''/)
