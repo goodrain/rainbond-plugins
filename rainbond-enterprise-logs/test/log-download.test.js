@@ -70,6 +70,37 @@ test('recursively splits saturated time ranges before returning logs', async () 
   assert.deepEqual(progress, [1, 2])
 })
 
+test('pre-splits a range when the counted total exceeds one Loki batch', async () => {
+  const queriedRanges = []
+
+  const logs = await collectCompleteLogRange({
+    from: 0,
+    to: 10,
+    limit: 2,
+    expectedTotal: 3,
+    fetchRange: async range => {
+      queriedRanges.push([range.from, range.to])
+      return [`log-${range.from}`]
+    },
+  })
+
+  assert.deepEqual(queriedRanges, [[0, 3], [3, 6], [6, 10]])
+  assert.equal(logs.length, 3)
+})
+
+test('rejects when collected logs are fewer than the counted total', async () => {
+  await assert.rejects(
+    collectCompleteLogRange({
+      from: 0,
+      to: 10,
+      limit: 5,
+      expectedTotal: 3,
+      fetchRange: async () => ['one', 'two'],
+    }),
+    /应有 3 条，实际获取 2 条/
+  )
+})
+
 test('rejects instead of returning a partial download when a batch fails', async () => {
   await assert.rejects(
     collectCompleteLogRange({

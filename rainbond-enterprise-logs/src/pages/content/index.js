@@ -1436,6 +1436,7 @@ export default class Index extends Component {
         from: queryContext.from,
         to: queryContext.to,
         limit: LOG_QUERY_LIMIT,
+        expectedTotal: queryContext.total,
         fetchRange: async range => {
           const response = await queryLogsVolume({
             from: String(range.from),
