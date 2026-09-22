@@ -52,6 +52,10 @@ const productionConfigSource = readFileSync(
   join(__dirname, '..', 'build', 'webpack.prod.config.js'),
   'utf8'
 )
+const rootModuleSource = readFileSync(
+  join(__dirname, '..', 'src', 'modules', 'root.js'),
+  'utf8'
+)
 
 test('page mount does not preload components for every enterprise team', () => {
   const mountStart = contentPageSource.indexOf('componentDidMount()')
@@ -139,6 +143,11 @@ test('production JavaScript bundle uses a hash-only filename', () => {
     /filename:\s*'\[contenthash\]\.js'/
   )
   assert.doesNotMatch(productionConfigSource, /filename:\s*'\[name\][^']*\.js'/)
+})
+
+test('plugin root imports the content page with its Git-tracked path casing', () => {
+  assert.match(rootModuleSource, /\.\.\/pages\/content\/index/)
+  assert.doesNotMatch(rootModuleSource, /\.\.\/pages\/Content\/index/)
 })
 
 test('log line count keeps Loki requests at or below five thousand rows', () => {
