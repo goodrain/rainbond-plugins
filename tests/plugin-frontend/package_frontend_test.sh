@@ -41,6 +41,9 @@ hashed_entry="${plugin_destination}/site/static/main.${expected_hash}.js"
 [[ "$(jq -r '.request_id' "${plugin_destination}/site/static/manifest.json")" == "request-123" ]] || fail "manifest request ID is wrong"
 [[ -f "${plugin_destination}/nginx.conf" ]] || fail "nginx config was not staged"
 [[ -f "${plugin_destination}/Dockerfile" ]] || fail "Dockerfile was not staged"
+rg -q 'rm -f /docker-entrypoint.d/10-listen-on-ipv6-by-default\.sh' \
+  "${plugin_destination}/Dockerfile" || \
+  fail "packaged image must skip the redundant nginx IPv6 checksum hook"
 rg -q 'location ~ "\^/static/main\\\.\[0-9a-f\]\{16\}\\\.js\$" \{' \
   "${plugin_destination}/nginx.conf" || \
   fail "hashed entry regex must be quoted for nginx brace quantifiers"
