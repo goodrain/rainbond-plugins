@@ -1,0 +1,128 @@
+# RBDPlugin CRD resource for this plugin.
+# Apply this after the plugin is deployed.
+#
+# metadata.name is the pluginName used by:
+# /console/regions/{region}/backend/plugins/{pluginName}/...
+# Adjust the namespace and service name to match your deployment.
+apiVersion: rainbond.io/v1alpha1
+kind: RBDPlugin
+metadata:
+  name: rainbond-observability
+spec:
+  display_name: "Rainbond Gateway Monitoring"
+  description: "Rainbond APISIX gateway and internal route monitoring plugin"
+  plugin_type: JSInject
+  version: "1.0.0"
+  # rbd-api PluginStaticProxy fetches /static/main.js from this service.
+  frontend_service: "http://rainbond-observability.rbd-system.svc:8080"
+  # rbd-api PluginBackendProxy forwards /api/v1/* to this service.
+  backend_service: "http://rainbond-observability.rbd-system.svc:8080"
+---
+# RBAC: allow the plugin pod to read the license ConfigMap and scan
+# Rainbond-owned APISIX Routes without mutating user route specs.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rainbond-observability-sa
+  namespace: rbd-plugins
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rainbond-observability-sa-license
+  namespace: rbd-system
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["rbd-license-info"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rainbond-observability-sa-license
+  namespace: rbd-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rainbond-observability-sa-license
+subjects:
+- kind: ServiceAccount
+  name: rainbond-observability-sa
+  namespace: rbd-plugins
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rainbond-observability-sa
+rules:
+- apiGroups: [""]
+  resources:
+  - configmaps
+  - endpoints
+  - limitranges
+  - namespaces
+  - nodes
+  - persistentvolumeclaims
+  - persistentvolumes
+  - pods
+  - replicationcontrollers
+  - resourcequotas
+  - secrets
+  - serviceaccounts
+  - services
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["nodes/metrics", "nodes/proxy", "nodes/stats"]
+  verbs: ["get"]
+- nonResourceURLs: ["/metrics"]
+  verbs: ["get"]
+- apiGroups: ["apps"]
+  resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["batch"]
+  resources: ["cronjobs", "jobs"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["autoscaling"]
+  resources: ["horizontalpodautoscalers"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses", "networkpolicies"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["policy"]
+  resources: ["poddisruptionbudgets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses", "volumeattachments"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["admissionregistration.k8s.io"]
+  resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["certificates.k8s.io"]
+  resources: ["certificatesigningrequests"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["discovery.k8s.io"]
+  resources: ["endpointslices"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apisix.apache.org"]
+  resources: ["apisixroutes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apisix.apache.org"]
+  resources: ["apisixglobalrules"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rainbond-observability-sa
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rainbond-observability-sa
+subjects:
+- kind: ServiceAccount
+  name: rainbond-observability-sa
+  namespace: rbd-plugins

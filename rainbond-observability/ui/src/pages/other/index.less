@@ -1,0 +1,552 @@
+.container {
+  min-height: 80vh;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  background: #fff;
+  border: 1px solid var(--rbd-border-color-base, #e2e2e2);
+  border-radius: 12px;
+}
+
+.pageTitle {
+  color: #000;
+
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+}
+
+.pageDesc {
+  margin-top: 2px;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+}
+
+.toolbarControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.notice {
+  margin-bottom: 12px;
+}
+
+.slaCard,
+.metricCard,
+.sectionCard {
+  border-radius: 12px !important;
+}
+
+.slaCard {
+  height: 248px;
+}
+
+.slaCard :global(.gateway-ant-card-body) {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.slaHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.slaValue {
+  margin-top: 8px;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 36px;
+}
+
+.slaTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slaSettingButton {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 !important;
+  color: var(--rbd-text-color-secondary, #676f83);
+}
+
+.slaValueSuccess {
+  color: #17a34a;
+}
+
+.slaValueWarning {
+  color: #ebb30b;
+}
+
+.slaValueError {
+  color: #dc2627;
+}
+
+.slaMeta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 22px;
+  text-align: left;
+}
+
+.slaMetaSecondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 10px;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.slaMetaItem {
+  min-width: 0;
+}
+
+.slaMetaKey {
+  display: block;
+  overflow: hidden;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slaMetaValue {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slaMetaValueTarget {
+  color: #111;
+}
+
+.slaMetaValueSuccess {
+  color: #17a34a;
+}
+
+.slaMetaValueError {
+  color: #dc2627;
+}
+
+.slaDesc {
+  display: -webkit-box;
+  min-height: 36px;
+  margin-top: auto;
+  overflow: hidden;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.slaConfigForm {
+  display: grid;
+  gap: 8px;
+}
+
+.slaConfigLabel {
+  color: #111;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.slaConfigHint {
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.slaDomainOption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 18px;
+}
+
+.slaDomainName {
+  color: #111;
+  font-size: 13px;
+}
+
+.slaDomainMeta {
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+}
+
+.metricCard {
+  height: 248px;
+}
+
+.metricCard :global(.gateway-ant-card-body) {
+  height: 100%;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.metricTitle {
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+}
+
+.metricValue {
+  margin-top: 10px;
+  color: #000;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 30px;
+  word-break: break-word;
+}
+
+.metricMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.metricMeta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.metricMeta span:last-child {
+  text-align: right;
+}
+
+.metricNumber {
+  color: #000;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.metricDesc {
+  display: -webkit-box;
+  min-height: 36px;
+  margin-top: 8px;
+  overflow: hidden;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.contentGrid {
+  margin-top: 12px;
+}
+
+.componentCard :global(.gateway-ant-card-body) {
+  padding: 12px !important;
+}
+
+.componentHeader {
+  margin-bottom: 12px;
+}
+
+.sectionTitle {
+  color: #000;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.sectionDesc {
+  margin-top: 6px;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.componentList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.componentItem {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 78px;
+  padding: 14px 16px;
+  border: 1px solid var(--rbd-border-color-base, #e2e2e2);
+  border-radius: 18px;
+  background: linear-gradient(135deg, #f8fbff 0%, #fff 62%);
+}
+
+.componentIdentity {
+  min-width: 0;
+}
+
+.componentName {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: #111;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.componentMetricList {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.componentMetric {
+  min-width: 0;
+}
+
+.componentMetricLabel {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.componentMetricValue {
+  display: block;
+  max-width: 100%;
+  margin-top: 4px;
+  overflow: hidden;
+  color: #111;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.componentMetricDanger {
+  color: #dc2627;
+}
+
+.componentActionButton {
+  flex: 0 0 auto;
+  min-width: 72px;
+  height: 34px;
+  color: #111 !important;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 999px !important;
+}
+
+.rankingCard :global(.gateway-ant-card-body) {
+  padding: 12px !important;
+}
+
+.rankingHeader {
+  margin-bottom: 12px;
+}
+
+.rankingList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rankingListItem {
+  display: grid;
+  grid-template-columns: minmax(0, 2.4fr) minmax(160px, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 72px;
+  padding: 14px 16px;
+  border: 1px solid var(--rbd-border-color-base, #e2e2e2);
+  border-radius: 18px;
+  background: linear-gradient(135deg, #f8fbff 0%, #fff 62%);
+}
+
+.rankingIdentity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rankingIndex {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  border: 1px solid #b9cdfb;
+  border-radius: 10px;
+  background: #eef4ff;
+}
+
+.rankingName {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: #111;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rankingMetricList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(96px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.rankingMetric {
+  min-width: 0;
+}
+
+.rankingMetricLabel {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--rbd-text-color-secondary, #676f83);
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rankingMetricValue {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 4px;
+  overflow: hidden;
+  color: #111;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rankingMetricDanger {
+  color: #dc2627;
+}
+
+.rankingActionButton {
+  flex: 0 0 auto;
+  min-width: 64px;
+  height: 32px;
+  color: #111 !important;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 999px !important;
+}
+
+:global {
+  .gateway-ant-card-head {
+    min-height: 44px !important;
+  }
+
+  .gateway-ant-card-head-title {
+    padding: 12px 0 !important;
+    color: var(--rbd-heading-color, #495464);
+    font-size: 14px;
+  }
+
+  .gateway-ant-card-body {
+    padding: 16px !important;
+  }
+}
+
+@media (max-width: 1200px) {
+  .rankingListItem {
+    grid-template-columns: minmax(0, 2fr) minmax(144px, 1fr) auto;
+  }
+
+  .rankingMetricList {
+    grid-template-columns: repeat(2, minmax(72px, 1fr));
+  }
+
+  .componentItem {
+    grid-template-columns: minmax(120px, 0.8fr) minmax(0, 3fr) auto;
+  }
+
+  .componentMetricList {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .metricMeta {
+    flex-wrap: wrap;
+  }
+
+  .metricMeta span:last-child {
+    text-align: left;
+  }
+
+  .rankingListItem {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .rankingMetricList {
+    grid-template-columns: 1fr;
+  }
+
+  .componentItem {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .componentMetricList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
