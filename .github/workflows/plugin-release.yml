@@ -229,12 +229,18 @@ jobs:
             [[ "${platforms}" == "linux/amd64,linux/arm64" ]] \
               || { echo "::error::${image} has platforms ${platforms}"; exit 1; }
           done
-          if [[ -n "${SMOKE}" ]]; then
-            read -r -a cmd <<<"${SMOKE}"
-            docker run --rm --platform linux/amd64 --entrypoint "${cmd[0]}" "${BACKEND_IMAGE}" "${cmd[@]:1}"
-          fi
-          docker pull --platform linux/amd64 "${FRONTEND_IMAGE}"
-          ./scripts/plugin-ci/smoke-frontend-image.sh "${FRONTEND_IMAGE}" "${ENTRY_PATH}"
+          # Run both architectures; arm64 runs under QEMU (set up above) because
+          # private repositories cannot use GitHub's hosted arm64 runners for free.
+          for platform in linux/amd64 linux/arm64; do
+            echo "::group::smoke ${platform}"
+            if [[ -n "${SMOKE}" ]]; then
+              read -r -a cmd <<<"${SMOKE}"
+              docker run --rm --pull always --platform "${platform}" --entrypoint "${cmd[0]}" "${BACKEND_IMAGE}" "${cmd[@]:1}"
+            fi
+            docker pull --platform "${platform}" "${FRONTEND_IMAGE}"
+            SMOKE_PLATFORM="${platform}" ./scripts/plugin-ci/smoke-frontend-image.sh "${FRONTEND_IMAGE}" "${ENTRY_PATH}"
+            echo "::endgroup::"
+          done
 
   staging:
     needs: [resolve, images]

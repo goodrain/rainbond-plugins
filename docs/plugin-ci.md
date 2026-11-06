@@ -31,7 +31,9 @@ git push origin rainbond-observability/v2.3.0
    - 后端：`rbd-plugins/<backend.image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`。
    - 前端：`rbd-plugins/<插件 id>:<版本>`，比如 `rainbond-observability:2.3.0`。
 
-   第一次运行时，如果同名版本的镜像已经存在，发版会失败，不会覆盖已发布的版本。镜像推送后检查两个架构是否齐全，并启动容器做冒烟检查。
+   第一次运行时，如果同名版本的镜像已经存在，发版会失败，不会覆盖已发布的版本。镜像推送后检查两个架构是否齐全，然后分别在 amd64 和 arm64 上启动容器做冒烟检查。arm64 用 QEMU 模拟运行，因为私有仓库不能免费使用 GitHub 的 arm64 机器。冒烟检查的内容：后端运行 `smoke_command`，前端检查 `/healthz` 和入口文件。
+
+   目前只有 amd64 版本会自动部署到测试环境并发布到市场。市场里的「监控中心-ARM64」是一个单独的应用，它的 redis、Grafana、kube-state-metrics、node-exporter 用的是只支持 amd64 的镜像，所以不能直接复用 amd64 的快照，ARM 版本暂时仍需人工发布。
 4. **staging**：调用测试环境 Rainbond 控制台的 MCP 接口：
    1. 把测试应用的「插件后端」和「插件前端」两个组件换成新镜像，并重新部署。
    2. 等待两个组件都部署成功，并且平台插件状态变为 `RUNNING`。
