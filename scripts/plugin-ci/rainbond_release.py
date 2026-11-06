@@ -23,8 +23,10 @@ Commands:
       never passed deploy-staging.
 """
 import argparse
+import ast
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -156,6 +158,56 @@ def find_snapshot(client, ctx, version):
     return match and match.get("version_id")
 
 
+K8S_RESOURCE_FIELDS = ("name", "kind", "content", "state", "error_overview")
+
+
+def parse_k8s_resources(value):
+    """Normalize share_k8s_resources from rainbond_get_app_share_info.
+
+    Console versions up to at least v6.10.2 return the app's k8s resources
+    as the repr of a Django QuerySet (raw datetime values included), because
+    the MCP serializer cannot encode them. Accept either a real list or that
+    repr, and keep only the fields an app template needs.
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        text = re.sub(r"^<QuerySet\s*", "", text)
+        text = re.sub(r">$", "", text)
+        text = re.sub(r"datetime\.datetime\([^)]*\)", "None", text)
+        try:
+            value = ast.literal_eval(text) if text else []
+        except (ValueError, SyntaxError) as exc:
+            raise RainbondError(f"cannot parse the app's k8s resources: {exc}") from None
+    if not isinstance(value, list):
+        raise RainbondError(f"unexpected k8s resources value: {type(value).__name__}")
+    return [{k: item.get(k) for k in K8S_RESOURCE_FIELDS if k in item} for item in value]
+
+
+def snapshot_k8s_resources(client, ctx):
+    """Read the app's k8s resources through a throwaway snapshot share draft.
+
+    rainbond_create_app_version_snapshot without share data serializes the
+    raw k8s resource rows and fails with "Object of type datetime is not JSON
+    serializable" for any app that has k8s resources (every platform plugin
+    ships RBAC). Passing the resources explicitly avoids that code path. The
+    draft is always given up afterwards.
+    """
+    record = client.call("rainbond_create_app_share_record", {**ctx, "snapshot_mode": True})
+    share_id = (record.get("share_record") or {}).get("record_id")
+    if not share_id:
+        raise RainbondError(f"snapshot share draft was not created: {record}")
+    try:
+        info = client.call("rainbond_get_app_share_info", {
+            "team_name": ctx["team_name"], "region_name": ctx["region_name"], "share_id": share_id,
+        })
+        return parse_k8s_resources((info.get("share_info") or {}).get("share_k8s_resources") or [])
+    finally:
+        try:
+            client.call("rainbond_giveup_app_share", {"team_name": ctx["team_name"], "share_id": share_id})
+        except RainbondError as exc:
+            log(f"warning: could not give up share draft {share_id}: {exc}")
+
+
 def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
     target = load_target(plugin)
     ctx = staging_context(target)
@@ -190,12 +242,18 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         log(f"snapshot {version} already exists (id {existing}); reusing it")
         return existing
 
-    snapshot = client.call("rainbond_create_app_version_snapshot", {
+    arguments = {
         **ctx,
         "version": version,
         "version_alias": f"{plugin} {version}",
         "app_version_info": f"{plugin} {version}: images {', '.join(images.values())}",
-    }).get("snapshot") or {}
+    }
+    k8s_resources = snapshot_k8s_resources(client, ctx)
+    if k8s_resources:
+        log(f"snapshot includes {len(k8s_resources)} k8s resources: "
+            + ", ".join(f"{r.get('kind')}/{r.get('name')}" for r in k8s_resources))
+        arguments["share_k8s_resources"] = k8s_resources
+    snapshot = client.call("rainbond_create_app_version_snapshot", arguments).get("snapshot") or {}
     version_id = snapshot.get("version_id")
     if not version_id:
         raise RainbondError(f"snapshot was not created: {snapshot}")

@@ -241,9 +241,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Release tooling comes from the workflow's own commit (main for manual
+      # runs), not from the tagged plugin commit, so tooling fixes apply when
+      # an older tag is re-run.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.resolve.outputs.sha }}
 
       - name: Deploy to staging Rainbond and snapshot
         id: deploy
@@ -276,9 +277,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Tooling from the workflow's own commit; full history for the notes.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
 
       - name: Publish snapshot to the app market

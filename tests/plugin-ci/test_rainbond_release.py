@@ -21,6 +21,14 @@ TARGETS = {
 }
 
 
+QUERYSET_REPR = (
+    "<QuerySet [{'ID': 30, 'create_time': datetime.datetime(2026, 7, 22, 17, 22, 6, 756589), "
+    "'update_time': datetime.datetime(2026, 7, 22, 17, 22, 6, 756623), 'app_id': '17', "
+    "'name': 'demo-sa', 'kind': 'ServiceAccount', 'content': 'apiVersion: v1\\nkind: ServiceAccount\\n', "
+    "'state': 1, 'error_overview': None}]>"
+)
+
+
 class FakeResponse(io.BytesIO):
     def __enter__(self):
         return self
@@ -65,6 +73,9 @@ def happy_answers():
             {"items": [{"plugin_id": "rainbond-observability", "installed": True, "status": "RUNNING"}]},
         ],
         "rainbond_list_app_version_snapshots": {"items": [{"version_id": 7, "version": "2.2.3"}]},
+        "rainbond_create_app_share_record": {"share_record": {"record_id": 73}},
+        "rainbond_get_app_share_info": {"share_info": {"share_k8s_resources": QUERYSET_REPR}},
+        "rainbond_giveup_app_share": {"given_up": True},
         "rainbond_create_app_version_snapshot": {"snapshot": {"version_id": 99, "created": True}},
         "rainbond_publish_snapshot_to_store": {"store_app_id": "store-app", "version": "2.3.0"},
     }
@@ -100,6 +111,49 @@ class DeployStagingTest(unittest.TestCase):
         snapshot_args = server.calls[-1][1]
         self.assertEqual(snapshot_args["version"], "2.3.0")
         self.assertEqual(server.headers[0]["Authorization"], "Bearer tkn")
+
+    def test_snapshot_passes_k8s_resources_and_gives_up_draft(self):
+        server = FakeServer(happy_answers())
+        rainbond_release.deploy_staging(
+            self.client(server), "rainbond-observability", "2.3.0",
+            {"backend": "b", "frontend": "f"}, sleep=lambda _: None,
+        )
+        names = [n for n, _ in server.calls]
+        self.assertLess(names.index("rainbond_giveup_app_share"), names.index("rainbond_create_app_version_snapshot"))
+        snapshot_args = server.calls[-1][1]
+        self.assertEqual(snapshot_args["share_k8s_resources"], [{
+            "name": "demo-sa", "kind": "ServiceAccount",
+            "content": "apiVersion: v1\nkind: ServiceAccount\n", "state": 1, "error_overview": None,
+        }])
+
+    def test_app_without_k8s_resources_uses_default_snapshot(self):
+        answers = happy_answers()
+        answers["rainbond_get_app_share_info"] = {"share_info": {"share_k8s_resources": []}}
+        server = FakeServer(answers)
+        rainbond_release.deploy_staging(
+            self.client(server), "rainbond-observability", "2.3.0",
+            {"backend": "b", "frontend": "f"}, sleep=lambda _: None,
+        )
+        self.assertNotIn("share_k8s_resources", server.calls[-1][1])
+
+    def test_draft_is_given_up_when_reading_fails(self):
+        answers = happy_answers()
+        answers["rainbond_get_app_share_info"] = RuntimeError("boom")
+        server = FakeServer(answers)
+        with self.assertRaises(rainbond_release.RainbondError):
+            rainbond_release.deploy_staging(
+                self.client(server), "rainbond-observability", "2.3.0",
+                {"backend": "b", "frontend": "f"}, sleep=lambda _: None,
+            )
+        names = [n for n, _ in server.calls]
+        self.assertIn("rainbond_giveup_app_share", names)
+        self.assertNotIn("rainbond_create_app_version_snapshot", names)
+
+    def test_parse_k8s_resources_accepts_list(self):
+        self.assertEqual(
+            rainbond_release.parse_k8s_resources([{"name": "a", "kind": "Role", "content": "x", "ID": 1}]),
+            [{"name": "a", "kind": "Role", "content": "x"}],
+        )
 
     def test_failed_deployment_stops_before_snapshot(self):
         answers = happy_answers()
