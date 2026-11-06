@@ -16,9 +16,11 @@ Commands:
       reports RUNNING, then create an app snapshot named V. Prints the
       snapshot version id (and writes snapshot_version_id to $GITHUB_OUTPUT).
 
-  publish  --plugin P --version V --snapshot-version-id N
-      Publish snapshot N to the market configured for the plugin, as a new
-      version of the existing market app (store_app_id).
+  publish  --plugin P --version V [--snapshot-version-id N]
+      Publish the staging snapshot named V (or snapshot id N) to the market
+      configured for the plugin, as a new version of the existing market app
+      (store_app_id). Refuses when no such snapshot exists, i.e. the version
+      never passed deploy-staging.
 """
 import argparse
 import json
@@ -140,13 +142,23 @@ def wait_for_plugin(client, region_name, plugin, deadline, sleep=time.sleep):
         sleep(10)
 
 
-def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
-    target = load_target(plugin)
-    ctx = {
+def staging_context(target):
+    return {
         "team_name": target["team_name"],
         "region_name": target["region_name"],
         "app_id": int(target["app_id"]),
     }
+
+
+def find_snapshot(client, ctx, version):
+    items = client.call("rainbond_list_app_version_snapshots", ctx).get("items") or []
+    match = next((i for i in items if i.get("version") == version), None)
+    return match and match.get("version_id")
+
+
+def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
+    target = load_target(plugin)
+    ctx = staging_context(target)
     components = target["components"]
     deadline = time.monotonic() + timeout
 
@@ -171,6 +183,13 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     plugin_state = wait_for_plugin(client, ctx["region_name"], plugin, deadline, sleep=sleep)
     log(f"plugin status: {plugin_state.get('status')}")
 
+    existing = find_snapshot(client, ctx, version)
+    if existing:
+        # Re-run of the same tag: images are versioned, so the snapshot taken
+        # the first time already describes this release.
+        log(f"snapshot {version} already exists (id {existing}); reusing it")
+        return existing
+
     snapshot = client.call("rainbond_create_app_version_snapshot", {
         **ctx,
         "version": version,
@@ -185,8 +204,15 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     return version_id
 
 
-def publish(client, plugin, version, version_id):
+def publish(client, plugin, version, version_id=None):
     target = load_target(plugin)
+    if not version_id:
+        version_id = find_snapshot(client, staging_context(target), version)
+        if not version_id:
+            raise RainbondError(
+                f"no staging snapshot named {version}; run the release for this tag first "
+                "so it is deployed and verified on staging"
+            )
     market = target.get("market") or {}
     missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
     if missing:
@@ -226,7 +252,7 @@ def main(argv=None):
     pub = sub.add_parser("publish")
     pub.add_argument("--plugin", required=True)
     pub.add_argument("--version", required=True)
-    pub.add_argument("--snapshot-version-id", required=True)
+    pub.add_argument("--snapshot-version-id")
     args = parser.parse_args(argv)
 
     try:

@@ -64,6 +64,7 @@ def happy_answers():
             {"items": [{"plugin_id": "rainbond-observability", "installed": True, "status": "STARTING"}]},
             {"items": [{"plugin_id": "rainbond-observability", "installed": True, "status": "RUNNING"}]},
         ],
+        "rainbond_list_app_version_snapshots": {"items": [{"version_id": 7, "version": "2.2.3"}]},
         "rainbond_create_app_version_snapshot": {"snapshot": {"version_id": 99, "created": True}},
         "rainbond_publish_snapshot_to_store": {"store_app_id": "store-app", "version": "2.3.0"},
     }
@@ -139,6 +140,32 @@ class DeployStagingTest(unittest.TestCase):
                 self.client(FakeServer({})), "rainbond-vm", "1.0.0",
                 {"backend": "b", "frontend": "f"},
             )
+
+    def test_rerun_reuses_existing_snapshot(self):
+        answers = happy_answers()
+        answers["rainbond_list_app_version_snapshots"] = {"items": [{"version_id": 42, "version": "2.3.0"}]}
+        server = FakeServer(answers)
+        version_id = rainbond_release.deploy_staging(
+            self.client(server), "rainbond-observability", "2.3.0",
+            {"backend": "b", "frontend": "f"}, sleep=lambda _: None,
+        )
+        self.assertEqual(version_id, 42)
+        self.assertNotIn("rainbond_create_app_version_snapshot", [n for n, _ in server.calls])
+
+    def test_publish_finds_snapshot_by_version(self):
+        answers = happy_answers()
+        answers["rainbond_list_app_version_snapshots"] = {"items": [{"version_id": 42, "version": "2.3.0"}]}
+        server = FakeServer(answers)
+        rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0")
+        name, args = server.calls[-1]
+        self.assertEqual(name, "rainbond_publish_snapshot_to_store")
+        self.assertEqual(args["version_id"], 42)
+
+    def test_publish_refuses_version_never_staged(self):
+        server = FakeServer(happy_answers())
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "no staging snapshot named 2.3.0"):
+            rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0")
+        self.assertNotIn("rainbond_publish_snapshot_to_store", [n for n, _ in server.calls])
 
     def test_publish_uses_market_config(self):
         server = FakeServer(happy_answers())

@@ -32,13 +32,19 @@ git push origin rainbond-observability/v2.3.0
    - 前端：`rbd-plugins/<插件 id>:<版本>`，比如 `rainbond-observability:2.3.0`。
 
    第一次运行时，如果同名版本的镜像已经存在，发版会失败，不会覆盖已发布的版本。镜像推送后检查两个架构是否齐全，并启动容器做冒烟检查。
-4. **staging**（环境 `plugin-staging`）：调用测试环境 Rainbond 控制台的 MCP 接口：
+4. **staging**：调用测试环境 Rainbond 控制台的 MCP 接口：
    1. 把测试应用的「插件后端」和「插件前端」两个组件换成新镜像，并重新部署。
    2. 等待两个组件都部署成功，并且平台插件状态变为 `RUNNING`。
    3. 给应用创建一个以版本号命名的快照。
-5. **publish**（环境 `plugin-market`，需要审批）：审批通过后，把快照作为已有市场应用（`store_app_id`）的新版本发布到应用市场，然后创建 GitHub Release，说明里附上镜像地址和这个插件目录的提交记录。
 
-`workflow_dispatch` 可以对已有 tag 重新运行。勾选 `stop_after_staging` 时，只做到测试环境部署和快照，不发布到市场，也不创建 Release。**第一次发版建议先这样试跑。**
+**打 tag 只会运行到这一步。** 发布到市场需要人确认：在测试环境里检查插件页面和功能都正常后，到 Actions → Plugin Release → Run workflow，填写同一个 tag，`action` 选 `publish`。这次运行会做两件事：
+
+5. **publish**：在测试环境里找到以这个版本号命名的快照，把它作为已有市场应用（`store_app_id`）的新版本发布到应用市场。快照不存在时会拒绝发布，也就是说，没有在测试环境部署验证过的版本不能发布。
+6. 创建 GitHub Release，说明里附上镜像地址和这个插件目录的提交记录。
+
+在 Run workflow 里把 `action` 选为 `staging`，会对已有 tag 重新构建并重新部署到测试环境，适合在测试环境出问题后重试。重试时，如果同名快照已经存在，会直接沿用。
+
+> 为什么不用 GitHub 的环境审批：goodrain 组织是免费版，私有仓库不能使用规则集、分支保护和受保护的环境。所以「谁能发布」靠的是「谁能手动运行工作流」，也就是有仓库写权限的人。Codex-Dev 的 skill 明确禁止它打 tag 和运行这个工作流。
 
 ## 需要在 GitHub 上手动设置的内容
 
@@ -46,25 +52,23 @@ git push origin rainbond-observability/v2.3.0
 
 ### 1. 必需检查
 
-Settings → Rules（或 Branches）→ 给 `main` 添加规则，把 **`plugin-pr-check`** 设为必需状态检查。这一步要等本 PR 至少运行过一次之后，才能在列表里选到。
+goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不会阻止合并 CI 没通过的 PR。在升级到 GitHub Team 之前，按以下约定执行：
 
-### 2. 环境
+- 合并前看 PR 页面上的 **`plugin-pr-check`** 是否为绿色。
+- Codex-Dev 的 skill 规定，`plugin-pr-check` 没通过时 PR 保持 Draft，不会改为 Ready。
 
-Settings → Environments，新建以下两个环境：
+如果以后升级到 Team，到 Settings → Rules 给 `main` 添加规则，把 `plugin-pr-check` 设为必需检查即可，工作流不需要修改。
 
-| 环境 | 部署分支和 tag 限制 | 审批 |
+### 2. 密钥和变量
+
+全部放在仓库级别（Settings → Secrets and variables → Actions）。免费版的私有仓库不能使用环境密钥。
+
+| 名称 | 类型 | 内容 |
 |---|---|---|
-| `plugin-staging` | 只允许 tag `rainbond-*/v*` | 不需要 |
-| `plugin-market` | 只允许 tag `rainbond-*/v*` | 设置 Required reviewers（谁能把插件发到市场） |
-
-### 3. 密钥和变量
-
-| 名称 | 类型 | 放在哪里 | 内容 |
-|---|---|---|---|
-| `ALIYUN_REGISTRY_USERNAME` / `ALIYUN_REGISTRY_PASSWORD` | Secret | 仓库 | 已有，前端镜像构建也在用 |
-| `STAGING_RAINBOND_TOKEN` | Secret | `plugin-staging` 和 `plugin-market` 两个环境 | 在测试环境控制台「个人中心 → 访问令牌」里创建，账号需要有测试团队和企业管理权限 |
-| `STAGING_RAINBOND_URL` | Variable | 仓库 | 测试环境控制台地址，例如 `http://14.103.232.255:7071` |
-| `PLUGIN_STAGING_TARGETS` | Variable | 仓库 | 见下文 |
+| `ALIYUN_REGISTRY_USERNAME` / `ALIYUN_REGISTRY_PASSWORD` | Secret | 已有，前端镜像构建也在用 |
+| `STAGING_RAINBOND_TOKEN` | Secret | 在测试环境控制台「个人中心 → 访问令牌」里创建，账号需要有测试团队和企业管理权限 |
+| `STAGING_RAINBOND_URL` | Variable | 测试环境控制台地址，例如 `http://14.103.232.255:7071` |
+| `PLUGIN_STAGING_TARGETS` | Variable | 见下文 |
 
 `PLUGIN_STAGING_TARGETS` 是一个 JSON 对象，按插件 id 指定测试环境里的应用、组件和市场信息：
 
@@ -92,7 +96,7 @@ Settings → Environments，新建以下两个环境：
 - `market_id` 是**测试环境**里绑定的市场 ID，用 `rainbond_query_cloud_markets` 查询。这个市场需要有 Write 权限。
 - `store_app_id` 是市场里现有「监控中心」插件应用的 app_key（来自生产环境的只读查询）。新版本会挂在这个应用下。
 
-### 4. 测试环境的一次性准备
+### 3. 测试环境的一次性准备
 
 1. 在测试环境里，从市场安装一次「监控中心」插件，让平台插件列表里出现 `rainbond-observability`。
 2. 确认「插件后端」和「插件前端」两个组件都是**镜像来源**。如果后端是源码构建或市场来源，需要先在控制台改成镜像来源，否则 `rainbond_change_component_image` 会失败。
