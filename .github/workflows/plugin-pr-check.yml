@@ -1,0 +1,229 @@
+name: Plugin PR Check
+
+# Checks only the plugins a change touches (see scripts/plugin-ci/changed_plugins.py):
+#   backend  - gofmt on changed files, go vet, go test, go build, docker build + smoke
+#   frontend - dependency install + build + package (same script as the image build),
+#              plus the package's own lint/test scripts when it defines them
+#   infra    - repository script and workflow tests when build/, scripts/, tests/,
+#              docker/ or .github/ change
+# The final "plugin-pr-check" job is the single status to mark as required.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      all:
+        description: Check every plugin in the catalog
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    name: detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.changes.outputs.backend }}
+      frontend: ${{ steps.changes.outputs.frontend }}
+      has_backend: ${{ steps.changes.outputs.has_backend }}
+      has_frontend: ${{ steps.changes.outputs.has_frontend }}
+      infra: ${{ steps.changes.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Work out touched plugins
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          CHECK_ALL: ${{ github.event.inputs.all }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            args=(--base "${PR_BASE}" --head HEAD)
+          elif [[ "${EVENT_NAME}" == "push" && -n "${PUSH_BEFORE}" && ! "${PUSH_BEFORE}" =~ ^0+$ ]]; then
+            args=(--base "${PUSH_BEFORE}" --head HEAD)
+          elif [[ "${CHECK_ALL}" == "false" ]]; then
+            args=(--base HEAD~1 --head HEAD)
+          else
+            args=(--all)
+          fi
+          python3 scripts/plugin-ci/changed_plugins.py "${args[@]}" > "${RUNNER_TEMP}/changes.json"
+          {
+            echo "backend=$(jq -c '.backend' "${RUNNER_TEMP}/changes.json")"
+            echo "frontend=$(jq -c '.frontend' "${RUNNER_TEMP}/changes.json")"
+            echo "has_backend=$(jq -r '.backend | length > 0' "${RUNNER_TEMP}/changes.json")"
+            echo "has_frontend=$(jq -r '.frontend | length > 0' "${RUNNER_TEMP}/changes.json")"
+            echo "infra=$(jq -r '.infra' "${RUNNER_TEMP}/changes.json")"
+          } >> "${GITHUB_OUTPUT}"
+          {
+            echo "## Touched plugins"
+            echo
+            jq -r '.plugins | if length == 0 then "- none" else map("- `" + . + "`") | join("\n") end' "${RUNNER_TEMP}/changes.json"
+            echo
+            echo "- backend checks: $(jq -r '[.backend[].plugin] | join(", ") | if . == "" then "none" else . end' "${RUNNER_TEMP}/changes.json")"
+            echo "- frontend checks: $(jq -r '[.frontend[].plugin] | join(", ") | if . == "" then "none" else . end' "${RUNNER_TEMP}/changes.json")"
+            echo "- infra checks: $(jq -r '.infra' "${RUNNER_TEMP}/changes.json")"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  infra:
+    name: infra tests
+    needs: detect
+    if: needs.detect.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ripgrep
+        run: command -v rg || (sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep)
+
+      - name: Plugin CI script tests
+        run: python3 -m unittest discover -s tests/plugin-ci -v
+
+      - name: Plugin frontend packaging tests
+        run: bash tests/plugin-frontend/run.sh
+
+  backend:
+    name: backend (${{ matrix.plugin }})
+    needs: detect
+    if: needs.detect.outputs.has_backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.backend) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.directory }}/go.mod
+          cache-dependency-path: ${{ matrix.directory }}/go.sum
+
+      - name: gofmt (changed files)
+        env:
+          GO_FILES: ${{ join(matrix.go_files, ' ') }}
+        run: |
+          set -euo pipefail
+          [[ -n "${GO_FILES}" ]] || { echo "no Go files changed"; exit 0; }
+          # shellcheck disable=SC2086
+          unformatted="$(gofmt -l ${GO_FILES})"
+          if [[ -n "${unformatted}" ]]; then
+            echo "::error::run gofmt -w on these files:"
+            echo "${unformatted}"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: ${{ matrix.directory }}
+        run: go vet ./...
+
+      - name: go test
+        working-directory: ${{ matrix.directory }}
+        run: go test -count=1 ./...
+
+      - name: go build
+        working-directory: ${{ matrix.directory }}
+        run: go build ./...
+
+      - name: docker build
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          IMAGE: ${{ matrix.image_name }}:pr-check
+        run: docker build -f "${DIRECTORY}/${DOCKERFILE}" -t "${IMAGE}" "${DIRECTORY}"
+
+      - name: container smoke
+        if: matrix.smoke_command != ''
+        env:
+          IMAGE: ${{ matrix.image_name }}:pr-check
+          SMOKE: ${{ matrix.smoke_command }}
+        run: |
+          set -euo pipefail
+          read -r -a cmd <<<"${SMOKE}"
+          docker run --rm --entrypoint "${cmd[0]}" "${IMAGE}" "${cmd[@]:1}"
+
+  frontend:
+    name: frontend (${{ matrix.plugin }})
+    needs: detect
+    if: needs.detect.outputs.has_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.detect.outputs.frontend) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node_version }}
+          cache: ${{ matrix.package_manager }}
+          cache-dependency-path: ${{ matrix.lock_file }}
+
+      - name: Install, build and package
+        env:
+          PLUGIN: ${{ matrix.plugin }}
+        run: |
+          ./scripts/build-plugin-frontend.sh \
+            --plugin "${PLUGIN}" \
+            --image-tag pr-check \
+            --commit "${GITHUB_SHA}" \
+            --request-id "pr-check-${GITHUB_RUN_ID}" \
+            --destination "${RUNNER_TEMP}/frontend-stage"
+
+      - name: Frontend image smoke
+        env:
+          ENTRY_PATH: ${{ matrix.entry_path }}
+        run: |
+          set -euo pipefail
+          docker build -t plugin-frontend:pr-check "${RUNNER_TEMP}/frontend-stage"
+          ./scripts/plugin-ci/smoke-frontend-image.sh plugin-frontend:pr-check "${ENTRY_PATH}"
+
+      - name: Lint and unit tests (when defined)
+        working-directory: ${{ matrix.directory }}
+        env:
+          MANAGER: ${{ matrix.package_manager }}
+          CI: "true"
+        run: |
+          set -euo pipefail
+          for script in lint test; do
+            if jq -e --arg s "${script}" '.scripts[$s] // empty' package.json >/dev/null; then
+              echo "running ${MANAGER} run ${script}"
+              "${MANAGER}" run "${script}"
+            else
+              echo "no ${script} script; skipped"
+            fi
+          done
+
+  plugin-pr-check:
+    name: plugin-pr-check
+    needs: [detect, infra, backend, frontend]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "${RESULTS}" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed="$(echo "${RESULTS}" | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")')"
+          if [[ -n "${failed}" ]]; then
+            echo "::error::failed jobs: ${failed}"
+            exit 1
+          fi

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Deploy a plugin release to the staging Rainbond and publish its template.
+
+Talks to the Rainbond console MCP endpoint (POST <url>/console/mcp/query,
+JSON-RPC "tools/call") with a personal access token. Standard library only.
+
+Environment:
+  RAINBOND_URL            staging console base URL, e.g. http://host:7071
+  RAINBOND_TOKEN          access token created in that console (GitHub secret)
+  PLUGIN_STAGING_TARGETS  JSON object keyed by plugin id, see docs/plugin-ci.md
+
+Commands:
+  deploy-staging  --plugin P --version V --backend-image IMG --frontend-image IMG
+      Switch the staging app's backend/frontend components to the new images,
+      deploy them, wait until both deployments succeed and the platform plugin
+      reports RUNNING, then create an app snapshot named V. Prints the
+      snapshot version id (and writes snapshot_version_id to $GITHUB_OUTPUT).
+
+  publish  --plugin P --version V --snapshot-version-id N
+      Publish snapshot N to the market configured for the plugin, as a new
+      version of the existing market app (store_app_id).
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TERMINAL_OK = "success"
+TERMINAL_FAIL = "failure"
+
+
+class RainbondError(RuntimeError):
+    pass
+
+
+class McpClient:
+    def __init__(self, base_url, token, opener=None, timeout=150):
+        if not base_url or not token:
+            raise RainbondError("RAINBOND_URL and RAINBOND_TOKEN must be set")
+        self.endpoint = base_url.rstrip("/") + "/console/mcp/query"
+        self.token = token
+        self.timeout = timeout
+        self.opener = opener or urllib.request.urlopen
+        self._id = 0
+
+    def call(self, tool, arguments):
+        self._id += 1
+        body = json.dumps({
+            "jsonrpc": "2.0",
+            "id": self._id,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            self.endpoint,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": "Bearer " + self.token,
+            },
+        )
+        try:
+            with self.opener(request, timeout=self.timeout) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:500]
+            raise RainbondError(f"{tool}: HTTP {exc.code}: {detail}") from None
+        except urllib.error.URLError as exc:
+            raise RainbondError(f"{tool}: cannot reach {self.endpoint}: {exc.reason}") from None
+
+        if payload.get("error"):
+            raise RainbondError(f"{tool}: {payload['error']}")
+        result = payload.get("result") or {}
+        data = result.get("structuredContent")
+        if data is None:
+            content = result.get("content") or []
+            text = content[0].get("text", "{}") if content else "{}"
+            try:
+                data = json.loads(text)
+            except ValueError:
+                data = {"text": text}
+        if result.get("isError"):
+            raise RainbondError(f"{tool}: {json.dumps(data, ensure_ascii=False)[:500]}")
+        return data
+
+
+def load_target(plugin):
+    raw = os.environ.get("PLUGIN_STAGING_TARGETS", "").strip()
+    if not raw:
+        raise RainbondError("PLUGIN_STAGING_TARGETS is not set (repository variable)")
+    try:
+        targets = json.loads(raw)
+    except ValueError as exc:
+        raise RainbondError(f"PLUGIN_STAGING_TARGETS is not valid JSON: {exc}") from None
+    target = targets.get(plugin)
+    if not target:
+        raise RainbondError(f"PLUGIN_STAGING_TARGETS has no entry for {plugin}")
+    required = ["team_name", "region_name", "app_id", "components"]
+    missing = [key for key in required if not target.get(key)]
+    if missing:
+        raise RainbondError(f"staging target for {plugin} is missing: {', '.join(missing)}")
+    return target
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+def wait_for_event(client, ctx, service_id, event_id, deadline, sleep=time.sleep):
+    while True:
+        result = client.call("rainbond_wait_for_build_completion", {
+            **ctx, "service_id": service_id, "event_id": event_id, "timeout": 120,
+        })
+        status = (result.get("status") or "").lower()
+        if status == TERMINAL_OK:
+            return result
+        if status == TERMINAL_FAIL:
+            reason = result.get("error_summary") or result.get("classified_reason") or result
+            raise RainbondError(f"deployment of {service_id} failed: {reason}")
+        if time.monotonic() > deadline:
+            raise RainbondError(f"deployment of {service_id} did not finish in time (event {event_id})")
+        sleep(5)
+
+
+def wait_for_plugin(client, region_name, plugin, deadline, sleep=time.sleep):
+    last = None
+    while True:
+        items = client.call("rainbond_list_platform_plugins", {"region_name": region_name}).get("items") or []
+        item = next((i for i in items if i.get("plugin_id") == plugin), None)
+        last = item and {k: item.get(k) for k in ("installed", "status", "installed_version")}
+        if item and item.get("installed") and item.get("status") == "RUNNING":
+            return item
+        if time.monotonic() > deadline:
+            raise RainbondError(f"platform plugin {plugin} is not RUNNING: {last}")
+        sleep(10)
+
+
+def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
+    target = load_target(plugin)
+    ctx = {
+        "team_name": target["team_name"],
+        "region_name": target["region_name"],
+        "app_id": int(target["app_id"]),
+    }
+    components = target["components"]
+    deadline = time.monotonic() + timeout
+
+    events = []
+    for role, image in images.items():
+        service_id = components.get(role)
+        if not service_id:
+            raise RainbondError(f"staging target for {plugin} has no '{role}' component")
+        log(f"[{role}] switching {service_id} to {image}")
+        client.call("rainbond_change_component_image", {**ctx, "service_id": service_id, "image": image})
+        result = client.call("rainbond_build_component", {**ctx, "service_id": service_id, "is_deploy": True})
+        event_id = result.get("event_id")
+        if not event_id:
+            raise RainbondError(f"[{role}] deploy returned no event_id: {result}")
+        events.append((role, service_id, event_id))
+
+    for role, service_id, event_id in events:
+        log(f"[{role}] waiting for deployment event {event_id}")
+        wait_for_event(client, ctx, service_id, event_id, deadline, sleep=sleep)
+
+    log(f"waiting for platform plugin {plugin} to report RUNNING")
+    plugin_state = wait_for_plugin(client, ctx["region_name"], plugin, deadline, sleep=sleep)
+    log(f"plugin status: {plugin_state.get('status')}")
+
+    snapshot = client.call("rainbond_create_app_version_snapshot", {
+        **ctx,
+        "version": version,
+        "version_alias": f"{plugin} {version}",
+        "app_version_info": f"{plugin} {version}: images {', '.join(images.values())}",
+    }).get("snapshot") or {}
+    version_id = snapshot.get("version_id")
+    if not version_id:
+        raise RainbondError(f"snapshot was not created: {snapshot}")
+    if snapshot.get("created") is False:
+        log("warning: template is unchanged since the previous snapshot; reusing it")
+    return version_id
+
+
+def publish(client, plugin, version, version_id):
+    target = load_target(plugin)
+    market = target.get("market") or {}
+    missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
+    if missing:
+        raise RainbondError(f"staging target for {plugin} has no market.{', market.'.join(missing)}")
+    arguments = {
+        "team_name": target["team_name"],
+        "region_name": target["region_name"],
+        "app_id": int(target["app_id"]),
+        "version_id": int(version_id),
+        "market_id": int(market["market_id"]),
+        "store_app_id": market["store_app_id"],
+        "app_name": market["app_name"],
+        "version": version,
+        "publish_type": market.get("publish_type", "public"),
+    }
+    if market.get("arch"):
+        arguments["arch"] = market["arch"]
+    return client.call("rainbond_publish_snapshot_to_store", arguments)
+
+
+def write_output(name, value):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{name}={value}\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    dep = sub.add_parser("deploy-staging")
+    dep.add_argument("--plugin", required=True)
+    dep.add_argument("--version", required=True)
+    dep.add_argument("--backend-image", required=True)
+    dep.add_argument("--frontend-image", required=True)
+    dep.add_argument("--timeout", type=int, default=900)
+    pub = sub.add_parser("publish")
+    pub.add_argument("--plugin", required=True)
+    pub.add_argument("--version", required=True)
+    pub.add_argument("--snapshot-version-id", required=True)
+    args = parser.parse_args(argv)
+
+    try:
+        client = McpClient(os.environ.get("RAINBOND_URL", ""), os.environ.get("RAINBOND_TOKEN", ""))
+        if args.command == "deploy-staging":
+            version_id = deploy_staging(
+                client, args.plugin, args.version,
+                {"backend": args.backend_image, "frontend": args.frontend_image},
+                timeout=args.timeout,
+            )
+            write_output("snapshot_version_id", version_id)
+            print(version_id)
+        else:
+            result = publish(client, args.plugin, args.version, args.snapshot_version_id)
+            print(json.dumps(result, ensure_ascii=False))
+    except RainbondError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

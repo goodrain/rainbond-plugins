@@ -1,0 +1,105 @@
+# 插件 PR 检查与发版
+
+本仓库的插件统一登记在 `build/plugin-catalog.json`。CI 和发版都按这份清单工作。
+
+## PR 检查（`.github/workflows/plugin-pr-check.yml`）
+
+PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scripts/plugin-ci/changed_plugins.py`：
+
+- 插件目录下有文件改动，或它在 `plugin-catalog.json` 里的条目有改动，就算改到了这个插件。
+- `backend.enabled` 的插件：对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`，构建 Docker 镜像，再用 `backend.smoke_command` 启动一次容器。
+- `frontend.enabled` 的插件：用发版同一个脚本安装依赖、构建、打包，构建前端镜像并检查它能返回入口文件（`/static/main.js`，spa 类型检查 `/`）。如果 `package.json` 里定义了 `lint` 或 `test`，也会运行。
+- 改动了 `build/`、`scripts/`、`tests/`、`docker/` 或 `.github/` 时，还会跑 `tests/plugin-ci` 和 `tests/plugin-frontend`。
+- 最后一个任务 `plugin-pr-check` 汇总以上结果。合并前必需检查只需要设置这一个。
+
+目前只有试点插件 `rainbond-observability` 登记了 `backend`。其他插件改动时只检查前端。给其他插件补上 `backend` 条目后，会自动开始检查后端。
+
+## 发版（`.github/workflows/plugin-release.yml`）
+
+在 main 上的提交打 tag 就会触发发版，格式为 `<插件 id>/v<版本>`：
+
+```bash
+git tag rainbond-observability/v2.3.0 <main 上的提交>
+git push origin rainbond-observability/v2.3.0
+```
+
+发版按以下步骤进行：
+
+1. **resolve**：解析 tag。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。
+2. **verify**：运行 `go vet` 和 `go test`。
+3. **images**：构建 amd64 和 arm64 两个架构的镜像，推到 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins`：
+   - 后端：`rbd-plugins/<backend.image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`。
+   - 前端：`rbd-plugins/<插件 id>:<版本>`，比如 `rainbond-observability:2.3.0`。
+
+   第一次运行时，如果同名版本的镜像已经存在，发版会失败，不会覆盖已发布的版本。镜像推送后检查两个架构是否齐全，并启动容器做冒烟检查。
+4. **staging**（环境 `plugin-staging`）：调用测试环境 Rainbond 控制台的 MCP 接口：
+   1. 把测试应用的「插件后端」和「插件前端」两个组件换成新镜像，并重新部署。
+   2. 等待两个组件都部署成功，并且平台插件状态变为 `RUNNING`。
+   3. 给应用创建一个以版本号命名的快照。
+5. **publish**（环境 `plugin-market`，需要审批）：审批通过后，把快照作为已有市场应用（`store_app_id`）的新版本发布到应用市场，然后创建 GitHub Release，说明里附上镜像地址和这个插件目录的提交记录。
+
+`workflow_dispatch` 可以对已有 tag 重新运行。勾选 `stop_after_staging` 时，只做到测试环境部署和快照，不发布到市场，也不创建 Release。**第一次发版建议先这样试跑。**
+
+## 需要在 GitHub 上手动设置的内容
+
+以下设置都由仓库管理员完成，CI 不会修改仓库设置。
+
+### 1. 必需检查
+
+Settings → Rules（或 Branches）→ 给 `main` 添加规则，把 **`plugin-pr-check`** 设为必需状态检查。这一步要等本 PR 至少运行过一次之后，才能在列表里选到。
+
+### 2. 环境
+
+Settings → Environments，新建以下两个环境：
+
+| 环境 | 部署分支和 tag 限制 | 审批 |
+|---|---|---|
+| `plugin-staging` | 只允许 tag `rainbond-*/v*` | 不需要 |
+| `plugin-market` | 只允许 tag `rainbond-*/v*` | 设置 Required reviewers（谁能把插件发到市场） |
+
+### 3. 密钥和变量
+
+| 名称 | 类型 | 放在哪里 | 内容 |
+|---|---|---|---|
+| `ALIYUN_REGISTRY_USERNAME` / `ALIYUN_REGISTRY_PASSWORD` | Secret | 仓库 | 已有，前端镜像构建也在用 |
+| `STAGING_RAINBOND_TOKEN` | Secret | `plugin-staging` 和 `plugin-market` 两个环境 | 在测试环境控制台「个人中心 → 访问令牌」里创建，账号需要有测试团队和企业管理权限 |
+| `STAGING_RAINBOND_URL` | Variable | 仓库 | 测试环境控制台地址，例如 `http://14.103.232.255:7071` |
+| `PLUGIN_STAGING_TARGETS` | Variable | 仓库 | 见下文 |
+
+`PLUGIN_STAGING_TARGETS` 是一个 JSON 对象，按插件 id 指定测试环境里的应用、组件和市场信息：
+
+```json
+{
+  "rainbond-observability": {
+    "team_name": "<测试环境团队英文名>",
+    "region_name": "<集群名>",
+    "app_id": 0,
+    "components": {
+      "backend": "<插件后端组件 service_id>",
+      "frontend": "<插件前端组件 service_id>"
+    },
+    "market": {
+      "market_id": 0,
+      "store_app_id": "f200468c0829430b951f3e6065a376a4",
+      "app_name": "监控中心",
+      "publish_type": "public"
+    }
+  }
+}
+```
+
+- `app_id` 和 `service_id` 在控制台的应用和组件页面 URL 里能看到，也可以用 rainbond MCP 的 `rainbond_get_team_apps` 和 `rainbond_query_components` 查到。
+- `market_id` 是**测试环境**里绑定的市场 ID，用 `rainbond_query_cloud_markets` 查询。这个市场需要有 Write 权限。
+- `store_app_id` 是市场里现有「监控中心」插件应用的 app_key（来自生产环境的只读查询）。新版本会挂在这个应用下。
+
+### 4. 测试环境的一次性准备
+
+1. 在测试环境里，从市场安装一次「监控中心」插件，让平台插件列表里出现 `rainbond-observability`。
+2. 确认「插件后端」和「插件前端」两个组件都是**镜像来源**。如果后端是源码构建或市场来源，需要先在控制台改成镜像来源，否则 `rainbond_change_component_image` 会失败。
+3. 在测试环境绑定开源应用市场，并确保有写权限。
+4. 测试环境目前是 HTTP 访问，令牌会以明文经过公网。建议给测试环境配置 HTTPS，或者给这个令牌设置较短的有效期并定期更换。
+
+## 首次上线前要人工确认的事项
+
+- `rainbond_publish_snapshot_to_store` 会以「已有市场应用的新版本」方式发布。用户能否继续把它当作**平台插件**安装和升级，取决于市场里这个应用本身的插件属性。第一次发布后，需要在另一个环境里从市场安装或升级一次，确认没有问题。
+- 当前生产环境里的「插件前端」组件用的是 `rainbond-enterprise-logs:v1.0-enterprise` 镜像，原因是 rainbond-console 生成 RBDPlugin 时会挑选依赖组件的 svc。发版后，模板里的前端组件会换成 `rbd-plugins/rainbond-observability:<版本>`。
