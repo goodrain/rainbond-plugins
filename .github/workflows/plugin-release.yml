@@ -4,11 +4,13 @@ name: Plugin Release
 #   1. resolve   - parse the tag, check the plugin is release-enabled and the commit is on main
 #   2. verify    - go vet / go test / frontend build for that plugin
 #   3. images    - build and push multi-arch backend + frontend images to ACR, smoke both
-#   4. staging   - (environment plugin-staging) switch the staging Rainbond app to the new
-#                  images, wait until the platform plugin is RUNNING, snapshot the app
-#   5. publish   - (environment plugin-market, needs reviewer approval) publish the snapshot
-#                  to the app market as a new version, then create the GitHub Release
-# See docs/plugin-ci.md for the one-time settings (secrets, variables, environments).
+#   4. staging   - switch the staging Rainbond app to the new images, wait until the
+#                  platform plugin is RUNNING, snapshot the app
+# A tag push stops there. Publishing is a separate manual run (Run workflow, the same tag,
+# action=publish) by the person who checked the plugin on staging: it publishes that
+# snapshot to the app market and creates the GitHub Release. The organization is on the
+# free plan, so private repositories cannot use protected environments for this approval.
+# See docs/plugin-ci.md for the one-time settings (secrets and variables).
 
 run-name: Release ${{ github.event.inputs.tag || github.ref_name }}
 
@@ -22,10 +24,14 @@ on:
         description: Existing release tag to (re)run, e.g. rainbond-observability/v2.3.0
         required: true
         type: string
-      stop_after_staging:
-        description: Stop after the staging deploy and snapshot (no market publish, no GitHub Release)
-        type: boolean
-        default: false
+      action:
+        description: "staging = rebuild and redeploy to staging; publish = publish the staging snapshot to the market and create the GitHub Release"
+        required: true
+        type: choice
+        default: staging
+        options:
+          - staging
+          - publish
 
 permissions:
   contents: read
@@ -110,6 +116,7 @@ jobs:
 
   verify:
     needs: resolve
+    if: github.event.inputs.action != 'publish'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -233,9 +240,6 @@ jobs:
     needs: [resolve, images]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: plugin-staging
-    outputs:
-      snapshot_version_id: ${{ steps.deploy.outputs.snapshot_version_id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -247,6 +251,7 @@ jobs:
           RAINBOND_URL: ${{ vars.STAGING_RAINBOND_URL }}
           RAINBOND_TOKEN: ${{ secrets.STAGING_RAINBOND_TOKEN }}
           PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
+          TAG: ${{ needs.resolve.outputs.tag }}
           PLUGIN: ${{ needs.resolve.outputs.plugin }}
           VERSION: ${{ needs.resolve.outputs.version }}
           BACKEND_IMAGE: ${{ needs.resolve.outputs.backend_image }}
@@ -257,14 +262,17 @@ jobs:
             --version "${VERSION}" \
             --backend-image "${BACKEND_IMAGE}" \
             --frontend-image "${FRONTEND_IMAGE}"
-          echo "- staging snapshot version id: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`" >> "${GITHUB_STEP_SUMMARY}"
+          {
+            echo "- staging snapshot: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`"
+            echo
+            echo "Check the plugin on staging, then publish it: Run workflow → tag \`${TAG}\` → action \`publish\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
 
   publish:
-    needs: [resolve, staging]
-    if: github.event.inputs.stop_after_staging != 'true'
+    needs: resolve
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'publish'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: plugin-market
     permissions:
       contents: write
     steps:
@@ -280,12 +288,10 @@ jobs:
           PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
           PLUGIN: ${{ needs.resolve.outputs.plugin }}
           VERSION: ${{ needs.resolve.outputs.version }}
-          SNAPSHOT_VERSION_ID: ${{ needs.staging.outputs.snapshot_version_id }}
         run: |
           python3 scripts/plugin-ci/rainbond_release.py publish \
             --plugin "${PLUGIN}" \
-            --version "${VERSION}" \
-            --snapshot-version-id "${SNAPSHOT_VERSION_ID}"
+            --version "${VERSION}"
 
       - name: Create GitHub Release
         env:
