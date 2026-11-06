@@ -139,22 +139,35 @@ jobs:
         working-directory: ${{ matrix.directory }}
         run: go build ./...
 
-      - name: docker build
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      # Build and start the image for both release architectures; arm64 runs
+      # under QEMU. GitHub runners are outside China, so the Dockerfile's
+      # mirror build args are pointed at upstream (Dockerfiles that do not
+      # declare them ignore them).
+      - name: docker build and smoke (amd64, arm64)
         env:
           DIRECTORY: ${{ matrix.directory }}
           DOCKERFILE: ${{ matrix.dockerfile }}
-          IMAGE: ${{ matrix.image_name }}:pr-check
-        run: docker build -f "${DIRECTORY}/${DOCKERFILE}" -t "${IMAGE}" "${DIRECTORY}"
-
-      - name: container smoke
-        if: matrix.smoke_command != ''
-        env:
-          IMAGE: ${{ matrix.image_name }}:pr-check
+          IMAGE: ${{ matrix.image_name }}
           SMOKE: ${{ matrix.smoke_command }}
         run: |
           set -euo pipefail
-          read -r -a cmd <<<"${SMOKE}"
-          docker run --rm --entrypoint "${cmd[0]}" "${IMAGE}" "${cmd[@]:1}"
+          for platform in linux/amd64 linux/arm64; do
+            echo "::group::${platform}"
+            tag="${IMAGE}:pr-check-${platform##*/}"
+            docker buildx build --load \
+              --platform "${platform}" \
+              --build-arg ALPINE_MIRROR= \
+              --build-arg GOPROXY=https://proxy.golang.org,direct \
+              -f "${DIRECTORY}/${DOCKERFILE}" -t "${tag}" "${DIRECTORY}"
+            if [[ -n "${SMOKE}" ]]; then
+              read -r -a cmd <<<"${SMOKE}"
+              docker run --rm --platform "${platform}" --entrypoint "${cmd[0]}" "${tag}" "${cmd[@]:1}"
+            fi
+            echo "::endgroup::"
+          done
 
   frontend:
     name: frontend (${{ matrix.plugin }})

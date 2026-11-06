@@ -1,26 +1,38 @@
 # Go build stage
-FROM registry.cn-hangzhou.aliyuncs.com/goodrain/golang:1.24-alpine AS builder
+# Runs on the build machine's own architecture and cross-compiles for the
+# target, so multi-arch builds do not emulate the whole Go toolchain.
+FROM --platform=$BUILDPLATFORM registry.cn-hangzhou.aliyuncs.com/goodrain/golang:1.24-alpine AS builder
+
+# Package and module mirrors. The defaults suit builds inside China; CI on
+# GitHub-hosted runners overrides them with the upstream sources. An empty
+# ALPINE_MIRROR keeps the image's own repositories.
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+ARG GOPROXY=https://goproxy.cn,direct
 
 WORKDIR /app
 
-RUN sed -i 's#https://dl-cdn.alpinelinux.org/alpine#https://mirrors.aliyun.com/alpine#g' /etc/apk/repositories
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 RUN apk add --no-cache git ca-certificates
 
 COPY go.mod go.sum ./
-RUN GOPROXY=https://goproxy.cn,direct go mod download
+RUN GOPROXY=${GOPROXY} go mod download
 
 COPY . .
 
 ARG VERSION=dev
+ARG TARGETOS=linux
+ARG TARGETARCH
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags "-s -w -X main.Version=${VERSION}" \
     -o /bin/plugin ./cmd/plugin
 
 # Final stage
 FROM registry.cn-hangzhou.aliyuncs.com/goodrain/alpine:3.19
 
-RUN sed -i 's#https://dl-cdn.alpinelinux.org/alpine#https://mirrors.aliyun.com/alpine#g' /etc/apk/repositories
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
