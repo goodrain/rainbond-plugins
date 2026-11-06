@@ -1,0 +1,314 @@
+name: Plugin Release
+
+# Release one plugin from a tag "<plugin-id>/v<semver>", e.g. rainbond-observability/v2.3.0.
+#   1. resolve   - parse the tag, check the plugin is release-enabled and the commit is on main
+#   2. verify    - go vet / go test / frontend build for that plugin
+#   3. images    - build and push multi-arch backend + frontend images to ACR, smoke both
+#   4. staging   - (environment plugin-staging) switch the staging Rainbond app to the new
+#                  images, wait until the platform plugin is RUNNING, snapshot the app
+#   5. publish   - (environment plugin-market, needs reviewer approval) publish the snapshot
+#                  to the app market as a new version, then create the GitHub Release
+# See docs/plugin-ci.md for the one-time settings (secrets, variables, environments).
+
+run-name: Release ${{ github.event.inputs.tag || github.ref_name }}
+
+on:
+  push:
+    tags:
+      - "rainbond-*/v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to (re)run, e.g. rainbond-observability/v2.3.0
+        required: true
+        type: string
+      stop_after_staging:
+        description: Stop after the staging deploy and snapshot (no market publish, no GitHub Release)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+      plugin: ${{ steps.r.outputs.plugin }}
+      version: ${{ steps.r.outputs.version }}
+      sha: ${{ steps.r.outputs.sha }}
+      backend_dir: ${{ steps.r.outputs.backend_dir }}
+      dockerfile: ${{ steps.r.outputs.dockerfile }}
+      smoke_command: ${{ steps.r.outputs.smoke_command }}
+      frontend_dir: ${{ steps.r.outputs.frontend_dir }}
+      entry_path: ${{ steps.r.outputs.entry_path }}
+      node_version: ${{ steps.r.outputs.node_version }}
+      package_manager: ${{ steps.r.outputs.package_manager }}
+      lock_file: ${{ steps.r.outputs.lock_file }}
+      registry_host: ${{ steps.r.outputs.registry_host }}
+      backend_image: ${{ steps.r.outputs.backend_image }}
+      frontend_image: ${{ steps.r.outputs.frontend_image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - name: Resolve release
+        id: r
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^(rainbond-[a-z0-9-]+)/v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]] \
+            || { echo "::error::tag must look like rainbond-<plugin>/v<major>.<minor>.<patch>: ${TAG}"; exit 1; }
+          plugin="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
+          sha="$(git rev-list -n1 "refs/tags/${TAG}")"
+          git merge-base --is-ancestor "${sha}" origin/main \
+            || { echo "::error::${TAG} points at ${sha}, which is not on main"; exit 1; }
+
+          entry="$(python3 scripts/plugin-ci/changed_plugins.py --all | jq -c --arg p "${plugin}" \
+            '{backend: (.backend[] | select(.plugin == $p)), frontend: (.frontend[] | select(.plugin == $p))}')" \
+            || true
+          release_enabled="$(jq -r --arg p "${plugin}" '.plugins[$p].release.enabled // false' build/plugin-catalog.json)"
+          [[ "${release_enabled}" == "true" && -n "${entry}" ]] \
+            || { echo "::error::${plugin} is not release-enabled in build/plugin-catalog.json (needs release, backend and frontend)"; exit 1; }
+
+          registry="$(jq -r '.registry' build/plugin-catalog.json)"
+          backend_image="${registry}/$(jq -r '.backend.image_name' <<<"${entry}"):${version}"
+          frontend_image="${registry}/${plugin}:${version}"
+          {
+            echo "tag=${TAG}"
+            echo "plugin=${plugin}"
+            echo "version=${version}"
+            echo "sha=${sha}"
+            echo "backend_dir=$(jq -r '.backend.directory' <<<"${entry}")"
+            echo "dockerfile=$(jq -r '.backend.dockerfile' <<<"${entry}")"
+            echo "smoke_command=$(jq -r '.backend.smoke_command' <<<"${entry}")"
+            echo "frontend_dir=$(jq -r '.frontend.directory' <<<"${entry}")"
+            echo "entry_path=$(jq -r '.frontend.entry_path' <<<"${entry}")"
+            echo "node_version=$(jq -r '.frontend.node_version' <<<"${entry}")"
+            echo "package_manager=$(jq -r '.frontend.package_manager' <<<"${entry}")"
+            echo "lock_file=$(jq -r '.frontend.lock_file' <<<"${entry}")"
+            echo "registry_host=${registry%%/*}"
+            echo "backend_image=${backend_image}"
+            echo "frontend_image=${frontend_image}"
+          } >> "${GITHUB_OUTPUT}"
+          {
+            echo "## ${plugin} ${version}"
+            echo
+            echo "- commit: \`${sha}\`"
+            echo "- backend image: \`${backend_image}\`"
+            echo "- frontend image: \`${frontend_image}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  verify:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ needs.resolve.outputs.backend_dir }}/go.mod
+          cache-dependency-path: ${{ needs.resolve.outputs.backend_dir }}/go.sum
+
+      - name: go vet and go test
+        working-directory: ${{ needs.resolve.outputs.backend_dir }}
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+  images:
+    needs: [resolve, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      BACKEND_IMAGE: ${{ needs.resolve.outputs.backend_image }}
+      FRONTEND_IMAGE: ${{ needs.resolve.outputs.frontend_image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ needs.resolve.outputs.node_version }}
+          cache: ${{ needs.resolve.outputs.package_manager }}
+          cache-dependency-path: ${{ needs.resolve.outputs.lock_file }}
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Aliyun Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ needs.resolve.outputs.registry_host }}
+          username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Refuse to overwrite a released version
+        if: github.run_attempt == '1' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          for image in "${BACKEND_IMAGE}" "${FRONTEND_IMAGE}"; do
+            if docker buildx imagetools inspect "${image}" >/dev/null 2>&1; then
+              echo "::error::${image} already exists; bump the version instead of re-tagging"
+              exit 1
+            fi
+          done
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ needs.resolve.outputs.backend_dir }}
+          file: ${{ needs.resolve.outputs.backend_dir }}/${{ needs.resolve.outputs.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: |
+            VERSION=${{ needs.resolve.outputs.version }}
+          tags: ${{ needs.resolve.outputs.backend_image }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
+            org.opencontainers.image.version=${{ needs.resolve.outputs.version }}
+            io.rainbond.plugin.id=${{ needs.resolve.outputs.plugin }}
+            io.rainbond.plugin.component=backend
+
+      - name: Build and package frontend
+        env:
+          PLUGIN: ${{ needs.resolve.outputs.plugin }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          ./scripts/build-plugin-frontend.sh \
+            --plugin "${PLUGIN}" \
+            --image-tag "${VERSION}" \
+            --commit "${SHA}" \
+            --request-id "release-${GITHUB_RUN_ID}" \
+            --destination "${RUNNER_TEMP}/frontend-stage"
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/frontend-stage
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ needs.resolve.outputs.frontend_image }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
+            org.opencontainers.image.version=${{ needs.resolve.outputs.version }}
+            io.rainbond.plugin.id=${{ needs.resolve.outputs.plugin }}
+            io.rainbond.plugin.component=frontend
+
+      - name: Smoke pushed images
+        env:
+          SMOKE: ${{ needs.resolve.outputs.smoke_command }}
+          ENTRY_PATH: ${{ needs.resolve.outputs.entry_path }}
+        run: |
+          set -euo pipefail
+          for image in "${BACKEND_IMAGE}" "${FRONTEND_IMAGE}"; do
+            platforms="$(docker buildx imagetools inspect --raw "${image}" | jq -r '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",")')"
+            [[ "${platforms}" == "linux/amd64,linux/arm64" ]] \
+              || { echo "::error::${image} has platforms ${platforms}"; exit 1; }
+          done
+          if [[ -n "${SMOKE}" ]]; then
+            read -r -a cmd <<<"${SMOKE}"
+            docker run --rm --platform linux/amd64 --entrypoint "${cmd[0]}" "${BACKEND_IMAGE}" "${cmd[@]:1}"
+          fi
+          docker pull --platform linux/amd64 "${FRONTEND_IMAGE}"
+          ./scripts/plugin-ci/smoke-frontend-image.sh "${FRONTEND_IMAGE}" "${ENTRY_PATH}"
+
+  staging:
+    needs: [resolve, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: plugin-staging
+    outputs:
+      snapshot_version_id: ${{ steps.deploy.outputs.snapshot_version_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Deploy to staging Rainbond and snapshot
+        id: deploy
+        env:
+          RAINBOND_URL: ${{ vars.STAGING_RAINBOND_URL }}
+          RAINBOND_TOKEN: ${{ secrets.STAGING_RAINBOND_TOKEN }}
+          PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
+          PLUGIN: ${{ needs.resolve.outputs.plugin }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          BACKEND_IMAGE: ${{ needs.resolve.outputs.backend_image }}
+          FRONTEND_IMAGE: ${{ needs.resolve.outputs.frontend_image }}
+        run: |
+          python3 scripts/plugin-ci/rainbond_release.py deploy-staging \
+            --plugin "${PLUGIN}" \
+            --version "${VERSION}" \
+            --backend-image "${BACKEND_IMAGE}" \
+            --frontend-image "${FRONTEND_IMAGE}"
+          echo "- staging snapshot version id: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`" >> "${GITHUB_STEP_SUMMARY}"
+
+  publish:
+    needs: [resolve, staging]
+    if: github.event.inputs.stop_after_staging != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: plugin-market
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Publish snapshot to the app market
+        env:
+          RAINBOND_URL: ${{ vars.STAGING_RAINBOND_URL }}
+          RAINBOND_TOKEN: ${{ secrets.STAGING_RAINBOND_TOKEN }}
+          PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
+          PLUGIN: ${{ needs.resolve.outputs.plugin }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SNAPSHOT_VERSION_ID: ${{ needs.staging.outputs.snapshot_version_id }}
+        run: |
+          python3 scripts/plugin-ci/rainbond_release.py publish \
+            --plugin "${PLUGIN}" \
+            --version "${VERSION}" \
+            --snapshot-version-id "${SNAPSHOT_VERSION_ID}"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          PLUGIN: ${{ needs.resolve.outputs.plugin }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          BACKEND_DIR: ${{ needs.resolve.outputs.backend_dir }}
+          BACKEND_IMAGE: ${{ needs.resolve.outputs.backend_image }}
+          FRONTEND_IMAGE: ${{ needs.resolve.outputs.frontend_image }}
+        run: |
+          set -euo pipefail
+          previous="$(git tag --list "${PLUGIN}/v*" --sort=-v:refname --merged "${SHA}" | grep -vx "${TAG}" | head -1 || true)"
+          range="${previous:+${previous}..}${SHA}"
+          {
+            echo "## ${PLUGIN} ${VERSION}"
+            echo
+            echo "- 后端镜像：\`${BACKEND_IMAGE}\`"
+            echo "- 前端镜像：\`${FRONTEND_IMAGE}\`"
+            echo "- 已在测试环境安装验证，并发布到应用市场。"
+            echo
+            echo "### 变更"
+            git log --no-merges --format='- %s (%h)' "${range}" -- "${BACKEND_DIR}" build/plugin-catalog.json
+          } > "${RUNNER_TEMP}/notes.md"
+          gh release create "${TAG}" --title "${PLUGIN} ${VERSION}" --notes-file "${RUNNER_TEMP}/notes.md" --verify-tag
