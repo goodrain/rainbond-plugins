@@ -7,7 +7,8 @@
 PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scripts/plugin-ci/changed_plugins.py`：
 
 - 插件目录下有文件改动，或它在 `plugin-catalog.json` 里的条目有改动，就算改到了这个插件。
-- `backend.enabled` 的插件：对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`，构建 Docker 镜像，再用 `backend.smoke_command` 启动一次容器。
+- `backend.enabled` 的插件：对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`，分别构建 amd64 和 arm64 镜像，并用 `backend.smoke_command` 各启动一次容器（arm64 用 QEMU 模拟运行）。
+- 后端 Dockerfile 要在构建机的架构上交叉编译（`FROM --platform=$BUILDPLATFORM` 加上 `GOARCH=$TARGETARCH`），不要在模拟环境里跑整个 Go 编译。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile`。
 - `frontend.enabled` 的插件：用发版同一个脚本安装依赖、构建、打包，构建前端镜像并检查它能返回入口文件（`/static/main.js`，spa 类型检查 `/`）。如果 `package.json` 里定义了 `lint` 或 `test`，也会运行。
 - 改动了 `build/`、`scripts/`、`tests/`、`docker/` 或 `.github/` 时，还会跑 `tests/plugin-ci` 和 `tests/plugin-frontend`。
 - 最后一个任务 `plugin-pr-check` 汇总以上结果。合并前必需检查只需要设置这一个。

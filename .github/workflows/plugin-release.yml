@@ -184,6 +184,9 @@ jobs:
           provenance: false
           build-args: |
             VERSION=${{ needs.resolve.outputs.version }}
+            # GitHub runners are outside China: use upstream mirrors there.
+            ALPINE_MIRROR=
+            GOPROXY=https://proxy.golang.org,direct
           tags: ${{ needs.resolve.outputs.backend_image }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
