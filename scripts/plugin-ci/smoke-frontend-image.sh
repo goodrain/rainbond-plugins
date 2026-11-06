@@ -2,6 +2,7 @@
 # Start a packaged plugin frontend image and check that it serves the plugin
 # entry. Usage: smoke-frontend-image.sh <image> [entry-path]
 # entry-path defaults to /static/main.js (plugin-js); use / for spa plugins.
+# SMOKE_PLATFORM (e.g. linux/arm64) runs that platform variant of the image.
 set -euo pipefail
 
 image="${1:?usage: smoke-frontend-image.sh <image> [entry-path]}"
@@ -14,9 +15,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker run -d --name "${name}" -p "127.0.0.1:${port}:8080" "${image}" >/dev/null
+platform_args=()
+if [[ -n "${SMOKE_PLATFORM:-}" ]]; then
+  platform_args=(--platform "${SMOKE_PLATFORM}")
+fi
 
-for _ in $(seq 1 30); do
+docker run -d --name "${name}" ${platform_args[@]+"${platform_args[@]}"} -p "127.0.0.1:${port}:8080" "${image}" >/dev/null
+
+for _ in $(seq 1 60); do
   if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
     break
   fi
