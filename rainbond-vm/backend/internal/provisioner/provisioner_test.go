@@ -167,7 +167,7 @@ func TestEnsureKubeVirtMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 	if !found {
 		t.Fatal("expected featureGates to remain present")
 	}
-	expectedFeatureGates := []string{"HostDevices", "VMExport", "Snapshot", "DeclarativeHotplugVolumes"}
+	expectedFeatureGates := []string{"HostDevices", "VMExport", "Snapshot", "DeclarativeHotplugVolumes", "ExpandDisks"}
 	if !reflect.DeepEqual(featureGates, expectedFeatureGates) {
 		t.Fatalf("expected merged featureGates %#v, got %#v", expectedFeatureGates, featureGates)
 	}

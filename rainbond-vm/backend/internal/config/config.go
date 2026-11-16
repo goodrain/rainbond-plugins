@@ -50,6 +50,7 @@ var (
 		"Snapshot",
 		"HostDevices",
 		"DeclarativeHotplugVolumes",
+		"ExpandDisks",
 	}
 
 	DeprecatedKubeVirtFeatureGates = []string{
