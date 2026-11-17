@@ -1,10 +1,10 @@
 import React, { Component, Fragment } from 'react'
 import { Alert, Button, Card, DatePicker, Empty, Spin, Typography } from 'antd'
-import { HddOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ReloadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import intl from 'react-intl-universal'
 import { fetchVMMonitorRange } from '../../api'
-import { buildDiskUsageRows } from './diskUsageHelpers'
+import DiskUsageBars from './DiskUsageBars'
 import styles from './index.less'
 
 const { RangePicker } = DatePicker
@@ -313,69 +313,6 @@ const MonitorCard = ({ metricKey, title, state, onRefresh }) => {
         <SimpleLineChart metricKey={metricKey} unit={state?.unit || ''} series={state?.series || []} />
       )}
     </Card>
-  )
-}
-
-const DiskUsageBars = ({ percentSeries = [], usedSeries = [] }) => {
-  const bars = buildDiskUsageRows({
-    percentSeries,
-    usedSeries,
-    fallbackName: intl.get('monitor.series.default'),
-  })
-
-  if (!bars.length) {
-    return (
-      <div className={styles.diskEmpty}>
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={intl.get('monitor.empty.card')} />
-      </div>
-    )
-  }
-
-  return (
-    <div className={styles.diskBars}>
-      {bars.map(item => {
-        const hasPercent = item.displayPercent !== null && item.displayPercent !== undefined
-        const displayValue = hasPercent ? item.displayPercent : 0
-        const usedText = item.used !== null && item.used !== undefined
-          ? formatDisplayValue(item.used, 'filesystem_used_bytes', 'bytes')
-          : intl.get('monitor.disk.unknown')
-        const totalText = item.total !== null && item.total !== undefined
-          ? formatDisplayValue(item.total, 'filesystem_used_bytes', 'bytes')
-          : intl.get('monitor.disk.unknown')
-        return (
-          <div className={styles.diskBarRow} key={item.name}>
-            <div className={styles.diskBarHeader}>
-              <div className={styles.diskBarTitle}>
-                <span className={styles.diskBarIcon}><HddOutlined /></span>
-                <Text className={styles.diskBarName}>{item.name}</Text>
-              </div>
-              <div className={styles.diskBarStats}>
-                <Text className={styles.diskBarPercent}>
-                  {hasPercent
-                    ? formatDisplayValue(item.displayPercent, 'filesystem_usage_percent', '%')
-                    : intl.get('monitor.disk.unknown')}
-                </Text>
-              </div>
-            </div>
-            <div className={styles.diskBarTrack}>
-              <div
-                className={styles.diskBarFill}
-                style={{
-                  width: `${displayValue}%`,
-                  minWidth: hasPercent && displayValue > 0 ? '10px' : '0',
-                }}
-              />
-            </div>
-            <div className={styles.diskBarScale}>
-              <Text className={styles.diskBarScaleValue}></Text>
-              <Text className={styles.diskBarTotal}>
-               使用量/总量： {usedText} / {totalText}
-              </Text>
-            </div>
-          </div>
-        )
-      })}
-    </div>
   )
 }
 

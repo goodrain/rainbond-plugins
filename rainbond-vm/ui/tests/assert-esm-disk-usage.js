@@ -3,7 +3,7 @@ const path = require('path')
 
 const rootDir = path.resolve(__dirname, '..')
 const helperPath = path.join(rootDir, 'src/pages/other/diskUsageHelpers.js')
-const pagePath = path.join(rootDir, 'src/pages/other/index.js')
+const pagePath = path.join(rootDir, 'src/pages/other/DiskUsageBars.js')
 
 const helperSource = fs.readFileSync(helperPath, 'utf8')
 const pageSource = fs.readFileSync(pagePath, 'utf8')
@@ -18,11 +18,11 @@ if (!/export\s*\{[\s\S]*buildDiskUsageRows/.test(helperSource)) {
 }
 
 if (/require\(['"]\.\/diskUsageHelpers['"]\)/.test(pageSource)) {
-  failures.push('pages/other/index.js still loads diskUsageHelpers through CommonJS require()')
+  failures.push('DiskUsageBars.js still loads diskUsageHelpers through CommonJS require()')
 }
 
 if (!/from ['"]\.\/diskUsageHelpers['"]/.test(pageSource)) {
-  failures.push('pages/other/index.js should import diskUsageHelpers through ESM import syntax')
+  failures.push('DiskUsageBars.js should import diskUsageHelpers through ESM import syntax')
 }
 
 if (failures.length > 0) {

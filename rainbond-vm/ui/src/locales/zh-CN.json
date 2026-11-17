@@ -155,5 +155,7 @@
   "monitor.series.default": "监控序列",
   "monitor.disk.usedLabel": "已用",
   "monitor.disk.totalLabel": "总量",
+  "monitor.disk.freeLabel": "可用空间",
+  "monitor.disk.noUsage": "暂无使用率数据",
   "monitor.disk.unknown": "--"
 }

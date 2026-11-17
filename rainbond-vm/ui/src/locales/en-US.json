@@ -155,5 +155,7 @@
   "monitor.series.default": "Series",
   "monitor.disk.usedLabel": "Used",
   "monitor.disk.totalLabel": "Total",
+  "monitor.disk.freeLabel": "Available",
+  "monitor.disk.noUsage": "Usage data unavailable",
   "monitor.disk.unknown": "--"
 }
