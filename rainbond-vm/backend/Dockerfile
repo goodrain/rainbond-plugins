@@ -1,27 +1,41 @@
-# Build stage
-ARG GOLANG_IMAGE=public.ecr.aws/docker/library/golang:1.24-alpine
-ARG ALPINE_IMAGE=public.ecr.aws/docker/library/alpine:3.19
+# Go build stage
+# Runs on the build machine's own architecture and cross-compiles for the
+# target, so multi-arch builds do not emulate the whole Go toolchain.
+ARG GOLANG_IMAGE=registry.cn-hangzhou.aliyuncs.com/goodrain/golang:1.24-alpine
+ARG ALPINE_IMAGE=registry.cn-hangzhou.aliyuncs.com/goodrain/alpine:3.19
 
-FROM ${GOLANG_IMAGE} AS builder
+FROM --platform=$BUILDPLATFORM ${GOLANG_IMAGE} AS builder
+
+# Package and module mirrors. The defaults suit builds inside China; CI on
+# GitHub-hosted runners overrides them with the upstream sources. An empty
+# ALPINE_MIRROR keeps the image's own repositories.
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+ARG GOPROXY=https://goproxy.cn,direct
 
 WORKDIR /app
 
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 RUN apk add --no-cache git ca-certificates
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN GOPROXY=${GOPROXY} go mod download
 
 COPY . .
 
 ARG VERSION=dev
+ARG TARGETOS=linux
+ARG TARGETARCH
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags "-s -w -X main.Version=${VERSION}" \
     -o /bin/plugin ./cmd/plugin
 
 # Final stage
 FROM ${ALPINE_IMAGE}
 
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
