@@ -495,71 +495,79 @@ func (s *RedisStore) listRouteGroupBucketMetricsForScopeAt(ctx context.Context, 
 	}
 	keys := stringSlice(keysValue)
 	filteredKeys := make([]string, 0, len(keys))
-	timestampsByKey := make(map[string]int64, len(keys))
 	for _, key := range keys {
 		bucketUnix, ok := bucketUnixFromKey(key)
 		if !ok || bucketUnix < minBucket || bucketUnix > maxBucket {
 			continue
 		}
 		filteredKeys = append(filteredKeys, key)
-		timestampsByKey[key] = bucketUnix
-	}
-	valuesByKey, err := s.hgetallMany(ctx, filteredKeys)
-	if err != nil {
-		return nil, err
 	}
 	metrics := make([]routeGroupBucketMetric, 0, len(filteredKeys))
-	for _, key := range filteredKeys {
-		values := valuesByKey[key]
-		metric := metricFromHash(values)
-		if metric.RouteGroup == "" {
-			continue
+	err = s.forEachHGETALLBatch(ctx, filteredKeys, func(batchKeys []string, values []interface{}) error {
+		for index, key := range batchKeys {
+			metric := metricFromHash(values[index])
+			if metric.RouteGroup == "" {
+				continue
+			}
+			bucketUnix, ok := bucketUnixFromKey(key)
+			if !ok {
+				continue
+			}
+			metrics = append(metrics, routeGroupBucketMetric{
+				timestamp: bucketUnix,
+				metric:    metric,
+			})
 		}
-		metrics = append(metrics, routeGroupBucketMetric{
-			timestamp: timestampsByKey[key],
-			metric:    metric,
-		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return metrics, nil
 }
 
-func (s *RedisStore) hgetallMany(ctx context.Context, keys []string) (map[string]interface{}, error) {
-	valuesByKey := make(map[string]interface{}, len(keys))
+func (s *RedisStore) forEachHGETALLBatch(ctx context.Context, keys []string, visit func([]string, []interface{}) error) error {
 	if len(keys) == 0 {
-		return valuesByKey, nil
+		return nil
 	}
-	if batch, ok := s.client.(BatchCommandClient); ok {
-		for start := 0; start < len(keys); start += redisBatchHGETALLLimit {
-			end := start + redisBatchHGETALLLimit
-			if end > len(keys) {
-				end = len(keys)
-			}
-			batchKeys := keys[start:end]
+	if visit == nil {
+		return errors.New("HGETALL batch visitor is required")
+	}
+	batch, supportsBatch := s.client.(BatchCommandClient)
+	for start := 0; start < len(keys); start += redisBatchHGETALLLimit {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := start + redisBatchHGETALLLimit
+		if end > len(keys) {
+			end = len(keys)
+		}
+		batchKeys := keys[start:end]
+		values := make([]interface{}, len(batchKeys))
+		if supportsBatch {
 			commands := make([][]string, 0, len(batchKeys))
 			for _, key := range batchKeys {
 				commands = append(commands, []string{"HGETALL", key})
 			}
-			values, err := batch.DoBatch(ctx, commands...)
+			batchValues, err := batch.DoBatch(ctx, commands...)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			for i, value := range values {
-				if i >= len(batchKeys) {
-					break
+			copy(values, batchValues)
+		} else {
+			for index, key := range batchKeys {
+				value, err := s.client.Do(ctx, "HGETALL", key)
+				if err != nil {
+					return err
 				}
-				valuesByKey[batchKeys[i]] = value
+				values[index] = value
 			}
 		}
-		return valuesByKey, nil
-	}
-	for _, key := range keys {
-		values, err := s.client.Do(ctx, "HGETALL", key)
-		if err != nil {
-			return nil, err
+		if err := visit(batchKeys, values); err != nil {
+			return err
 		}
-		valuesByKey[key] = values
 	}
-	return valuesByKey, nil
+	return nil
 }
 
 func (s *RedisStore) listRouteGroupBucketPointsForApp(ctx context.Context, appID string, window model.Window) ([]model.RouteGroupBucketPoint, error) {
@@ -1109,67 +1117,75 @@ func (s *RedisStore) aggregateAppMetricsFromScopeAtUncached(ctx context.Context,
 		filteredKeys = append(filteredKeys, key)
 	}
 	hgetallStarted := time.Now()
-	valuesByKey, err := s.hgetallMany(ctx, filteredKeys)
-	hgetallElapsed := time.Since(hgetallStarted)
-	if err != nil {
-		return nil, nil, err
-	}
-	metricsByKey := make(map[string]model.RouteGroupMetric, len(filteredKeys))
 	canonicalIDs := make(map[string]struct{})
-	for _, key := range filteredKeys {
-		metric := metricFromHash(valuesByKey[key])
-		metricsByKey[key] = metric
-		for _, appID := range []string{metric.AppID, metric.RegionAppID} {
-			appID = strings.TrimSpace(appID)
-			if appID != "" && appID != "unknown_app" {
-				canonicalIDs[appID] = struct{}{}
-			}
-		}
-	}
-	canonicalStarted := time.Now()
-	canonicalMappings, err := s.resolveCanonicalAppIDs(ctx, sampleStringSet(canonicalIDs, len(canonicalIDs)))
-	canonicalElapsed := time.Since(canonicalStarted)
-	if err != nil {
-		return nil, nil, err
-	}
 	metrics := make(map[string]model.RouteGroupMetric)
 	routeMetrics := make(map[string]map[string]model.RouteGroupMetric)
 	unresolvedAppIDs := make(map[string]struct{})
-	for _, key := range filteredKeys {
-		metric := metricsByKey[key]
-		if metric.AppID == "" || metric.AppID == "unknown_app" {
-			continue
-		}
-		appID := canonicalAppIDFromMappings(metric, canonicalMappings)
-		if isUnresolvedRegionAppID(metric, appID) {
-			addUnresolvedAppID(unresolvedAppIDs, metric.AppID, metric.RegionAppID)
-			continue
-		}
-		current := metrics[appID]
-		current.AppID = appID
-		current.RequestCount += metric.RequestCount
-		current.ErrorCount += metric.ErrorCount
-		current.UpstreamErrorCount += metric.UpstreamErrorCount
-		current.LatencySumMs += metric.LatencySumMs
-		current.LatencyCount += metric.LatencyCount
-		current.EgressBytes += metric.EgressBytes
-		current.TeamID = firstNonEmpty(current.TeamID, metric.TeamID)
-		current.TeamName = firstNonEmpty(current.TeamName, metric.TeamName)
-		current.TeamAlias = firstNonEmpty(current.TeamAlias, metric.TeamAlias)
-		current.Namespace = firstNonEmpty(current.Namespace, metric.Namespace)
-		current.RegionAppID = firstNonEmpty(current.RegionAppID, metric.RegionAppID, alternateRegionAppID(metric, appID))
-		current.AppName = firstNonEmpty(current.AppName, metric.AppName)
-		current.RegionName = firstNonEmpty(current.RegionName, metric.RegionName)
-		metrics[appID] = current
-		if metric.RouteGroup != "" {
-			if routeMetrics[appID] == nil {
-				routeMetrics[appID] = make(map[string]model.RouteGroupMetric)
+	var canonicalElapsed time.Duration
+	err = s.forEachHGETALLBatch(ctx, filteredKeys, func(batchKeys []string, values []interface{}) error {
+		batchMetrics := make([]model.RouteGroupMetric, 0, len(batchKeys))
+		batchCanonicalIDs := make(map[string]struct{})
+		for index := range batchKeys {
+			metric := metricFromHash(values[index])
+			batchMetrics = append(batchMetrics, metric)
+			for _, appID := range []string{metric.AppID, metric.RegionAppID} {
+				appID = strings.TrimSpace(appID)
+				if appID == "" || appID == "unknown_app" {
+					continue
+				}
+				batchCanonicalIDs[appID] = struct{}{}
+				canonicalIDs[appID] = struct{}{}
 			}
-			currentRoute := routeMetrics[appID][metric.RouteGroup]
-			mergeRouteGroupMetric(&currentRoute, metric)
-			currentRoute.RouteGroup = metric.RouteGroup
-			routeMetrics[appID][metric.RouteGroup] = currentRoute
 		}
+		canonicalStarted := time.Now()
+		canonicalMappings, err := s.resolveCanonicalAppIDs(ctx, sampleStringSet(batchCanonicalIDs, len(batchCanonicalIDs)))
+		canonicalElapsed += time.Since(canonicalStarted)
+		if err != nil {
+			return err
+		}
+		for _, metric := range batchMetrics {
+			if metric.AppID == "" || metric.AppID == "unknown_app" {
+				continue
+			}
+			appID := canonicalAppIDFromMappings(metric, canonicalMappings)
+			if isUnresolvedRegionAppID(metric, appID) {
+				addUnresolvedAppID(unresolvedAppIDs, metric.AppID, metric.RegionAppID)
+				continue
+			}
+			current := metrics[appID]
+			current.AppID = appID
+			current.RequestCount += metric.RequestCount
+			current.ErrorCount += metric.ErrorCount
+			current.UpstreamErrorCount += metric.UpstreamErrorCount
+			current.LatencySumMs += metric.LatencySumMs
+			current.LatencyCount += metric.LatencyCount
+			current.EgressBytes += metric.EgressBytes
+			current.TeamID = firstNonEmpty(current.TeamID, metric.TeamID)
+			current.TeamName = firstNonEmpty(current.TeamName, metric.TeamName)
+			current.TeamAlias = firstNonEmpty(current.TeamAlias, metric.TeamAlias)
+			current.Namespace = firstNonEmpty(current.Namespace, metric.Namespace)
+			current.RegionAppID = firstNonEmpty(current.RegionAppID, metric.RegionAppID, alternateRegionAppID(metric, appID))
+			current.AppName = firstNonEmpty(current.AppName, metric.AppName)
+			current.RegionName = firstNonEmpty(current.RegionName, metric.RegionName)
+			metrics[appID] = current
+			if metric.RouteGroup != "" {
+				if routeMetrics[appID] == nil {
+					routeMetrics[appID] = make(map[string]model.RouteGroupMetric)
+				}
+				currentRoute := routeMetrics[appID][metric.RouteGroup]
+				mergeRouteGroupMetric(&currentRoute, metric)
+				currentRoute.RouteGroup = metric.RouteGroup
+				routeMetrics[appID][metric.RouteGroup] = currentRoute
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	hgetallElapsed := time.Since(hgetallStarted) - canonicalElapsed
+	if hgetallElapsed < 0 {
+		hgetallElapsed = 0
 	}
 	s.logAppTrafficAggregationDiagnostics(appTrafficAggregationDiagnostic{
 		scope:            scope,
@@ -1210,35 +1226,37 @@ func (s *RedisStore) aggregateComponentMetricsAt(ctx context.Context, scope mode
 		}
 		filteredKeys = append(filteredKeys, key)
 	}
-	valuesByKey, err := s.hgetallMany(ctx, filteredKeys)
+	metrics := make(map[string]model.RouteGroupMetric)
+	err = s.forEachHGETALLBatch(ctx, filteredKeys, func(batchKeys []string, values []interface{}) error {
+		for index := range batchKeys {
+			metric := metricFromHash(values[index])
+			if metric.ComponentID == "" {
+				continue
+			}
+			current := metrics[metric.ComponentID]
+			current.ComponentID = metric.ComponentID
+			current.ServiceAlias = firstNonEmpty(current.ServiceAlias, metric.ServiceAlias)
+			current.ComponentName = firstNonEmpty(current.ComponentName, metric.ComponentName)
+			current.RequestCount += metric.RequestCount
+			current.ErrorCount += metric.ErrorCount
+			current.UpstreamErrorCount += metric.UpstreamErrorCount
+			current.LatencySumMs += metric.LatencySumMs
+			current.LatencyCount += metric.LatencyCount
+			current.EgressBytes += metric.EgressBytes
+			current.TeamID = firstNonEmpty(current.TeamID, metric.TeamID)
+			current.AppID = firstNonEmpty(current.AppID, metric.AppID)
+			current.TeamName = firstNonEmpty(current.TeamName, metric.TeamName)
+			current.TeamAlias = firstNonEmpty(current.TeamAlias, metric.TeamAlias)
+			current.Namespace = firstNonEmpty(current.Namespace, metric.Namespace)
+			current.RegionAppID = firstNonEmpty(current.RegionAppID, metric.RegionAppID)
+			current.AppName = firstNonEmpty(current.AppName, metric.AppName)
+			current.RegionName = firstNonEmpty(current.RegionName, metric.RegionName)
+			metrics[metric.ComponentID] = current
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	metrics := make(map[string]model.RouteGroupMetric)
-	for _, key := range filteredKeys {
-		metric := metricFromHash(valuesByKey[key])
-		if metric.ComponentID == "" {
-			continue
-		}
-		current := metrics[metric.ComponentID]
-		current.ComponentID = metric.ComponentID
-		current.ServiceAlias = firstNonEmpty(current.ServiceAlias, metric.ServiceAlias)
-		current.ComponentName = firstNonEmpty(current.ComponentName, metric.ComponentName)
-		current.RequestCount += metric.RequestCount
-		current.ErrorCount += metric.ErrorCount
-		current.UpstreamErrorCount += metric.UpstreamErrorCount
-		current.LatencySumMs += metric.LatencySumMs
-		current.LatencyCount += metric.LatencyCount
-		current.EgressBytes += metric.EgressBytes
-		current.TeamID = firstNonEmpty(current.TeamID, metric.TeamID)
-		current.AppID = firstNonEmpty(current.AppID, metric.AppID)
-		current.TeamName = firstNonEmpty(current.TeamName, metric.TeamName)
-		current.TeamAlias = firstNonEmpty(current.TeamAlias, metric.TeamAlias)
-		current.Namespace = firstNonEmpty(current.Namespace, metric.Namespace)
-		current.RegionAppID = firstNonEmpty(current.RegionAppID, metric.RegionAppID)
-		current.AppName = firstNonEmpty(current.AppName, metric.AppName)
-		current.RegionName = firstNonEmpty(current.RegionName, metric.RegionName)
-		metrics[metric.ComponentID] = current
 	}
 	return metrics, nil
 }
@@ -1756,21 +1774,23 @@ func (s *RedisStore) GetSLAHealthAggregate(ctx context.Context, appID string, si
 	for _, minute := range minutes {
 		keys = append(keys, slaHealthBucketKey(appID, parseInt(minute)))
 	}
-	valuesByKey, err := s.hgetallMany(ctx, keys)
+	var aggregate model.SLAHealthAggregate
+	err = s.forEachHGETALLBatch(ctx, keys, func(batchKeys []string, values []interface{}) error {
+		for index := range batchKeys {
+			bucket := slaHealthBucketFromHash(values[index])
+			aggregate.SuccessChecks += bucket.SuccessChecks
+			aggregate.FailureChecks += bucket.FailureChecks
+			aggregate.LatencySumMs += bucket.LatencySumMs
+			if bucket.LastCheckedAt >= aggregate.LastCheckedAt {
+				aggregate.LastCheckedAt = bucket.LastCheckedAt
+				aggregate.LastStatusCode = bucket.LastStatusCode
+				aggregate.LastErrorType = bucket.LastErrorType
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return model.SLAHealthAggregate{}, err
-	}
-	var aggregate model.SLAHealthAggregate
-	for _, key := range keys {
-		bucket := slaHealthBucketFromHash(valuesByKey[key])
-		aggregate.SuccessChecks += bucket.SuccessChecks
-		aggregate.FailureChecks += bucket.FailureChecks
-		aggregate.LatencySumMs += bucket.LatencySumMs
-		if bucket.LastCheckedAt >= aggregate.LastCheckedAt {
-			aggregate.LastCheckedAt = bucket.LastCheckedAt
-			aggregate.LastStatusCode = bucket.LastStatusCode
-			aggregate.LastErrorType = bucket.LastErrorType
-		}
 	}
 	aggregate.TotalChecks = aggregate.SuccessChecks + aggregate.FailureChecks
 	if recent, err := s.latestSLAHealthFailure(ctx, appID); err != nil {

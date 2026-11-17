@@ -175,8 +175,10 @@ func main() {
 			},
 		}),
 	})
+	snapshotGate := &jobs.SnapshotRunGate{}
 	prioritySnapshotJob := jobs.SnapshotJob{
 		Runner:   redisStore.RefreshPriorityRouteGroupSnapshots,
+		Gate:     snapshotGate,
 		Name:     "platform-team-5m",
 		Interval: time.Duration(envInt("NM_SNAPSHOT_REFRESH_SECONDS", 5)) * time.Second,
 		Timeout:  time.Duration(envInt("NM_SNAPSHOT_TIMEOUT_SECONDS", 15)) * time.Second,
@@ -185,6 +187,7 @@ func main() {
 	prioritySnapshotJob.Start(ctx)
 	backgroundSnapshotJob := jobs.SnapshotJob{
 		Runner:   redisStore.RefreshBackgroundRouteGroupSnapshots,
+		Gate:     snapshotGate,
 		Name:     "all-scopes",
 		Interval: time.Duration(envInt("NM_SNAPSHOT_BACKGROUND_REFRESH_SECONDS", 60)) * time.Second,
 		Timeout:  time.Duration(envInt("NM_SNAPSHOT_BACKGROUND_TIMEOUT_SECONDS", 120)) * time.Second,
