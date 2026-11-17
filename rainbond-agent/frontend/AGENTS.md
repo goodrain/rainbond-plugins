@@ -11,7 +11,7 @@
 - **i18n:** react-intl-universal
 - Node.js >= 16.20.0，npm >= 8
 
-> 详细规范见 `docs/GLOBAL_DEVELOPMENT_SPEC.md`（732 行完整版）
+> 详细规范见 `docs/GLOBAL_DEVELOPMENT_SPEC.md`
 > 主项目集成协议见 `docs/PLUGIN_INTEGRATION.md`
 
 ## Key Directories
@@ -37,24 +37,7 @@ src/
 
 `src/moudle.js` 必须命名导出 `plugin`：
 
-```javascript
-import PlatformPage from '@/modules/root'
-import TeamPage from '@/modules/team'
-import ApplicationPage from '@/modules/other'
-import ComponentPage from '@/modules/component'
-import { RainbondRootPagePlugin } from 'xu-demo-data'
-
-export const plugin = new RainbondRootPagePlugin()
-  .setRootPage(PlatformPage)
-  .addOtherPage(ApplicationPage)
-
-plugin.viewPages = {
-  Platform: PlatformPage,
-  Team: TeamPage,
-  Application: ApplicationPage,
-  Component: ComponentPage,
-}
-```
+导出写法见 `src/moudle.js`；多视图集成细节见 `docs/PLUGIN_INTEGRATION.md`。
 
 - **必须** `export const plugin = ...`
 - **禁止** 仅 `default export` 而缺失命名导出
@@ -113,7 +96,7 @@ npm run eslint:fix             # 代码格式化
 
 ## Quality Gates
 
-1. **`npm run build` 必须通过**
+1. **`npm run build` 必须通过**；修改配置与审计功能时运行 `npm run test:configuration`
 2. **产物校验：** 确认 `pluginExports.plugin` 非空（不只是"构建成功"）
 3. **ESLint 检查**
 4. **xu-demo-data 版本** 必须与主项目一致

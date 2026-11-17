@@ -28,6 +28,42 @@ type fakeRedisClient struct {
 	errorsByKey   map[string]error
 }
 
+type orderedHashBatchClient struct {
+	events []string
+}
+
+type directHashClient struct {
+	calls   int
+	failKey string
+}
+
+func (c *directHashClient) Do(_ context.Context, args ...string) (interface{}, error) {
+	c.calls++
+	if len(args) > 1 && args[1] == c.failKey {
+		return nil, errors.New("read failed")
+	}
+	return []interface{}{
+		"route_group", "/api/orders/*",
+		"request_count", "1",
+	}, nil
+}
+
+func (c *orderedHashBatchClient) Do(_ context.Context, args ...string) (interface{}, error) {
+	return nil, nil
+}
+
+func (c *orderedHashBatchClient) DoBatch(_ context.Context, commands ...[]string) ([]interface{}, error) {
+	c.events = append(c.events, "fetch:"+strconv.Itoa(len(commands)))
+	values := make([]interface{}, len(commands))
+	for index := range commands {
+		values[index] = []interface{}{
+			"route_group", "/api/orders/*",
+			"request_count", "1",
+		}
+	}
+	return values, nil
+}
+
 func (f *fakeRedisClient) DoBatch(ctx context.Context, commands ...[]string) ([]interface{}, error) {
 	f.batchCalls = append(f.batchCalls, commands)
 	values := make([]interface{}, 0, len(commands))
@@ -160,6 +196,84 @@ func (f *fakeRedisClient) Do(_ context.Context, args ...string) (interface{}, er
 	}
 }
 
+func TestRedisStoreStreamsHGETALLBatchesToVisitor(t *testing.T) {
+	client := &orderedHashBatchClient{}
+	store := NewRedisStore(client)
+	keys := make([]string, redisBatchHGETALLLimit+1)
+	for index := range keys {
+		keys[index] = "bucket-" + strconv.Itoa(index)
+	}
+
+	err := store.forEachHGETALLBatch(context.Background(), keys, func(batchKeys []string, values []interface{}) error {
+		client.events = append(client.events, "visit:"+strconv.Itoa(len(batchKeys)))
+		if len(values) != len(batchKeys) {
+			t.Fatalf("batch values = %d; want %d", len(values), len(batchKeys))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("forEachHGETALLBatch() unexpected error: %v", err)
+	}
+	want := []string{
+		"fetch:" + strconv.Itoa(redisBatchHGETALLLimit),
+		"visit:" + strconv.Itoa(redisBatchHGETALLLimit),
+		"fetch:1",
+		"visit:1",
+	}
+	if !reflect.DeepEqual(client.events, want) {
+		t.Fatalf("batch events = %#v; want %#v", client.events, want)
+	}
+}
+
+func TestRedisStoreStreamsHGETALLWithoutBatchClient(t *testing.T) {
+	client := &directHashClient{}
+	store := NewRedisStore(client)
+	visited := 0
+	err := store.forEachHGETALLBatch(context.Background(), []string{"bucket-a", "bucket-b"}, func(batchKeys []string, values []interface{}) error {
+		visited += len(batchKeys)
+		if len(values) != len(batchKeys) {
+			t.Fatalf("batch values = %d; want %d", len(values), len(batchKeys))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("forEachHGETALLBatch() unexpected error: %v", err)
+	}
+	if visited != 2 || client.calls != 2 {
+		t.Fatalf("visited/calls = %d/%d; want 2/2", visited, client.calls)
+	}
+
+	client.failKey = "bucket-b"
+	if err := store.forEachHGETALLBatch(context.Background(), []string{"bucket-a", "bucket-b"}, func([]string, []interface{}) error {
+		return nil
+	}); err == nil {
+		t.Fatal("forEachHGETALLBatch() error = nil; want direct read error")
+	}
+}
+
+func TestRedisStoreStreamsHGETALLValidatesVisitorAndContext(t *testing.T) {
+	store := NewRedisStore(&orderedHashBatchClient{})
+	if err := store.forEachHGETALLBatch(context.Background(), nil, nil); err != nil {
+		t.Fatalf("empty forEachHGETALLBatch() unexpected error: %v", err)
+	}
+	if err := store.forEachHGETALLBatch(context.Background(), []string{"bucket-a"}, nil); err == nil {
+		t.Fatal("forEachHGETALLBatch() nil visitor error = nil")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := store.forEachHGETALLBatch(ctx, []string{"bucket-a"}, func([]string, []interface{}) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("forEachHGETALLBatch() context error = %v; want context canceled", err)
+	}
+
+	wantErr := errors.New("stop visiting")
+	if err := store.forEachHGETALLBatch(context.Background(), []string{"bucket-a"}, func([]string, []interface{}) error {
+		return wantErr
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("forEachHGETALLBatch() visitor error = %v; want %v", err, wantErr)
+	}
+}
+
 func TestRedisStoreSaveSLAConfigRegistersEnabledHealthCheck(t *testing.T) {
 	client := &fakeRedisClient{}
 	store := NewRedisStore(client)
@@ -189,6 +303,64 @@ func TestRedisStoreSaveSLAConfigRegistersEnabledHealthCheck(t *testing.T) {
 	}
 	if !sawRegister {
 		t.Fatalf("expected SLA app registration, calls=%#v", client.calls)
+	}
+}
+
+func TestRedisStoreListsAndDeletesSLAHealthConfigs(t *testing.T) {
+	client := &fakeRedisClient{}
+	store := NewRedisStore(client)
+	store.now = func() time.Time { return time.Unix(1710000000, 0) }
+
+	if err := store.SaveSLAConfig(context.Background(), model.SLAConfig{
+		AppID:   "app-a",
+		Enabled: true,
+		URL:     "https://example.com/healthz",
+	}); err != nil {
+		t.Fatalf("SaveSLAConfig() unexpected error: %v", err)
+	}
+	configs, err := store.ListSLAHealthConfigs(context.Background())
+	if err != nil {
+		t.Fatalf("ListSLAHealthConfigs() unexpected error: %v", err)
+	}
+	if len(configs) != 1 || configs[0].AppID != "app-a" || !configs[0].Enabled {
+		t.Fatalf("health configs = %#v; want enabled app-a", configs)
+	}
+
+	if err := store.DeleteSLAConfig(context.Background(), "app-a"); err != nil {
+		t.Fatalf("DeleteSLAConfig() unexpected error: %v", err)
+	}
+	if _, ok := client.sets[slaConfigKey("app-a")]; ok {
+		t.Fatalf("SLA config still exists after delete: %#v", client.sets)
+	}
+	if setContains(client.sets[slaHealthAppsKey()], "app-a") {
+		t.Fatalf("SLA health registry still contains app-a: %#v", client.sets)
+	}
+	if err := store.DeleteSLAConfig(context.Background(), ""); err == nil {
+		t.Fatal("DeleteSLAConfig() empty app id error = nil")
+	}
+}
+
+func TestRedisStoreResolveRouteUsesStoredMappingAndComponentFallback(t *testing.T) {
+	client := &fakeRedisClient{
+		sets: map[string]interface{}{
+			routeMappingKey("route-a"): `{"route_id":"route-a","app_id":"app-a"}`,
+		},
+	}
+	store := NewRedisStore(client)
+
+	mapping, err := store.ResolveRoute(context.Background(), "route-a", "component-a")
+	if err != nil {
+		t.Fatalf("ResolveRoute() unexpected error: %v", err)
+	}
+	if mapping.RouteID != "route-a" || mapping.AppID != "app-a" || mapping.ComponentID != "component-a" {
+		t.Fatalf("route mapping = %#v; want stored mapping with component fallback", mapping)
+	}
+	direct, err := store.ResolveRoute(context.Background(), "", "component-b")
+	if err != nil || direct.ComponentID != "component-b" {
+		t.Fatalf("ResolveRoute() direct component = %#v, %v", direct, err)
+	}
+	if _, err := store.ResolveRoute(context.Background(), "missing", "component-c"); err == nil {
+		t.Fatal("ResolveRoute() missing mapping error = nil")
 	}
 }
 
@@ -907,6 +1079,47 @@ func TestRedisStoreListRouteGroupsNormalizesNullSnapshotToEmptyList(t *testing.T
 	}
 	if len(items) != 0 {
 		t.Fatalf("items length = %d; want 0", len(items))
+	}
+}
+
+func TestRedisStoreAggregateComponentMetricsStreamsBucketBatches(t *testing.T) {
+	scope := model.AggregateScope{Kind: model.ScopeComponent, ID: "component-a"}
+	client := &fakeRedisClient{
+		zrangeByKey: map[string][]interface{}{
+			routeGroupBucketIndexKey(scope): {
+				"nm:component:component-a:5m:route-group:_api_orders:bucket:1710000005",
+				"nm:component:component-a:5m:route-group:_api_pay:bucket:1710000006",
+			},
+		},
+		hashByKey: map[string][]interface{}{
+			"nm:component:component-a:5m:route-group:_api_orders:bucket:1710000005": {
+				"route_group", "/api/orders/*",
+				"request_count", "4",
+				"error_count", "1",
+				"component_id", "component-a",
+				"service_alias", "orders",
+			},
+			"nm:component:component-a:5m:route-group:_api_pay:bucket:1710000006": {
+				"route_group", "/api/pay/*",
+				"request_count", "6",
+				"error_count", "2",
+				"component_id", "component-a",
+				"service_alias", "orders",
+			},
+		},
+	}
+	store := NewRedisStore(client)
+
+	metrics, err := store.aggregateComponentMetricsAt(context.Background(), scope, model.Window5m, time.Unix(1710000010, 0))
+	if err != nil {
+		t.Fatalf("aggregateComponentMetricsAt() unexpected error: %v", err)
+	}
+	metric := metrics["component-a"]
+	if metric.RequestCount != 10 || metric.ErrorCount != 3 || metric.ServiceAlias != "orders" {
+		t.Fatalf("component metric = %#v; want streamed aggregate 10 requests/3 errors", metric)
+	}
+	if len(client.batchCalls) != 1 || len(client.batchCalls[0]) != 2 {
+		t.Fatalf("HGETALL batches = %#v; want one two-command batch", client.batchCalls)
 	}
 }
 

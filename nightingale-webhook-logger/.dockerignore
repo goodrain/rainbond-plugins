@@ -1,0 +1,4 @@
+.git
+.gitignore
+coverage.out
+nightingale-webhook-logger

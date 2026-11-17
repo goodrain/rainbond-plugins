@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,5 +124,52 @@ func TestSnapshotJobRunOnceLogsCycleResult(t *testing.T) {
 	}
 	if entry := hook.LastEntry(); entry == nil || entry.Message != "route group snapshot cycle completed with errors" {
 		t.Fatalf("error log entry = %#v", entry)
+	}
+}
+
+func TestSnapshotJobsWithSharedGateDoNotOverlap(t *testing.T) {
+	gate := &SnapshotRunGate{}
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	firstDone := make(chan error, 1)
+	var secondCalls atomic.Int32
+
+	first := SnapshotJob{
+		Gate: gate,
+		Runner: func(context.Context) error {
+			close(firstStarted)
+			<-releaseFirst
+			return nil
+		},
+	}
+	second := SnapshotJob{
+		Gate: gate,
+		Runner: func(context.Context) error {
+			secondCalls.Add(1)
+			return nil
+		},
+	}
+
+	go func() {
+		firstDone <- first.RunOnce(context.Background())
+	}()
+	<-firstStarted
+
+	if err := second.RunOnce(context.Background()); err != nil {
+		t.Fatalf("second RunOnce() unexpected error while gate is held: %v", err)
+	}
+	if got := secondCalls.Load(); got != 0 {
+		t.Fatalf("second runner calls while first cycle is active = %d; want 0", got)
+	}
+
+	close(releaseFirst)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first RunOnce() unexpected error: %v", err)
+	}
+	if err := second.RunOnce(context.Background()); err != nil {
+		t.Fatalf("second RunOnce() after release unexpected error: %v", err)
+	}
+	if got := secondCalls.Load(); got != 1 {
+		t.Fatalf("second runner calls after gate release = %d; want 1", got)
 	}
 }
