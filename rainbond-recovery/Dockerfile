@@ -1,12 +1,16 @@
-# 构建阶段
-FROM golang:1.24-alpine AS builder
+# 固定交叉编译工具版本，Go 和 C 编译器均在构建机的原生架构上运行。
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.8.0@sha256:add602d55daca18914838a78221f6bbe4284114b452c86a48f96d59aeb00f5c6 AS xx
+
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+
+COPY --from=xx / /
 
 # CI 在海外 runner 上传入空值，保留镜像自带的 Alpine 官方源。
 ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
 RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
-# 安装构建依赖（包含 gcc 用于 CGO）
-RUN apk add --no-cache git ca-certificates tzdata gcc musl-dev
+# 安装原生 C 编译器和链接器，目标平台的 C 库在下载 Go 模块后安装。
+RUN apk add --no-cache git ca-certificates tzdata clang lld
 
 WORKDIR /app
 
@@ -20,12 +24,16 @@ ENV GOPROXY=${GOPROXY} \
 COPY go.mod go.sum* ./
 RUN go mod download
 
+# 两种架构共享模块下载层，随后分别配置目标平台的 C 库。
+ARG TARGETPLATFORM
+RUN xx-apk add --no-cache gcc musl-dev
+
 # 复制源代码
 COPY . .
 
 # 构建二进制文件（启用 CGO 以支持 SQLite）
-# 注意：在 Alpine 容器中构建时，不需要显式指定 GOARCH，避免交叉编译问题
-RUN CGO_ENABLED=1 go build -ldflags="-w -s" -o /disaster-backup-plugin ./cmd/main.go
+RUN CGO_ENABLED=1 xx-go build -ldflags="-w -s" -o /disaster-backup-plugin ./cmd/main.go \
+    && xx-verify /disaster-backup-plugin
 
 # 运行阶段
 FROM alpine:3.19

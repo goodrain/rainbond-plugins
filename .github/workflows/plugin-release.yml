@@ -182,6 +182,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
+          cache-from: |
+            type=gha,version=2,scope=plugin-${{ needs.resolve.outputs.plugin }}-backend
+            type=gha,version=2,scope=plugin-${{ needs.resolve.outputs.plugin }}-backend-amd64
+            type=gha,version=2,scope=plugin-${{ needs.resolve.outputs.plugin }}-backend-arm64
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ needs.resolve.outputs.plugin }}-backend,ignore-error=true,timeout=5m
           build-args: |
             VERSION=${{ needs.resolve.outputs.version }}
             # GitHub runners are outside China: use upstream mirrors there.
@@ -214,6 +219,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
+          cache-from: |
+            type=gha,version=2,scope=plugin-${{ needs.resolve.outputs.plugin }}-frontend
+            type=gha,version=2,scope=plugin-${{ needs.resolve.outputs.plugin }}-frontend-amd64
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ needs.resolve.outputs.plugin }}-frontend,ignore-error=true,timeout=5m
           tags: ${{ needs.resolve.outputs.frontend_image }}
           labels: |
             org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}

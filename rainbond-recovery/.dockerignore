@@ -13,6 +13,9 @@
 *.a
 *.so
 
+# The frontend is built and packaged separately from this backend image.
+ui/
+
 # Test files
 *_test.go
 test/

@@ -7,8 +7,9 @@
 PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scripts/plugin-ci/changed_plugins.py`：
 
 - 插件目录下有文件改动，或它在 `plugin-catalog.json` 里的条目有改动，就算改到了这个插件。
-- `backend.enabled` 的插件：对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`，分别构建 amd64 和 arm64 镜像，并用 `backend.smoke_command` 各启动一次容器（arm64 用 QEMU 模拟运行）。
-- 无 CGO 依赖的后端 Dockerfile 在构建机的架构上交叉编译（`FROM --platform=$BUILDPLATFORM` 加上 `GOARCH=$TARGETARCH`），避免在模拟环境里跑整个 Go 编译。GPU 和灾备恢复后端依赖 CGO SQLite，使用目标平台的 Go 和 C 编译器构建，arm64 在 amd64 runner 上通过 QEMU 执行。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
+- `backend.enabled` 的插件：对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`。校验通过后，amd64 和 arm64 的镜像构建拆成两个并行任务，并用 `backend.smoke_command` 各启动一次容器（arm64 的容器启动检查使用 QEMU）。
+- 后端 Dockerfile 的编译阶段在构建机自身的架构上执行（`FROM --platform=$BUILDPLATFORM`）。纯 Go 后端使用 `GOARCH=$TARGETARCH`；GPU 和灾备恢复后端依赖 CGO SQLite，使用 `tonistiigi/xx` 配置目标平台的头文件、库和 C 编译参数，再通过 `xx-go` 交叉编译并检查产物架构，避免在 QEMU 中运行整个 Go/C 编译过程。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
+- Docker 构建通过 GitHub Actions cache v2 持久保存镜像层和模块下载层，缓存按插件、前后端和独立构建的 CPU 架构区分，并使用 `mode=max` 保留编译阶段。main 分支提交后的检查任务会预热缓存，后续 tag 发版可以读取这些缓存。源码变化会使对应编译层失效，这不等同于持久保存 Go 的增量编译缓存；首次构建或依赖变化仍需要下载和编译。缓存写入失败不会使构建失败。
 - `frontend.enabled` 的插件：用发版同一个脚本安装依赖、构建、打包，构建前端镜像并检查它能返回入口文件（`/static/main.js`，spa 类型检查 `/`）。如果 `package.json` 里定义了 `lint` 或 `test`，也会运行。
 - 改动了 `build/`、`scripts/`、`tests/`、`docker/` 或 `.github/` 时，还会跑 `tests/plugin-ci` 和 `tests/plugin-frontend`。
 - 最后一个任务 `plugin-pr-check` 汇总以上结果。合并前必需检查只需要设置这一个。
@@ -31,6 +32,8 @@ git push origin rainbond-observability/v2.3.0
 3. **images**：构建 amd64 和 arm64 两个架构的镜像，推到 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins`：
    - 后端：`rbd-plugins/<backend.image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`。
    - 前端：`rbd-plugins/<插件 id>:<版本>`，比如 `rainbond-observability:2.3.0`。
+
+   后端镜像会同时读取 main 分支 PR 检查产生的 amd64、arm64 缓存；前端镜像和独立前端构建共用对应插件的缓存。不同 tag 的缓存受 GitHub 的分支访问规则限制，因此不能只依赖上一次 tag 的缓存。
 
    第一次运行时，如果同名版本的镜像已经存在，发版会失败，不会覆盖已发布的版本。镜像推送后检查两个架构是否齐全，然后分别在 amd64 和 arm64 上启动容器做冒烟检查。arm64 用 QEMU 模拟运行，因为私有仓库不能免费使用 GitHub 的 arm64 机器。冒烟检查的内容：后端运行 `smoke_command`，前端检查 `/healthz` 和入口文件。
 

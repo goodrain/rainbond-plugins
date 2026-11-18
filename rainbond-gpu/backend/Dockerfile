@@ -1,7 +1,12 @@
 # Multi-stage build for rainbond-gpu
 
-# Stage 1: Build
-FROM golang:1.24-alpine AS builder
+# Cross-compilation helpers are pinned so compiler setup is reproducible.
+FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.8.0@sha256:add602d55daca18914838a78221f6bbe4284114b452c86a48f96d59aeb00f5c6 AS xx
+
+# Run Go and the C compiler natively, including when targeting ARM64.
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+
+COPY --from=xx / /
 
 # CI overrides these with upstream sources on GitHub-hosted runners.
 ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
@@ -9,8 +14,8 @@ ARG GOPROXY=https://goproxy.cn,direct
 
 RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
-# Install build dependencies (gcc, musl-dev for CGO, sqlite-dev for go-sqlite3)
-RUN apk add --no-cache git make gcc musl-dev sqlite-dev
+# Clang/LLD execute on the build machine; target C libraries are installed below.
+RUN apk add --no-cache git make clang lld
 
 # Set working directory
 WORKDIR /workspace
@@ -21,15 +26,19 @@ COPY go.mod go.sum ./
 # Download dependencies
 RUN GOPROXY=${GOPROXY} go mod download
 
+# Keep module downloads shared by both targets before selecting the C sysroot.
+ARG TARGETPLATFORM
+RUN xx-apk add --no-cache gcc musl-dev sqlite-dev
+
 # Copy source code
 COPY . .
 
-# Build on the target platform so go-sqlite3 uses its native C compiler.
-# Buildx runs the arm64 builder under QEMU on amd64 runners.
-RUN CGO_ENABLED=1 GOOS=linux go build \
+# xx-go configures Go and Clang for the target while preserving SQLite CGO.
+RUN CGO_ENABLED=1 xx-go build \
     -ldflags="-w -s" \
     -o /workspace/bin/rainbond-gpu \
-    ./cmd/server/main.go
+    ./cmd/server/main.go \
+    && xx-verify /workspace/bin/rainbond-gpu
 
 # Stage 2: Runtime
 FROM alpine:3.18

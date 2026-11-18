@@ -1,7 +1,8 @@
 name: Plugin PR Check
 
 # Checks only the plugins a change touches (see scripts/plugin-ci/changed_plugins.py):
-#   backend  - gofmt on changed files, go vet, go test, go build, docker build + smoke
+#   backend  - gofmt on changed files, go vet, go test, go build
+#   backend-image - parallel amd64/arm64 Docker build + smoke, with persistent cache
 #   frontend - dependency install + build + package (same script as the image build),
 #              plus the package's own lint/test scripts when it defines them
 #   infra    - repository script and workflow tests when build/, scripts/, tests/,
@@ -139,35 +140,54 @@ jobs:
         working-directory: ${{ matrix.directory }}
         run: go build ./...
 
+  backend-image:
+    name: backend image (${{ matrix.target.plugin }}, ${{ matrix.arch }})
+    needs: [detect, backend]
+    if: needs.detect.outputs.has_backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.detect.outputs.backend) }}
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'arm64'
       - uses: docker/setup-buildx-action@v3
 
-      # Build and start the image for both release architectures; arm64 runs
-      # under QEMU. GitHub runners are outside China, so the Dockerfile's
-      # mirror build args are pointed at upstream (Dockerfiles that do not
-      # declare them ignore them).
-      - name: docker build and smoke (amd64, arm64)
+      # build-push-action supplies the runtime authentication for the GHA cache.
+      # Separate architectures must not overwrite each other's cache.
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.target.directory }}
+          file: ${{ matrix.target.directory }}/${{ matrix.target.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          build-args: |
+            ALPINE_MIRROR=
+            GOPROXY=https://proxy.golang.org,direct
+          tags: ${{ matrix.target.image_name }}:pr-check-${{ matrix.arch }}
+          cache-from: |
+            type=gha,version=2,scope=plugin-${{ matrix.target.plugin }}-backend-${{ matrix.arch }}
+            type=gha,version=2,scope=plugin-${{ matrix.target.plugin }}-backend
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ matrix.target.plugin }}-backend-${{ matrix.arch }},ignore-error=true,timeout=5m
+
+      - name: Smoke backend image
         env:
-          DIRECTORY: ${{ matrix.directory }}
-          DOCKERFILE: ${{ matrix.dockerfile }}
-          IMAGE: ${{ matrix.image_name }}
-          SMOKE: ${{ matrix.smoke_command }}
+          PLATFORM: linux/${{ matrix.arch }}
+          IMAGE: ${{ matrix.target.image_name }}:pr-check-${{ matrix.arch }}
+          SMOKE: ${{ matrix.target.smoke_command }}
         run: |
           set -euo pipefail
-          for platform in linux/amd64 linux/arm64; do
-            echo "::group::${platform}"
-            tag="${IMAGE}:pr-check-${platform##*/}"
-            docker buildx build --load \
-              --platform "${platform}" \
-              --build-arg ALPINE_MIRROR= \
-              --build-arg GOPROXY=https://proxy.golang.org,direct \
-              -f "${DIRECTORY}/${DOCKERFILE}" -t "${tag}" "${DIRECTORY}"
-            if [[ -n "${SMOKE}" ]]; then
-              read -r -a cmd <<<"${SMOKE}"
-              docker run --rm --platform "${platform}" --entrypoint "${cmd[0]}" "${tag}" "${cmd[@]:1}"
-            fi
-            echo "::endgroup::"
-          done
+          if [[ -n "${SMOKE}" ]]; then
+            read -r -a cmd <<<"${SMOKE}"
+            docker run --rm --platform "${PLATFORM}" --entrypoint "${cmd[0]}" "${IMAGE}" "${cmd[@]:1}"
+          fi
 
   frontend:
     name: frontend (${{ matrix.plugin }})
@@ -199,12 +219,26 @@ jobs:
             --request-id "pr-check-${GITHUB_RUN_ID}" \
             --destination "${RUNNER_TEMP}/frontend-stage"
 
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/frontend-stage
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: plugin-frontend:pr-check
+          cache-from: |
+            type=gha,version=2,scope=plugin-${{ matrix.plugin }}-frontend-amd64
+            type=gha,version=2,scope=plugin-${{ matrix.plugin }}-frontend
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ matrix.plugin }}-frontend-amd64,ignore-error=true,timeout=5m
+
       - name: Frontend image smoke
         env:
           ENTRY_PATH: ${{ matrix.entry_path }}
         run: |
           set -euo pipefail
-          docker build -t plugin-frontend:pr-check "${RUNNER_TEMP}/frontend-stage"
           ./scripts/plugin-ci/smoke-frontend-image.sh plugin-frontend:pr-check "${ENTRY_PATH}"
 
       - name: Lint and unit tests (when defined)
@@ -225,7 +259,7 @@ jobs:
 
   plugin-pr-check:
     name: plugin-pr-check
-    needs: [detect, infra, backend, frontend]
+    needs: [detect, infra, backend, backend-image, frontend]
     if: always()
     runs-on: ubuntu-latest
     steps:

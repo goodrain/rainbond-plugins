@@ -116,6 +116,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
+          cache-from: |
+            type=gha,version=2,scope=plugin-${{ steps.resolve.outputs.plugin_id }}-frontend
+            type=gha,version=2,scope=plugin-${{ steps.resolve.outputs.plugin_id }}-frontend-amd64
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ steps.resolve.outputs.plugin_id }}-frontend,ignore-error=true,timeout=5m
           tags: ${{ steps.resolve.outputs.image }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
