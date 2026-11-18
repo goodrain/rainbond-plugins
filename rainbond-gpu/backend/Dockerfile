@@ -3,8 +3,11 @@
 # Stage 1: Build
 FROM golang:1.24-alpine AS builder
 
-# Replace Alpine repository with China mirror for faster package downloads
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
+# CI overrides these with upstream sources on GitHub-hosted runners.
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+ARG GOPROXY=https://goproxy.cn,direct
+
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
 # Install build dependencies (gcc, musl-dev for CGO, sqlite-dev for go-sqlite3)
 RUN apk add --no-cache git make gcc musl-dev sqlite-dev
@@ -15,26 +18,25 @@ WORKDIR /workspace
 # Copy go mod files
 COPY go.mod go.sum ./
 
-# Set Go proxy for faster downloads in China
-ENV GOPROXY=https://goproxy.cn,direct
-
 # Download dependencies
-RUN go mod download
+RUN GOPROXY=${GOPROXY} go mod download
 
 # Copy source code
 COPY . .
 
-# Build the application (CGO_ENABLED=1 required for go-sqlite3)
-RUN CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build \
+# Build on the target platform so go-sqlite3 uses its native C compiler.
+# Buildx runs the arm64 builder under QEMU on amd64 runners.
+RUN CGO_ENABLED=1 GOOS=linux go build \
     -ldflags="-w -s" \
     -o /workspace/bin/rainbond-gpu \
     ./cmd/server/main.go
 
 # Stage 2: Runtime
-FROM docker.m.daocloud.io/alpine:3.18
+FROM alpine:3.18
 
-# Replace Alpine repository with China mirror
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
 # Install runtime dependencies (sqlite-libs required for go-sqlite3; libcap
 # grants the non-root process permission to bind the Webhook HTTPS port 443)
@@ -52,11 +54,9 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /workspace/bin/rainbond-gpu /app/rainbond-gpu
-COPY tls/tls.crt /app/tls/tls.crt
-COPY tls/tls.key /app/tls/tls.key
 
-# Create data directory for SQLite
-RUN mkdir -p /app/data && chown -R rainbond:rainbond /app
+# TLS certificates are mounted from the Kubernetes Secret at /app/tls.
+RUN mkdir -p /app/data /app/tls && chown -R rainbond:rainbond /app
 
 # Keep the runtime non-root while allowing only privileged-port binding.
 RUN setcap 'cap_net_bind_service=+ep' /app/rainbond-gpu

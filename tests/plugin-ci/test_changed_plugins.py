@@ -34,10 +34,21 @@ class BuildMatrixTest(unittest.TestCase):
         self.assertEqual(result["backend"][0]["go_files"], [])
 
     def test_plugin_without_backend_entry_only_gets_frontend(self):
-        result = changed_plugins.build_matrix(["rainbond-gpu/frontend/src/a.js"], CATALOG)
-        self.assertEqual(result["plugins"], ["rainbond-gpu"])
+        result = changed_plugins.build_matrix(["rainbond-hub/ui/src/a.js"], CATALOG)
+        self.assertEqual(result["plugins"], ["rainbond-hub"])
         self.assertEqual(result["backend"], [])
-        self.assertEqual([f["plugin"] for f in result["frontend"]], ["rainbond-gpu"])
+        self.assertEqual([f["plugin"] for f in result["frontend"]], ["rainbond-hub"])
+
+    def test_gpu_release_selects_backend_and_frontend(self):
+        result = changed_plugins.build_matrix([], CATALOG, extra_plugins={"rainbond-gpu"})
+        self.assertEqual(result["plugins"], ["rainbond-gpu"])
+        self.assertEqual(len(result["backend"]), 1)
+        backend = result["backend"][0]
+        self.assertEqual(backend["directory"], "rainbond-gpu/backend")
+        self.assertEqual(backend["image_name"], "rainbond-gpu-backend")
+        self.assertEqual(backend["smoke_command"], "/app/rainbond-gpu -h")
+        self.assertEqual(result["frontend"][0]["directory"], "rainbond-gpu/frontend")
+        self.assertTrue(CATALOG["rainbond-gpu"]["release"]["enabled"])
 
     def test_plugin_without_frontend(self):
         result = changed_plugins.build_matrix(["rainbond-kb/main.go"], CATALOG)

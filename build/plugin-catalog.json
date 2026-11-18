@@ -82,6 +82,17 @@
         "package_manager": "yarn",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "backend": {
+        "enabled": true,
+        "language": "go",
+        "directory": "rainbond-gpu/backend",
+        "dockerfile": "Dockerfile",
+        "image_name": "rainbond-gpu-backend",
+        "smoke_command": "/app/rainbond-gpu -h"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-hub": {

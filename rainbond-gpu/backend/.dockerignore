@@ -36,6 +36,9 @@ data/
 *.sqlite
 *.sqlite3
 
+# TLS certificates are supplied by the deployment Secret.
+tls/
+
 # Logs
 *.log
 
