@@ -50,6 +50,26 @@ class BuildMatrixTest(unittest.TestCase):
         self.assertEqual(result["frontend"][0]["directory"], "rainbond-gpu/frontend")
         self.assertTrue(CATALOG["rainbond-gpu"]["release"]["enabled"])
 
+    def test_recovery_and_security_releases_select_backend_and_frontend(self):
+        cases = [
+            ("rainbond-recovery", "rainbond-recovery", "rainbond-recovery/ui",
+             "/app/disaster-backup-plugin -h"),
+            ("rainbond-security-center", "rainbond-security-center/backend",
+             "rainbond-security-center/ui", "/bin/plugin -h"),
+        ]
+        for plugin, backend_dir, frontend_dir, smoke_command in cases:
+            with self.subTest(plugin=plugin):
+                result = changed_plugins.build_matrix([], CATALOG, extra_plugins={plugin})
+                self.assertEqual(result["plugins"], [plugin])
+                self.assertEqual(len(result["backend"]), 1)
+                self.assertEqual(len(result["frontend"]), 1)
+                backend = result["backend"][0]
+                self.assertEqual(backend["directory"], backend_dir)
+                self.assertEqual(backend["image_name"], f"{plugin}-backend")
+                self.assertEqual(backend["smoke_command"], smoke_command)
+                self.assertEqual(result["frontend"][0]["directory"], frontend_dir)
+                self.assertTrue(CATALOG[plugin]["release"]["enabled"])
+
     def test_plugin_without_frontend(self):
         result = changed_plugins.build_matrix(["rainbond-kb/main.go"], CATALOG)
         self.assertEqual(result["plugins"], ["rainbond-kb"])

@@ -1,6 +1,10 @@
 # 构建阶段
 FROM golang:1.24-alpine AS builder
 
+# CI 在海外 runner 上传入空值，保留镜像自带的 Alpine 官方源。
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
+
 # 安装构建依赖（包含 gcc 用于 CGO）
 RUN apk add --no-cache git ca-certificates tzdata gcc musl-dev
 
@@ -8,7 +12,7 @@ WORKDIR /app
 
 # 配置 Go 模块代理，避免构建时直连 proxy.golang.org 超时
 ARG GOPROXY=https://goproxy.cn,direct
-ARG GOSUMDB=sum.golang.google.cn
+ARG GOSUMDB=sum.golang.org
 ENV GOPROXY=${GOPROXY} \
     GOSUMDB=${GOSUMDB}
 
@@ -25,6 +29,9 @@ RUN CGO_ENABLED=1 go build -ldflags="-w -s" -o /disaster-backup-plugin ./cmd/mai
 
 # 运行阶段
 FROM alpine:3.19
+
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
 # 安装运行时依赖
 RUN apk add --no-cache ca-certificates tzdata curl mysql-client

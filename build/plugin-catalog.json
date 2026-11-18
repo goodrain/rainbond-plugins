@@ -151,6 +151,17 @@
         "package_manager": "yarn",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "backend": {
+        "enabled": true,
+        "language": "go",
+        "directory": "rainbond-recovery",
+        "dockerfile": "Dockerfile",
+        "image_name": "rainbond-recovery-backend",
+        "smoke_command": "/app/disaster-backup-plugin -h"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-security-center": {
@@ -164,6 +175,17 @@
         "package_manager": "yarn",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "backend": {
+        "enabled": true,
+        "language": "go",
+        "directory": "rainbond-security-center/backend",
+        "dockerfile": "Dockerfile",
+        "image_name": "rainbond-security-center-backend",
+        "smoke_command": "/bin/plugin -h"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-sourcescan": {
