@@ -167,6 +167,43 @@ def wait_for_plugin(client, region_name, plugin, deadline, sleep=time.sleep):
     raise RainbondError(f"platform plugin {plugin} is not RUNNING: {last}")
 
 
+def wait_for_components(client, ctx, targets, deadline, sleep=time.sleep):
+    """Do not let a healthy old pod or aggregate plugin state hide an active rollout."""
+    last = None
+    known_statuses = {"running", "upgrade", "starting", "building", "waiting", "abnormal",
+                      "some_abnormal", "closed", "undeploy", "stopping", "unknown"}
+    while True:
+        try:
+            components = client.call("rainbond_get_app_health_overview", ctx).get("components") or []
+        except RainbondError as exc:
+            if not exc.retryable:
+                raise
+            last = "component health read temporarily unavailable"
+            log(f"warning: {last}; retrying within the deployment deadline")
+        else:
+            states = {}
+            for role, service_id in targets.items():
+                matches = [item for item in components
+                           if isinstance(item, dict) and item.get("service_id") == service_id]
+                item = matches[0] if len(matches) == 1 else {}
+                status = str(item.get("status") or "unknown").lower()
+                states[role] = {"status": status if status in known_statuses else "unknown",
+                                "critical_blocker": bool(item.get("critical_blocker"))}
+            if states != last:
+                log(f"target component health: {states}")
+            last = states
+            if states and all(state["status"] == "running" and not state["critical_blocker"]
+                              for state in states.values()):
+                return states
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(10, remaining))
+        if time.monotonic() >= deadline:
+            break
+    raise RainbondError(f"target components are not running: {last}")
+
+
 def staging_context(target):
     return {
         "team_name": target["team_name"],
@@ -257,6 +294,8 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     log(f"waiting for platform plugin {plugin} to report RUNNING")
     plugin_state = wait_for_plugin(client, ctx["region_name"], plugin, deadline, sleep=sleep)
     log(f"plugin status: {plugin_state.get('status')}")
+
+    wait_for_components(client, ctx, {role: service_id for role, service_id, _ in events}, deadline, sleep=sleep)
 
     existing = find_snapshot(client, ctx, version)
     if existing:

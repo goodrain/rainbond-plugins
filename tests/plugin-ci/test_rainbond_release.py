@@ -91,6 +91,10 @@ def happy_answers():
         "rainbond_change_component_image": {"app_id": 12},
         "rainbond_build_component": [{"event_id": "ev-backend"}, {"event_id": "ev-frontend"}],
         "rainbond_wait_for_build_completion": [{"status": "running"}, {"status": "success"}],
+        "rainbond_get_app_health_overview": {"components": [
+            {"service_id": "svc-backend", "status": "running", "critical_blocker": None},
+            {"service_id": "svc-frontend", "status": "running", "critical_blocker": None},
+        ]},
         "rainbond_list_platform_plugins": [
             {"items": [{"plugin_id": "rainbond-observability", "installed": True, "status": "STARTING"}]},
             {"items": [{"plugin_id": "rainbond-observability", "installed": True, "status": "RUNNING"}]},
@@ -218,6 +222,116 @@ class DeployStagingTest(unittest.TestCase):
         self.assertEqual(names.count("rainbond_build_component"), 2)
         self.assertEqual(names.count("rainbond_create_app_version_snapshot"), 1)
         self.assertEqual(names.count("rainbond_list_platform_plugins"), 3)
+
+    def test_aggregate_running_cannot_snapshot_upgrading_target(self):
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
+        health = answers["rainbond_get_app_health_overview"]
+        health["app_status"] = "running"
+        health["components"][0]["status"] = "upgrade"
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "components.*not running"):
+                rainbond_release.deploy_staging(
+                    self.client(server), "rainbond-observability", "2.3.0",
+                    {"backend": "b", "frontend": "f"}, timeout=25, sleep=clock.sleep,
+                )
+        names = [name for name, _ in server.calls]
+        self.assertNotIn("rainbond_create_app_version_snapshot", names)
+        self.assertNotIn("rainbond_list_app_version_snapshots", names)
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 3)
+        self.assertEqual(clock.sleeps, [10, 10, 5])
+
+    def test_target_health_recovers_before_snapshot_without_redeploy(self):
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
+        ready = answers["rainbond_get_app_health_overview"]
+        ready["components"].append({"service_id": "unrelated", "status": "abnormal", "critical_blocker": True})
+        upgrading = {"components": [
+            {"service_id": "svc-backend", "status": "upgrade", "critical_blocker": None},
+            {"service_id": "svc-frontend", "status": "running", "critical_blocker": None},
+        ]}
+        answers["rainbond_get_app_health_overview"] = [upgrading, ready]
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            version_id = rainbond_release.deploy_staging(
+                self.client(server), "rainbond-observability", "2.3.0",
+                {"backend": "b", "frontend": "f"}, timeout=25, sleep=clock.sleep,
+            )
+        self.assertEqual(version_id, 99)
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 2)
+        self.assertEqual(names.count("rainbond_change_component_image"), 2)
+        self.assertEqual(names.count("rainbond_build_component"), 2)
+        self.assertEqual(names.count("rainbond_create_app_version_snapshot"), 1)
+        health_calls = [args for name, args in server.calls if name == "rainbond_get_app_health_overview"]
+        self.assertEqual(health_calls, [{"team_name": "plugins", "region_name": "rainbond", "app_id": 12}] * 2)
+        self.assertEqual(clock.sleeps, [10])
+
+    def test_unhealthy_missing_unknown_or_blocked_target_cannot_snapshot(self):
+        for component in [None, {"service_id": "svc-backend", "status": "abnormal"},
+                          {"service_id": "svc-backend", "status": "unknown"},
+                          {"service_id": "svc-backend", "status": "unexpected-status"},
+                          {"service_id": "svc-backend", "status": "running", "critical_blocker": {"reason": "probe_failed"}}]:
+            with self.subTest(component=component):
+                answers = happy_answers()
+                answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+                answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
+                answers["rainbond_get_app_health_overview"] = {"components": [
+                    {"service_id": "svc-frontend", "status": "running"},
+                ] + ([component] if component else [])}
+                server = FakeServer(answers)
+                clock = FakeClock()
+                with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "components.*not running"):
+                        rainbond_release.deploy_staging(
+                            self.client(server), "rainbond-observability", "2.3.0",
+                            {"backend": "b", "frontend": "f"}, timeout=25, sleep=clock.sleep,
+                        )
+                self.assertNotIn("rainbond_create_app_version_snapshot", [name for name, _ in server.calls])
+                self.assertEqual(clock.now, 25)
+
+    def test_transient_health_read_retries_without_replaying_writes(self):
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
+        answers["rainbond_get_app_health_overview"] = [ToolError(503, True), answers["rainbond_get_app_health_overview"]]
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            version_id = rainbond_release.deploy_staging(
+                self.client(server), "rainbond-observability", "2.3.0",
+                {"backend": "b", "frontend": "f"}, timeout=25, sleep=clock.sleep,
+            )
+        self.assertEqual(version_id, 99)
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 2)
+        self.assertEqual(names.count("rainbond_change_component_image"), 2)
+        self.assertEqual(names.count("rainbond_build_component"), 2)
+
+    def test_health_http_401_is_not_retried_or_snapshotted(self):
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
+        answers["rainbond_get_app_health_overview"] = urllib.error.HTTPError(
+            "http://staging", 401, "rejected", {}, io.BytesIO(b"rejected"),
+        )
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            with self.assertRaises(rainbond_release.RainbondError):
+                rainbond_release.deploy_staging(
+                    self.client(server), "rainbond-observability", "2.3.0",
+                    {"backend": "b", "frontend": "f"}, timeout=25, sleep=clock.sleep,
+                )
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 1)
+        self.assertNotIn("rainbond_create_app_version_snapshot", names)
+        self.assertEqual(clock.sleeps, [])
 
     def test_tool_error_is_reported(self):
         answers = happy_answers()
