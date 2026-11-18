@@ -34,10 +34,13 @@ import urllib.request
 
 TERMINAL_OK = "success"
 TERMINAL_FAIL = "failure"
+TRANSIENT_HTTP_STATUSES = {502, 503, 504}
 
 
 class RainbondError(RuntimeError):
-    pass
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class McpClient:
@@ -73,9 +76,13 @@ class McpClient:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]
-            raise RainbondError(f"{tool}: HTTP {exc.code}: {detail}") from None
+            raise RainbondError(f"{tool}: HTTP {exc.code}: {detail}",
+                                retryable=exc.code in TRANSIENT_HTTP_STATUSES) from None
         except urllib.error.URLError as exc:
-            raise RainbondError(f"{tool}: cannot reach {self.endpoint}: {exc.reason}") from None
+            raise RainbondError(f"{tool}: cannot reach {self.endpoint}: {exc.reason}",
+                                retryable=isinstance(exc.reason, (TimeoutError, ConnectionError))) from None
+        except (TimeoutError, ConnectionError) as exc:
+            raise RainbondError(f"{tool}: connection failed: {type(exc).__name__}", retryable=True) from None
 
         if payload.get("error"):
             raise RainbondError(f"{tool}: {payload['error']}")
@@ -89,7 +96,12 @@ class McpClient:
             except ValueError:
                 data = {"text": text}
         if result.get("isError"):
-            raise RainbondError(f"{tool}: {json.dumps(data, ensure_ascii=False)[:500]}")
+            details = data.get("details") if isinstance(data, dict) else None
+            retryable = (isinstance(data, dict)
+                         and str(data.get("status_code")) in {str(code) for code in TRANSIENT_HTTP_STATUSES}
+                         and isinstance(details, dict) and details.get("retryable") is True)
+            # Calls are never replayed here: a failed write may already have applied.
+            raise RainbondError(f"{tool}: {json.dumps(data, ensure_ascii=False)[:500]}", retryable=retryable)
         return data
 
 
@@ -134,14 +146,25 @@ def wait_for_event(client, ctx, service_id, event_id, deadline, sleep=time.sleep
 def wait_for_plugin(client, region_name, plugin, deadline, sleep=time.sleep):
     last = None
     while True:
-        items = client.call("rainbond_list_platform_plugins", {"region_name": region_name}).get("items") or []
-        item = next((i for i in items if i.get("plugin_id") == plugin), None)
-        last = item and {k: item.get(k) for k in ("installed", "status", "installed_version")}
-        if item and item.get("installed") and item.get("status") == "RUNNING":
-            return item
-        if time.monotonic() > deadline:
-            raise RainbondError(f"platform plugin {plugin} is not RUNNING: {last}")
-        sleep(10)
+        try:
+            items = client.call("rainbond_list_platform_plugins", {"region_name": region_name}).get("items") or []
+        except RainbondError as exc:
+            if not exc.retryable:
+                raise
+            last = "plugin status read temporarily unavailable"
+            log(f"warning: {last}; retrying within the deployment deadline")
+        else:
+            item = next((i for i in items if i.get("plugin_id") == plugin), None)
+            last = item and {k: item.get(k) for k in ("installed", "status", "installed_version")}
+            if item and item.get("installed") and item.get("status") == "RUNNING":
+                return item
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(10, remaining))
+        if time.monotonic() >= deadline:
+            break
+    raise RainbondError(f"platform plugin {plugin} is not RUNNING: {last}")
 
 
 def staging_context(target):

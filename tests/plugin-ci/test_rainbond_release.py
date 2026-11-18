@@ -1,8 +1,10 @@
 import io
 import json
 import os
+import ssl
 import sys
 import unittest
+import urllib.error
 from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -37,6 +39,22 @@ class FakeResponse(io.BytesIO):
         return False
 
 
+class ToolError(Exception):
+    def __init__(self, status_code, retryable):
+        self.data = {"status_code": status_code, "error_code": 10411,
+                     "details": {"retryable": retryable, "reason": "connection_failed"}}
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0
+        self.sleeps = []
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
 class FakeServer:
     """Records tools/call requests and answers from a per-tool script."""
 
@@ -53,8 +71,13 @@ class FakeServer:
         answer = self.answers[name]
         if isinstance(answer, list):
             answer = answer.pop(0) if len(answer) > 1 else answer[0]
+        if isinstance(answer, (urllib.error.URLError, TimeoutError, ConnectionError)):
+            raise answer
         is_error = isinstance(answer, Exception)
-        data = {"msg": str(answer)} if is_error else answer
+        if isinstance(answer, ToolError):
+            data = answer.data
+        else:
+            data = {"msg": str(answer)} if is_error else answer
         payload = {"jsonrpc": "2.0", "id": body["id"], "result": {
             "isError": is_error,
             "content": [{"type": "text", "text": json.dumps(data)}],
@@ -178,6 +201,24 @@ class DeployStagingTest(unittest.TestCase):
                 {"backend": "b", "frontend": "f"}, timeout=0, sleep=lambda _: None,
             )
 
+    def test_transient_plugin_read_does_not_replay_deployments(self):
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"].insert(0, ToolError(503, True))
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            version_id = rainbond_release.deploy_staging(
+                self.client(server), "rainbond-observability", "2.3.0",
+                {"backend": "b", "frontend": "f"}, sleep=clock.sleep,
+            )
+        self.assertEqual(version_id, 99)
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_change_component_image"), 2)
+        self.assertEqual(names.count("rainbond_build_component"), 2)
+        self.assertEqual(names.count("rainbond_create_app_version_snapshot"), 1)
+        self.assertEqual(names.count("rainbond_list_platform_plugins"), 3)
+
     def test_tool_error_is_reported(self):
         answers = happy_answers()
         answers["rainbond_change_component_image"] = RuntimeError("组件不是镜像来源")
@@ -238,6 +279,115 @@ class ClientTest(unittest.TestCase):
             rainbond_release.McpClient("", "x")
         with self.assertRaises(rainbond_release.RainbondError):
             rainbond_release.McpClient("http://x", "")
+
+
+class PluginReadRetryTest(unittest.TestCase):
+    tool = "rainbond_list_platform_plugins"
+    running = {"items": [{"plugin_id": "rainbond-observability", "installed": True, "status": "RUNNING"}]}
+
+    def client(self, server):
+        return rainbond_release.McpClient("http://staging:7071", "unused", opener=server)
+
+    def wait(self, server, clock, deadline=25):
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            return rainbond_release.wait_for_plugin(
+                self.client(server), "rainbond", "rainbond-observability", deadline, sleep=clock.sleep,
+            )
+
+    def test_persistent_retryable_503_stops_at_deadline(self):
+        server = FakeServer({self.tool: ToolError(503, True)})
+        clock = FakeClock()
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "not RUNNING"):
+            self.wait(server, clock)
+        self.assertEqual(len(server.calls), 3)
+        self.assertEqual(clock.sleeps, [10, 10, 5])
+        self.assertEqual(clock.now, 25)
+
+    def test_nonretryable_tool_errors_stop_immediately(self):
+        for status, retryable in [(400, True), (401, True), (403, True), (404, True),
+                                  (503, False), (503, None)]:
+            with self.subTest(status=status, retryable=retryable):
+                server = FakeServer({self.tool: [ToolError(status, retryable), self.running]})
+                clock = FakeClock()
+                with self.assertRaises(rainbond_release.RainbondError):
+                    self.wait(server, clock)
+                self.assertEqual(len(server.calls), 1)
+                self.assertEqual(clock.sleeps, [])
+
+    def test_clear_transport_failures_can_recover(self):
+        errors = [urllib.error.URLError(TimeoutError()), urllib.error.URLError(ConnectionResetError()),
+                  TimeoutError(), ConnectionResetError()]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                server = FakeServer({self.tool: [error, self.running]})
+                clock = FakeClock()
+                self.assertEqual(self.wait(server, clock)["status"], "RUNNING")
+                self.assertEqual(len(server.calls), 2)
+                self.assertEqual(clock.sleeps, [10])
+
+    def test_tls_and_unclassified_transport_errors_are_not_retried(self):
+        errors = [urllib.error.URLError(ssl.SSLCertVerificationError()),
+                  urllib.error.URLError("unclassified transport failure")]
+        for error in errors:
+            with self.subTest(error=type(error.reason).__name__):
+                server = FakeServer({self.tool: [error, self.running]})
+                clock = FakeClock()
+                with self.assertRaises(rainbond_release.RainbondError):
+                    self.wait(server, clock)
+                self.assertEqual(len(server.calls), 1)
+                self.assertEqual(clock.sleeps, [])
+
+    def test_retryable_tool_error_in_text_content_can_recover(self):
+        payload = {"result": {"isError": True, "content": [
+            {"type": "text", "text": json.dumps(ToolError(503, True).data)}]}}
+        opener = mock.Mock(side_effect=[FakeResponse(json.dumps(payload).encode()),
+                                       FakeResponse(json.dumps({"result": {"structuredContent": self.running}}).encode())])
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            item = rainbond_release.wait_for_plugin(
+                self.client(opener), "rainbond", "rainbond-observability", 25, sleep=clock.sleep,
+            )
+        self.assertEqual(item["status"], "RUNNING")
+        self.assertEqual(opener.call_count, 2)
+
+    def test_unstructured_error_content_is_not_retried(self):
+        payload = {"result": {"isError": True, "content": [{"type": "text", "text": "unclassified failure"}]}}
+        opener = mock.Mock(return_value=FakeResponse(json.dumps(payload).encode()))
+        clock = FakeClock()
+        with self.assertRaises(rainbond_release.RainbondError):
+            rainbond_release.wait_for_plugin(
+                self.client(opener), "rainbond", "rainbond-observability", 25, sleep=clock.sleep,
+            )
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(clock.sleeps, [])
+
+    def test_transient_http_read_can_recover(self):
+        for status in (502, 503, 504):
+            with self.subTest(status=status):
+                error = urllib.error.HTTPError("http://staging", status, "unavailable", {}, io.BytesIO(b"unavailable"))
+                server = FakeServer({self.tool: [error, self.running]})
+                clock = FakeClock()
+                self.assertEqual(self.wait(server, clock)["status"], "RUNNING")
+                self.assertEqual(len(server.calls), 2)
+
+    def test_http_client_errors_are_not_retried(self):
+        for status in (400, 401, 403):
+            with self.subTest(status=status):
+                error = urllib.error.HTTPError("http://staging", status, "rejected", {}, io.BytesIO(b"rejected"))
+                server = FakeServer({self.tool: [error, self.running]})
+                clock = FakeClock()
+                with self.assertRaises(rainbond_release.RainbondError):
+                    self.wait(server, clock)
+                self.assertEqual(len(server.calls), 1)
+                self.assertEqual(clock.sleeps, [])
+
+    def test_client_never_replays_snapshot_or_publish_writes(self):
+        for tool in ("rainbond_create_app_version_snapshot", "rainbond_publish_snapshot_to_store"):
+            with self.subTest(tool=tool):
+                server = FakeServer({tool: [ToolError(503, True), {"created": True}]})
+                with self.assertRaises(rainbond_release.RainbondError):
+                    self.client(server).call(tool, {})
+                self.assertEqual(len(server.calls), 1)
 
 
 if __name__ == "__main__":
