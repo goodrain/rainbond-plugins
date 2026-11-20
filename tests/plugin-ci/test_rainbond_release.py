@@ -104,7 +104,16 @@ def happy_answers():
         "rainbond_get_app_share_info": {"share_info": {"share_k8s_resources": QUERYSET_REPR}},
         "rainbond_giveup_app_share": {"given_up": True},
         "rainbond_create_app_version_snapshot": {"snapshot": {"version_id": 99, "created": True}},
-        "rainbond_publish_snapshot_to_store": {"store_app_id": "store-app", "version": "2.3.0"},
+        "rainbond_query_enterprises": {"items": [{"enterprise_id": "ent-1"}]},
+        "rainbond_query_cloud_markets": {"items": [{"ID": 3, "name": "other"}, {"ID": 4, "name": "enterprise"}]},
+        "rainbond_submit_app_share_info": {"submitted": True},
+        "rainbond_list_app_share_events": {"event_list": [
+            {"ID": 501, "type": "service", "service_name": "插件后端", "event_status": "not_start"},
+            {"ID": 502, "type": "service", "service_name": "插件前端", "event_status": "success"},
+        ]},
+        "rainbond_start_app_share_event": {"event": {"event_status": "start"}},
+        "rainbond_get_app_share_event": [{"event": {"event_status": "start"}}, {"event": {"event_status": "success"}}],
+        "rainbond_complete_app_share": {"completed": True},
     }
 
 
@@ -361,31 +370,84 @@ class DeployStagingTest(unittest.TestCase):
         self.assertEqual(version_id, 42)
         self.assertNotIn("rainbond_create_app_version_snapshot", [n for n, _ in server.calls])
 
-    def test_publish_finds_snapshot_by_version(self):
+    def publish_answers(self):
         answers = happy_answers()
-        answers["rainbond_list_app_version_snapshots"] = {"items": [{"version_id": 42, "version": "2.3.0"}]}
+        answers["rainbond_list_app_version_snapshots"] = {"items": [
+            {"version_id": 42, "version": "2.3.0", "app_model_id": "hidden-tpl", "app_version_info": "images x"},
+        ]}
+        return answers
+
+    def publish(self, server, version_id=None):
+        return rainbond_release.publish(
+            self.client(server), "rainbond-observability", "2.3.0", version_id, sleep=lambda _: None)
+
+    def call(self, server, name):
+        return next(args for n, args in server.calls if n == name)
+
+    def test_publish_uses_console_share_flow_as_platform_plugin(self):
+        server = FakeServer(self.publish_answers())
+        self.publish(server)
+        names = [n for n, _ in server.calls]
+        self.assertEqual(names[-1], "rainbond_complete_app_share")
+        self.assertNotIn("rainbond_publish_snapshot_to_store", names)
+        self.assertNotIn("rainbond_giveup_app_share", names)
+
+        record = self.call(server, "rainbond_create_app_share_record")
+        self.assertEqual(record["scope"], "goodrain")
+        self.assertEqual(record["target"], {"store_id": "enterprise"})
+        self.assertEqual(record["snapshot_app_id"], "hidden-tpl")
+        self.assertEqual(record["snapshot_version"], "2.3.0")
+        self.assertNotIn("snapshot_mode", record)
+
+        info = self.call(server, "rainbond_submit_app_share_info")
+        self.assertIs(info["is_plugin"], True)
+        self.assertEqual(info["share_id"], 73)
+        version_info = info["app_version_info"]
+        self.assertEqual(version_info["app_model_id"], "store-app")
+        self.assertEqual(version_info["version"], "2.3.0")
+        self.assertEqual(version_info["scope_target"], {"store_id": "enterprise"})
+        self.assertEqual(version_info["template_type"], "RAM")
+
+        started = [a for n, a in server.calls if n == "rainbond_start_app_share_event"]
+        self.assertEqual([a["event_id"] for a in started], [501])
+        self.assertIs(self.call(server, "rainbond_complete_app_share")["is_plugin"], True)
+
+    def test_publish_by_snapshot_id(self):
+        server = FakeServer(self.publish_answers())
+        self.publish(server, "42")
+        self.assertEqual(self.call(server, "rainbond_create_app_share_record")["snapshot_app_id"], "hidden-tpl")
+
+    def test_publish_prefers_configured_market_name(self):
+        targets = json.loads(json.dumps(TARGETS))
+        targets["rainbond-observability"]["market"]["market_name"] = "RainbondMarket"
+        server = FakeServer(self.publish_answers())
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps(targets)}):
+            self.publish(server)
+        self.assertNotIn("rainbond_query_cloud_markets", [n for n, _ in server.calls])
+        self.assertEqual(self.call(server, "rainbond_create_app_share_record")["target"], {"store_id": "RainbondMarket"})
+
+    def test_failed_sync_gives_up_share_record(self):
+        answers = self.publish_answers()
+        answers["rainbond_get_app_share_event"] = {"event": {"event_status": "failure"}}
         server = FakeServer(answers)
-        rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0")
-        name, args = server.calls[-1]
-        self.assertEqual(name, "rainbond_publish_snapshot_to_store")
-        self.assertEqual(args["version_id"], 42)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "share sync of service 插件后端 failed"):
+            self.publish(server)
+        names = [n for n, _ in server.calls]
+        self.assertNotIn("rainbond_complete_app_share", names)
+        self.assertEqual(names[-1], "rainbond_giveup_app_share")
 
     def test_publish_refuses_version_never_staged(self):
         server = FakeServer(happy_answers())
         with self.assertRaisesRegex(rainbond_release.RainbondError, "no staging snapshot named 2.3.0"):
-            rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0")
-        self.assertNotIn("rainbond_publish_snapshot_to_store", [n for n, _ in server.calls])
+            self.publish(server)
+        self.assertNotIn("rainbond_create_app_share_record", [n for n, _ in server.calls])
 
-    def test_publish_uses_market_config(self):
-        server = FakeServer(happy_answers())
-        rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0", "99")
-        name, args = server.calls[0]
-        self.assertEqual(name, "rainbond_publish_snapshot_to_store")
-        self.assertEqual(args["version_id"], 99)
-        self.assertEqual(args["market_id"], 4)
-        self.assertEqual(args["store_app_id"], "store-app")
-        self.assertEqual(args["version"], "2.3.0")
-        self.assertIs(args["is_plugin"], True)
+    def test_unknown_market_id_is_reported(self):
+        answers = self.publish_answers()
+        answers["rainbond_query_cloud_markets"] = {"items": [{"ID": 3, "name": "other"}]}
+        server = FakeServer(answers)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "market 4 is not configured"):
+            self.publish(server)
 
 
 class ClientTest(unittest.TestCase):
@@ -497,7 +559,7 @@ class PluginReadRetryTest(unittest.TestCase):
                 self.assertEqual(clock.sleeps, [])
 
     def test_client_never_replays_snapshot_or_publish_writes(self):
-        for tool in ("rainbond_create_app_version_snapshot", "rainbond_publish_snapshot_to_store"):
+        for tool in ("rainbond_create_app_version_snapshot", "rainbond_complete_app_share"):
             with self.subTest(tool=tool):
                 server = FakeServer({tool: [ToolError(503, True), {"created": True}]})
                 with self.assertRaises(rainbond_release.RainbondError):

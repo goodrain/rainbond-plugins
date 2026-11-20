@@ -19,8 +19,9 @@ Commands:
   publish  --plugin P --version V [--snapshot-version-id N]
       Publish the staging snapshot named V (or snapshot id N) to the market
       configured for the plugin, as a new version of the existing market app
-      (store_app_id). Refuses when no such snapshot exists, i.e. the version
-      never passed deploy-staging.
+      (store_app_id), through the console's normal publish flow with
+      作为平台插件 (is_plugin) set. Refuses when no such snapshot exists, i.e.
+      the version never passed deploy-staging.
 """
 import argparse
 import ast
@@ -324,36 +325,137 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     return version_id
 
 
-def publish(client, plugin, version, version_id=None):
+def find_snapshot_item(client, ctx, version=None, version_id=None):
+    items = client.call("rainbond_list_app_version_snapshots", ctx).get("items") or []
+    for item in items:
+        if version_id and str(item.get("version_id")) == str(version_id):
+            return item
+        if not version_id and item.get("version") == version:
+            return item
+    return None
+
+
+def resolve_market_name(client, market):
+    """The share flow addresses a market by name; targets store its numeric id."""
+    if market.get("market_name"):
+        return market["market_name"]
+    enterprises = client.call("rainbond_query_enterprises", {}).get("items") or []
+    for enterprise in enterprises:
+        markets = client.call("rainbond_query_cloud_markets", {
+            "enterprise_id": enterprise.get("enterprise_id"),
+        }).get("items") or []
+        for item in markets:
+            if str(item.get("ID")) == str(market["market_id"]):
+                return item.get("name")
+    raise RainbondError(f"market {market['market_id']} is not configured on staging")
+
+
+def wait_for_share_events(client, ctx, share_id, deadline, sleep=time.sleep):
+    """Run every share sync event (image push to the market) and wait for all."""
+    base = {"team_name": ctx["team_name"], "region_name": ctx["region_name"], "share_id": share_id}
+    events = client.call("rainbond_list_app_share_events", {
+        "team_name": ctx["team_name"], "share_id": share_id,
+    }).get("event_list") or []
+    pending = []
+    for event in events:
+        event_id = event.get("ID") or event.get("id")
+        event_type = event.get("type") or "service"
+        name = event.get("service_name") or event.get("plugin_name") or event_id
+        if event.get("event_status") == TERMINAL_OK:
+            continue
+        log(f"[share] syncing {event_type} {name}")
+        client.call("rainbond_start_app_share_event", {**base, "event_id": event_id, "event_type": event_type})
+        pending.append((event_id, event_type, name))
+    while pending:
+        still = []
+        for event_id, event_type, name in pending:
+            event = client.call("rainbond_get_app_share_event", {
+                **base, "event_id": event_id, "event_type": event_type,
+            }).get("event") or {}
+            status = event.get("event_status")
+            if status == TERMINAL_OK:
+                log(f"[share] {event_type} {name} synced")
+            elif status == TERMINAL_FAIL:
+                raise RainbondError(f"share sync of {event_type} {name} failed: {event}")
+            else:
+                still.append((event_id, event_type, name))
+        pending = still
+        if pending:
+            if time.monotonic() > deadline:
+                raise RainbondError(f"share sync did not finish in time: {[n for _, _, n in pending]}")
+            sleep(10)
+
+
+def publish(client, plugin, version, version_id=None, timeout=1800, sleep=time.sleep):
+    """Publish a staging snapshot through the console's normal publish flow.
+
+    This is the same flow as 发布到应用市场 in the console UI (share record ->
+    share info -> sync events -> complete), so the market version is created
+    with 作为平台插件 (is_plugin) set, and images are pushed to the market.
+    """
     target = load_target(plugin)
-    if not version_id:
-        version_id = find_snapshot(client, staging_context(target), version)
-        if not version_id:
-            raise RainbondError(
-                f"no staging snapshot named {version}; run the release for this tag first "
-                "so it is deployed and verified on staging"
-            )
+    ctx = staging_context(target)
+    deadline = time.monotonic() + timeout
+    snapshot = find_snapshot_item(client, ctx, version=version, version_id=version_id)
+    if not snapshot:
+        raise RainbondError(
+            f"no staging snapshot named {version}; run the release for this tag first "
+            "so it is deployed and verified on staging"
+        )
     market = target.get("market") or {}
     missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
     if missing:
         raise RainbondError(f"staging target for {plugin} has no market.{', market.'.join(missing)}")
-    arguments = {
-        "team_name": target["team_name"],
-        "region_name": target["region_name"],
-        "app_id": int(target["app_id"]),
-        "version_id": int(version_id),
-        "market_id": int(market["market_id"]),
-        "store_app_id": market["store_app_id"],
-        "app_name": market["app_name"],
-        "version": version,
-        "publish_type": market.get("publish_type", "public"),
-        # Publish as a platform plugin (作为平台插件), not an ordinary template.
-        # Consoles older than goodrain/rainbond-console#2204 ignore this argument.
-        "is_plugin": True,
-    }
-    if market.get("arch"):
-        arguments["arch"] = market["arch"]
-    return client.call("rainbond_publish_snapshot_to_store", arguments)
+    market_name = resolve_market_name(client, market)
+    scope_target = {"store_id": market_name}
+
+    record = client.call("rainbond_create_app_share_record", {
+        **ctx,
+        "scope": "goodrain",
+        "target": scope_target,
+        "snapshot_app_id": snapshot.get("app_model_id"),
+        "snapshot_version": snapshot.get("version"),
+    })
+    share_id = (record.get("share_record") or {}).get("record_id")
+    if not share_id:
+        raise RainbondError(f"share record was not created: {record}")
+    log(f"publishing snapshot {snapshot.get('version')} (id {snapshot.get('version_id')}) "
+        f"to market {market_name} as {market['app_name']} {version}, share record {share_id}")
+    completed = False
+    try:
+        client.call("rainbond_submit_app_share_info", {
+            "team_name": ctx["team_name"],
+            "region_name": ctx["region_name"],
+            "share_id": share_id,
+            "is_plugin": True,
+            "app_version_info": {
+                "app_model_id": market["store_app_id"],
+                "version": version,
+                "version_alias": f"{plugin} {version}",
+                "describe": snapshot.get("app_version_info") or f"{plugin} {version}",
+                "scope": "goodrain",
+                "scope_target": scope_target,
+                "market_id": market_name,
+                "template_type": "RAM",
+                "is_plugin": True,
+            },
+        })
+        wait_for_share_events(client, ctx, share_id, deadline, sleep=sleep)
+        result = client.call("rainbond_complete_app_share", {
+            "team_name": ctx["team_name"],
+            "region_name": ctx["region_name"],
+            "share_id": share_id,
+            # 作为平台插件: without it the market keeps an ordinary template.
+            "is_plugin": True,
+        })
+        completed = True
+        return result
+    finally:
+        if not completed:
+            try:
+                client.call("rainbond_giveup_app_share", {"team_name": ctx["team_name"], "share_id": share_id})
+            except RainbondError as exc:
+                log(f"warning: could not give up share record {share_id}: {exc}")
 
 
 def write_output(name, value):
@@ -376,6 +478,7 @@ def main(argv=None):
     pub.add_argument("--plugin", required=True)
     pub.add_argument("--version", required=True)
     pub.add_argument("--snapshot-version-id")
+    pub.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args(argv)
 
     try:
@@ -389,7 +492,7 @@ def main(argv=None):
             write_output("snapshot_version_id", version_id)
             print(version_id)
         else:
-            result = publish(client, args.plugin, args.version, args.snapshot_version_id)
+            result = publish(client, args.plugin, args.version, args.snapshot_version_id, timeout=args.timeout)
             print(json.dumps(result, ensure_ascii=False))
     except RainbondError as exc:
         print(f"::error::{exc}", file=sys.stderr)
