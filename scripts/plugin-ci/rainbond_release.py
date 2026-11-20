@@ -347,6 +347,9 @@ def publish(client, plugin, version, version_id=None):
         "app_name": market["app_name"],
         "version": version,
         "publish_type": market.get("publish_type", "public"),
+        # Publish as a platform plugin (作为平台插件), not an ordinary template.
+        # Consoles older than goodrain/rainbond-console#2204 ignore this argument.
+        "is_plugin": True,
     }
     if market.get("arch"):
         arguments["arch"] = market["arch"]

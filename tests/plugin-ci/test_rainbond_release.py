@@ -385,6 +385,7 @@ class DeployStagingTest(unittest.TestCase):
         self.assertEqual(args["market_id"], 4)
         self.assertEqual(args["store_app_id"], "store-app")
         self.assertEqual(args["version"], "2.3.0")
+        self.assertIs(args["is_plugin"], True)
 
 
 class ClientTest(unittest.TestCase):

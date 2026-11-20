@@ -123,5 +123,5 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 
 ## 首次上线前要人工确认的事项
 
-- `rainbond_publish_snapshot_to_store` 会以「已有市场应用的新版本」方式发布。用户能否继续把它当作**平台插件**安装和升级，取决于市场里这个应用本身的插件属性。第一次发布后，需要在另一个环境里从市场安装或升级一次，确认没有问题。
+- `rainbond_publish_snapshot_to_store` 会以「已有市场应用的新版本」方式发布，并带上 `is_plugin: true`，相当于界面发布时勾选「作为平台插件」。控制台要包含 goodrain/rainbond-console#2204 才会把这个标记传给应用市场，旧版本控制台会忽略它，发布出来的是普通模板。所以测试环境的控制台升级前，发布后要到应用市场确认这个版本是平台插件。
 - 当前生产环境里的「插件前端」组件用的是 `rainbond-enterprise-logs:v1.0-enterprise` 镜像，原因是 rainbond-console 生成 RBDPlugin 时会挑选依赖组件的 svc。发版后，模板里的前端组件会换成 `rbd-plugins/rainbond-observability:<版本>`。
