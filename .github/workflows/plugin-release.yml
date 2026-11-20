@@ -6,13 +6,15 @@ name: Plugin Release
 #   3. images    - build and push multi-arch backend + frontend images to ACR, smoke both
 #   4. staging   - switch the staging Rainbond app to the new images, wait until the
 #                  platform plugin is RUNNING, snapshot the app
-# A tag push stops there. Publishing is a separate manual run (Run workflow, the same tag,
-# action=publish) by the person who checked the plugin on staging: it publishes that
+# A tag push stops there. Instead of pushing a tag, Run workflow with action=release and a
+# plugin (plus bump, or an explicit tag): the run creates the next tag on the tip of main
+# and continues the same way. Publishing is a separate manual run (Run workflow, the plugin
+# or the same tag, action=publish) by the person who checked the plugin on staging: it publishes that
 # snapshot to the app market and creates the GitHub Release. The organization is on the
 # free plan, so private repositories cannot use protected environments for this approval.
 # See docs/plugin-ci.md for the one-time settings (secrets and variables).
 
-run-name: Release ${{ github.event.inputs.tag || github.ref_name }}
+run-name: Release ${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }} ${{ github.event.inputs.action }}
 
 on:
   push:
@@ -20,29 +22,45 @@ on:
       - "rainbond-*/v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing release tag to (re)run, e.g. rainbond-observability/v2.3.0
-        required: true
-        type: string
       action:
-        description: "staging = rebuild and redeploy to staging; publish = publish the staging snapshot to the market and create the GitHub Release"
+        description: "release = create the next tag on main and deploy it to staging; staging = rebuild and redeploy an existing tag; publish = publish the staging snapshot to the market and create the GitHub Release"
         required: true
         type: choice
-        default: staging
+        default: release
         options:
+          - release
           - staging
           - publish
+      plugin:
+        description: "Plugin id, e.g. rainbond-observability. With release it picks the next version; with staging/publish and no tag it uses the plugin's latest tag"
+        required: false
+        type: string
+      bump:
+        description: "release only, when no tag is given: patch for fixes, minor for features, major for breaking changes"
+        required: false
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+      tag:
+        description: "Optional explicit tag, e.g. rainbond-observability/v2.3.0 (overrides plugin and bump)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: plugin-release-${{ github.event.inputs.tag || github.ref_name }}
+  group: plugin-release-${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   resolve:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # action=release pushes the new tag
     outputs:
       tag: ${{ steps.r.outputs.tag }}
       plugin: ${{ steps.r.outputs.plugin }}
@@ -63,12 +81,58 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - name: Pick or create the tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ACTION: ${{ github.event.inputs.action }}
+          PLUGIN: ${{ github.event.inputs.plugin }}
+          BUMP: ${{ github.event.inputs.bump }}
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch -q --tags --force origin
+          PLUGIN="$(echo "${PLUGIN}" | tr -d '[:space:]')"
+          TAG="$(echo "${TAG}" | tr -d '[:space:]')"
+          [[ -n "${TAG}" || -n "${PLUGIN}" ]] || { echo "::error::set plugin (or tag)"; exit 1; }
+          if [[ -z "${TAG}" ]]; then
+            jq -e --arg p "${PLUGIN}" '.plugins[$p]' build/plugin-catalog.json >/dev/null \
+              || { echo "::error::unknown plugin ${PLUGIN}; see build/plugin-catalog.json"; exit 1; }
+            latest="$(git tag --list "${PLUGIN}/v*" --sort=-v:refname | grep -E '/v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)"
+            if [[ "${ACTION}" != "release" ]]; then
+              [[ -n "${latest}" ]] || { echo "::error::${PLUGIN} has no release tag yet"; exit 1; }
+              TAG="${latest}"
+            else
+              [[ -n "${latest}" ]] || { echo "::error::${PLUGIN} has no release tag yet; give the first tag explicitly"; exit 1; }
+              IFS=. read -r major minor patch <<<"${latest#*/v}"
+              case "${BUMP}" in
+                major) TAG="${PLUGIN}/v$((major + 1)).0.0" ;;
+                minor) TAG="${PLUGIN}/v${major}.$((minor + 1)).0" ;;
+                *)     TAG="${PLUGIN}/v${major}.${minor}.$((patch + 1))" ;;
+              esac
+              echo "previous=${latest}" >> "${GITHUB_ENV}"
+            fi
+          fi
+          if [[ "${ACTION}" == "release" ]]; then
+            [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::run release from main"; exit 1; }
+            git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
+              && { echo "::error::${TAG} already exists; use action=staging to redeploy it"; exit 1; }
+            git tag "${TAG}" origin/main
+            git push origin "refs/tags/${TAG}"
+            echo "Created ${TAG} at $(git rev-parse --short origin/main)"
+          fi
+          git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || { echo "::error::tag ${TAG} not found"; exit 1; }
+          git checkout -q "refs/tags/${TAG}"
+          echo "TAG=${TAG}" >> "${GITHUB_ENV}"
+
+      - name: Use the pushed tag
+        if: github.event_name == 'push'
+        run: |
+          git checkout -q "${GITHUB_REF}"
+          echo "TAG=${GITHUB_REF_NAME}" >> "${GITHUB_ENV}"
 
       - name: Resolve release
         id: r
-        env:
-          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           [[ "${TAG}" =~ ^(rainbond-[a-z0-9-]+)/v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]] \
@@ -109,6 +173,7 @@ jobs:
           {
             echo "## ${plugin} ${version}"
             echo
+            [[ -n "${previous:-}" ]] && echo "- previous: \`${previous}\`"
             echo "- commit: \`${sha}\`"
             echo "- backend image: \`${backend_image}\`"
             echo "- frontend image: \`${frontend_image}\`"
@@ -164,7 +229,7 @@ jobs:
           password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
       - name: Refuse to overwrite a released version
-        if: github.run_attempt == '1' && github.event_name == 'push'
+        if: github.run_attempt == '1' && (github.event_name == 'push' || github.event.inputs.action == 'release')
         run: |
           set -euo pipefail
           for image in "${BACKEND_IMAGE}" "${FRONTEND_IMAGE}"; do
@@ -284,7 +349,7 @@ jobs:
           {
             echo "- staging snapshot: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`"
             echo
-            echo "Check the plugin on staging, then publish it: Run workflow → tag \`${TAG}\` → action \`publish\`."
+            echo "Check the plugin on staging, then publish it: Run workflow → action \`publish\` → tag \`${TAG}\` (or plugin \`${PLUGIN}\` for its latest tag)."
           } >> "${GITHUB_STEP_SUMMARY}"
 
   publish:
