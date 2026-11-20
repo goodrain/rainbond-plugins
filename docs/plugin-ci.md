@@ -18,7 +18,19 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 
 ## 发版（`.github/workflows/plugin-release.yml`）
 
-在 main 上的提交打 tag 就会触发发版，格式为 `<插件 id>/v<版本>`：
+有两种方式开始发版，后面的步骤完全一样。
+
+**方式一：手动运行（推荐，不用自己查版本号）。** Actions → Plugin Release → Run workflow，分支选 main：
+
+- `action` 选 `release`；
+- `plugin` 填插件 id，比如 `rainbond-observability`；
+- `bump` 选升级幅度：修 bug 选 `patch`，新功能选 `minor`，不兼容的改动选 `major`。
+
+流水线会找到这个插件最新的 tag，算出下一个版本，在 main 的最新提交上创建 tag，然后在同一次运行里继续往下走。想指定版本号时，可以在 `tag` 里直接填完整 tag，这时会忽略 `plugin` 和 `bump`。新插件的第一个版本必须这样填。
+
+Multica 里的发版助理用的也是这种方式（skill `rainbond-plugin-release`）：在 Multica 建一个「发版 <插件>」任务，由它准备发版报告、在人确认后运行工作流。
+
+**方式二：手动打 tag。** 格式为 `<插件 id>/v<版本>`，tag 必须指向 main 上的提交：
 
 ```bash
 git tag rainbond-observability/v2.3.0 <main 上的提交>
@@ -27,7 +39,7 @@ git push origin rainbond-observability/v2.3.0
 
 发版按以下步骤进行：
 
-1. **resolve**：解析 tag。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。
+1. **resolve**：确定 tag（手动运行 `release` 时在这里创建）。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。
 2. **verify**：运行 `go vet` 和 `go test`。
 3. **images**：构建 amd64 和 arm64 两个架构的镜像，推到 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins`：
    - 后端：`rbd-plugins/<backend.image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`。
@@ -43,14 +55,14 @@ git push origin rainbond-observability/v2.3.0
    2. 等待两个组件都部署成功，并且平台插件状态变为 `RUNNING`。
    3. 给应用创建一个以版本号命名的快照。
 
-**打 tag 只会运行到这一步。** 发布到市场需要人确认：在测试环境里检查插件页面和功能都正常后，到 Actions → Plugin Release → Run workflow，填写同一个 tag，`action` 选 `publish`。这次运行会做两件事：
+**发版只会运行到这一步。** 发布到市场需要人确认：在测试环境里检查插件页面和功能都正常后，到 Actions → Plugin Release → Run workflow，`action` 选 `publish`，`plugin` 填插件 id（默认发布这个插件最新的 tag），或者在 `tag` 里填完整 tag。这次运行会做两件事：
 
 5. **publish**：在测试环境里找到以这个版本号命名的快照，把它作为已有市场应用（`store_app_id`）的新版本发布到应用市场。快照不存在时会拒绝发布，也就是说，没有在测试环境部署验证过的版本不能发布。
 6. 创建 GitHub Release，说明里附上镜像地址和这个插件目录的提交记录。
 
-在 Run workflow 里把 `action` 选为 `staging`，会对已有 tag 重新构建并重新部署到测试环境，适合在测试环境出问题后重试。重试时，如果同名快照已经存在，会直接沿用。
+在 Run workflow 里把 `action` 选为 `staging`（同样可以只填 `plugin`，表示最新的 tag），会对已有 tag 重新构建并重新部署到测试环境，适合在测试环境出问题后重试。重试时，如果同名快照已经存在，会直接沿用。
 
-> 为什么不用 GitHub 的环境审批：goodrain 组织是免费版，私有仓库不能使用规则集、分支保护和受保护的环境。所以「谁能发布」靠的是「谁能手动运行工作流」，也就是有仓库写权限的人。Codex-Dev 的 skill 明确禁止它打 tag 和运行这个工作流。
+> 为什么不用 GitHub 的环境审批：goodrain 组织是免费版，私有仓库不能使用规则集、分支保护和受保护的环境。所以「谁能发布」靠的是「谁能手动运行工作流」，也就是有仓库写权限的人。Codex-Dev 的 skill 明确禁止它打 tag 和运行这个工作流；发版助理只在 Multica 任务里得到发版负责人的确认后才运行它。
 
 ## 需要在 GitHub 上手动设置的内容
 
@@ -111,5 +123,5 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 
 ## 首次上线前要人工确认的事项
 
-- `rainbond_publish_snapshot_to_store` 会以「已有市场应用的新版本」方式发布。用户能否继续把它当作**平台插件**安装和升级，取决于市场里这个应用本身的插件属性。第一次发布后，需要在另一个环境里从市场安装或升级一次，确认没有问题。
+- 发布走的是控制台原有的「发布到应用市场」流程（MCP 的 `rainbond_create_app_share_record` → `rainbond_submit_app_share_info` → 同步事件 → `rainbond_complete_app_share`），和界面上点「发布」一样，并且固定勾选「作为平台插件」（`is_plugin: true`），新版本会挂在 `store_app_id` 这个已有市场应用下。同步事件会把镜像推到应用市场的镜像仓库，所以发布要几分钟到二十几分钟。目标里可以写 `market.market_name`，不写时按 `market_id` 在测试环境查市场名称。
 - 当前生产环境里的「插件前端」组件用的是 `rainbond-enterprise-logs:v1.0-enterprise` 镜像，原因是 rainbond-console 生成 RBDPlugin 时会挑选依赖组件的 svc。发版后，模板里的前端组件会换成 `rbd-plugins/rainbond-observability:<版本>`。
