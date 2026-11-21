@@ -83,6 +83,7 @@ jobs:
           PLUGIN: ${{ github.event.inputs.plugin }}
           BUMP: ${{ github.event.inputs.bump }}
           TAG: ${{ github.event.inputs.tag }}
+          PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
         run: |
           set -euo pipefail
           git fetch -q --tags --force origin
@@ -109,6 +110,9 @@ jobs:
           fi
           if [[ "${ACTION}" == "release" ]]; then
             [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::run release from main"; exit 1; }
+            # Fail before creating a tag when the plugin has nowhere to be deployed.
+            jq -e --arg p "${TAG%%/*}" '.[$p].components | length > 0' <<<"${PLUGIN_STAGING_TARGETS:-null}" >/dev/null \
+              || { echo "::error::${TAG%%/*} has no entry in the PLUGIN_STAGING_TARGETS variable; see docs/plugin-ci.md"; exit 1; }
             git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
               && { echo "::error::${TAG} already exists; use action=staging to redeploy it"; exit 1; }
             git tag "${TAG}" origin/main

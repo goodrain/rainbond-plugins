@@ -55,7 +55,7 @@ git push origin rainbond-observability/v2.3.0
 
 发版按以下步骤进行：
 
-1. **resolve**：确定 tag（手动运行 `release` 时在这里创建）。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。
+1. **resolve**：确定 tag（手动运行 `release` 时在这里创建）。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。手动运行 `release` 时，`PLUGIN_STAGING_TARGETS` 里没有这个插件会在打 tag 之前停下。
 2. **verify**：每个后端分别运行 `go vet` 和 `go test`。只有前端的插件跳过这一步。
 3. **images**：每个组件一个并行任务，构建 amd64 和 arm64 两个架构的镜像，推到 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins`：
    - 后端：`rbd-plugins/<image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`、`rbd-pipeline-operator:3.1.0`。
