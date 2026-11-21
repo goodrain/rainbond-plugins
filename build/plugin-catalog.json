@@ -30,9 +30,6 @@
         "package_manager": "npm",
         "output_dir": "pub",
         "node_version": "16.15.0"
-      },
-      "release": {
-        "enabled": true
       }
     },
     "rainbond-enterprise-base": {

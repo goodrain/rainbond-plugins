@@ -166,8 +166,7 @@ class ReleasePlanTest(unittest.TestCase):
         ])
 
     def test_frontend_only_plugins(self):
-        for plugin, entry_path in (("rainbond-enterprise-logs", "/static/main.js"),
-                                   ("rainbond-enterprise-alarm", "/")):
+        for plugin, entry_path in (("rainbond-enterprise-logs", "/static/main.js"),):
             with self.subTest(plugin=plugin):
                 components = self.plan(plugin)["components"]
                 self.assertEqual([c["component"] for c in components], ["frontend"])
@@ -190,7 +189,10 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertIsNone(components[0]["env"])
 
     def test_refuses_plugins_that_are_not_release_enabled(self):
-        for plugin in ("rainbond-kb", "rainbond-hub", "rainbond-enterprise-pipeline", "rainbond-unknown"):
+        # rainbond-enterprise-alarm: the directory holds the Nightingale SPA, not the
+        # JSInject bundle its plugin component serves, so it must not be released from here.
+        for plugin in ("rainbond-kb", "rainbond-hub", "rainbond-enterprise-pipeline",
+                       "rainbond-enterprise-alarm", "rainbond-unknown"):
             with self.subTest(plugin=plugin):
                 with self.assertRaises(ValueError):
                     self.plan(plugin)
