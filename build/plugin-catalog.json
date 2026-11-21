@@ -30,6 +30,9 @@
         "package_manager": "npm",
         "output_dir": "pub",
         "node_version": "16.15.0"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-enterprise-base": {
@@ -56,6 +59,9 @@
         "package_manager": "yarn",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-enterprise-pipeline": {
@@ -69,6 +75,39 @@
         "package_manager": "npm",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "backends": [
+        {
+          "component": "api",
+          "language": "go",
+          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-api",
+          "dockerfile": "Dockerfile",
+          "image_name": "rbd-pipeline-api",
+          "smoke_command": "test -x /app/rbd-pipeline-api"
+        },
+        {
+          "component": "operator",
+          "language": "go",
+          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-operator",
+          "dockerfile": "Dockerfile",
+          "image_name": "rbd-pipeline-operator",
+          "smoke_command": "/manager -h"
+        },
+        {
+          "component": "executor",
+          "language": "go",
+          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-executor",
+          "dockerfile": "Dockerfile",
+          "image_name": "rbd-pipeline-executor",
+          "smoke_command": "test -x /executor",
+          "env": {
+            "component": "operator",
+            "name": "EXECUTOR_IMAGE"
+          }
+        }
+      ],
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-gpu": {
@@ -199,6 +238,17 @@
         "package_manager": "yarn",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "backend": {
+        "enabled": true,
+        "language": "go",
+        "directory": "rainbond-sourcescan",
+        "dockerfile": "Dockerfile",
+        "image_name": "rainbond-sourcescan-backend",
+        "smoke_command": "test -x /app/rainbond-sourcescan"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-vm": {

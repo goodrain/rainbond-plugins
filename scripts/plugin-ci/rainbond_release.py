@@ -10,11 +10,16 @@ Environment:
   PLUGIN_STAGING_TARGETS  JSON object keyed by plugin id, see docs/plugin-ci.md
 
 Commands:
+  deploy-staging  --plugin P --version V --components-json JSON
   deploy-staging  --plugin P --version V --backend-image IMG --frontend-image IMG
-      Switch the staging app's backend/frontend components to the new images,
-      deploy them, wait until both deployments succeed and the platform plugin
-      reports RUNNING, then create an app snapshot named V. Prints the
-      snapshot version id (and writes snapshot_version_id to $GITHUB_OUTPUT).
+      Switch the staging app's components to the new images, deploy them, wait
+      until every deployment succeeds and the platform plugin reports RUNNING,
+      then create an app snapshot named V. JSON is the release plan's component
+      list (changed_plugins.py --release-plan): each {"component", "image"} is
+      deployed to the staging component of that name, and one with
+      "env": {"component": C, "name": N} is written to component C as env N
+      instead (C is then redeployed). Prints the snapshot version id (and
+      writes snapshot_version_id to $GITHUB_OUTPUT).
 
   publish  --plugin P --version V [--snapshot-version-id N]
       Publish the staging snapshot named V (or snapshot id N) to the market
@@ -269,19 +274,52 @@ def snapshot_k8s_resources(client, ctx):
             log(f"warning: could not give up share draft {share_id}: {exc}")
 
 
+def normalize_components(images):
+    """Accept {component: image} or the release plan's component list."""
+    if isinstance(images, dict):
+        return [{"component": role, "image": image} for role, image in images.items()]
+    return [{"component": c["component"], "image": c["image"], "env": c.get("env")} for c in images]
+
+
 def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
     target = load_target(plugin)
     ctx = staging_context(target)
     components = target["components"]
     deadline = time.monotonic() + timeout
+    plan = normalize_components(images)
+
+    switch = []        # (role, service_id, image)
+    redeploy = []      # roles whose image is unchanged but whose env changed
+    for item in plan:
+        env = item.get("env")
+        owner = env["component"] if env else item["component"]
+        service_id = components.get(owner)
+        if not service_id:
+            raise RainbondError(f"staging target for {plugin} has no '{owner}' component")
+        if env:
+            log(f"[{owner}] setting {env['name']}={item['image']} ({item['component']} image)")
+            client.call("rainbond_manage_component_envs", {
+                **ctx, "service_id": service_id, "operation": "upsert",
+                "attr_name": env["name"], "name": env["name"], "attr_value": item["image"],
+            })
+            redeploy.append(owner)
+        else:
+            switch.append((item["component"], service_id, item["image"]))
+    switched = {role for role, _, _ in switch}
+    redeploy = [role for role in dict.fromkeys(redeploy) if role not in switched]
 
     events = []
-    for role, image in images.items():
-        service_id = components.get(role)
-        if not service_id:
-            raise RainbondError(f"staging target for {plugin} has no '{role}' component")
+    for role, service_id, image in switch:
         log(f"[{role}] switching {service_id} to {image}")
         client.call("rainbond_change_component_image", {**ctx, "service_id": service_id, "image": image})
+        result = client.call("rainbond_build_component", {**ctx, "service_id": service_id, "is_deploy": True})
+        event_id = result.get("event_id")
+        if not event_id:
+            raise RainbondError(f"[{role}] deploy returned no event_id: {result}")
+        events.append((role, service_id, event_id))
+    for role in redeploy:
+        service_id = components[role]
+        log(f"[{role}] redeploying {service_id} for its new environment")
         result = client.call("rainbond_build_component", {**ctx, "service_id": service_id, "is_deploy": True})
         event_id = result.get("event_id")
         if not event_id:
@@ -309,7 +347,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         **ctx,
         "version": version,
         "version_alias": f"{plugin} {version}",
-        "app_version_info": f"{plugin} {version}: images {', '.join(images.values())}",
+        "app_version_info": f"{plugin} {version}: images {', '.join(item['image'] for item in plan)}",
     }
     k8s_resources = snapshot_k8s_resources(client, ctx)
     if k8s_resources:
@@ -471,8 +509,9 @@ def main(argv=None):
     dep = sub.add_parser("deploy-staging")
     dep.add_argument("--plugin", required=True)
     dep.add_argument("--version", required=True)
-    dep.add_argument("--backend-image", required=True)
-    dep.add_argument("--frontend-image", required=True)
+    dep.add_argument("--components-json")
+    dep.add_argument("--backend-image")
+    dep.add_argument("--frontend-image")
     dep.add_argument("--timeout", type=int, default=900)
     pub = sub.add_parser("publish")
     pub.add_argument("--plugin", required=True)
@@ -484,11 +523,13 @@ def main(argv=None):
     try:
         client = McpClient(os.environ.get("RAINBOND_URL", ""), os.environ.get("RAINBOND_TOKEN", ""))
         if args.command == "deploy-staging":
-            version_id = deploy_staging(
-                client, args.plugin, args.version,
-                {"backend": args.backend_image, "frontend": args.frontend_image},
-                timeout=args.timeout,
-            )
+            if args.components_json:
+                images = json.loads(args.components_json)
+            elif args.backend_image and args.frontend_image:
+                images = {"backend": args.backend_image, "frontend": args.frontend_image}
+            else:
+                parser.error("give --components-json, or --backend-image and --frontend-image")
+            version_id = deploy_staging(client, args.plugin, args.version, images, timeout=args.timeout)
             write_output("snapshot_version_id", version_id)
             print(version_id)
         else:

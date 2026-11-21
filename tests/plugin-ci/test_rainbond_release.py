@@ -19,8 +19,32 @@ TARGETS = {
         "app_id": 12,
         "components": {"backend": "svc-backend", "frontend": "svc-frontend"},
         "market": {"market_id": 4, "store_app_id": "store-app", "app_name": "监控中心"},
-    }
+    },
+    "rainbond-enterprise-pipeline": {
+        "team_name": "plugins",
+        "region_name": "rainbond",
+        "app_id": 4,
+        "components": {"api": "svc-api", "operator": "svc-operator", "frontend": "svc-ui"},
+    },
+    "rainbond-enterprise-logs": {
+        "team_name": "plugins",
+        "region_name": "rainbond",
+        "app_id": 15,
+        "components": {"frontend": "svc-logs-ui"},
+    },
 }
+
+PIPELINE_PLAN = [
+    {"component": "api", "kind": "backend", "image": "reg/rbd-pipeline-api:3.1.0", "env": None},
+    {"component": "operator", "kind": "backend", "image": "reg/rbd-pipeline-operator:3.1.0", "env": None},
+    {"component": "executor", "kind": "backend", "image": "reg/rbd-pipeline-executor:3.1.0",
+     "env": {"component": "operator", "name": "EXECUTOR_IMAGE"}},
+    {"component": "frontend", "kind": "frontend", "image": "reg/rainbond-enterprise-pipeline:3.1.0"},
+]
+
+
+def health(*service_ids):
+    return {"components": [{"service_id": sid, "status": "running", "critical_blocker": None} for sid in service_ids]}
 
 
 QUERYSET_REPR = (
@@ -114,6 +138,7 @@ def happy_answers():
         "rainbond_start_app_share_event": {"event": {"event_status": "start"}},
         "rainbond_get_app_share_event": [{"event": {"event_status": "start"}}, {"event": {"event_status": "success"}}],
         "rainbond_complete_app_share": {"completed": True},
+        "rainbond_manage_component_envs": {"updated": True},
     }
 
 
@@ -358,6 +383,69 @@ class DeployStagingTest(unittest.TestCase):
                 self.client(FakeServer({})), "rainbond-vm", "1.0.0",
                 {"backend": "b", "frontend": "f"},
             )
+
+    def test_multi_component_plugin_sets_env_image_then_deploys(self):
+        answers = happy_answers()
+        answers["rainbond_build_component"] = [{"event_id": "ev-api"}, {"event_id": "ev-op"}, {"event_id": "ev-ui"}]
+        answers["rainbond_get_app_health_overview"] = health("svc-api", "svc-operator", "svc-ui")
+        answers["rainbond_list_platform_plugins"] = {"items": [
+            {"plugin_id": "rainbond-enterprise-pipeline", "installed": True, "status": "RUNNING"}]}
+        server = FakeServer(answers)
+        rainbond_release.deploy_staging(self.client(server), "rainbond-enterprise-pipeline", "3.1.0",
+                                        PIPELINE_PLAN, sleep=lambda _: None)
+        names = [n for n, _ in server.calls]
+        # The executor image goes into the operator's env before any deployment starts.
+        self.assertEqual(names[0], "rainbond_manage_component_envs")
+        env = server.calls[0][1]
+        self.assertEqual((env["service_id"], env["operation"], env["attr_name"], env["attr_value"]),
+                         ("svc-operator", "upsert", "EXECUTOR_IMAGE", "reg/rbd-pipeline-executor:3.1.0"))
+        switched = [(a["service_id"], a["image"]) for n, a in server.calls if n == "rainbond_change_component_image"]
+        self.assertEqual(switched, [("svc-api", "reg/rbd-pipeline-api:3.1.0"),
+                                    ("svc-operator", "reg/rbd-pipeline-operator:3.1.0"),
+                                    ("svc-ui", "reg/rainbond-enterprise-pipeline:3.1.0")])
+        # The operator is switched anyway, so it is not deployed a second time.
+        built = [a["service_id"] for n, a in server.calls if n == "rainbond_build_component"]
+        self.assertEqual(built, ["svc-api", "svc-operator", "svc-ui"])
+        snapshot = next(a for n, a in server.calls if n == "rainbond_create_app_version_snapshot")
+        self.assertIn("reg/rbd-pipeline-executor:3.1.0", snapshot["app_version_info"])
+
+    def test_env_only_change_redeploys_the_owner(self):
+        answers = happy_answers()
+        answers["rainbond_build_component"] = [{"event_id": "ev-ui"}, {"event_id": "ev-op"}]
+        answers["rainbond_get_app_health_overview"] = health("svc-operator", "svc-ui")
+        answers["rainbond_list_platform_plugins"] = {"items": [
+            {"plugin_id": "rainbond-enterprise-pipeline", "installed": True, "status": "RUNNING"}]}
+        server = FakeServer(answers)
+        plan = [PIPELINE_PLAN[2], PIPELINE_PLAN[3]]
+        rainbond_release.deploy_staging(self.client(server), "rainbond-enterprise-pipeline", "3.1.0",
+                                        plan, sleep=lambda _: None)
+        built = [a["service_id"] for n, a in server.calls if n == "rainbond_build_component"]
+        self.assertEqual(built, ["svc-ui", "svc-operator"])
+        self.assertNotIn("svc-operator",
+                         [a["service_id"] for n, a in server.calls if n == "rainbond_change_component_image"])
+
+    def test_frontend_only_plugin(self):
+        answers = happy_answers()
+        answers["rainbond_build_component"] = {"event_id": "ev-ui"}
+        answers["rainbond_get_app_health_overview"] = health("svc-logs-ui")
+        answers["rainbond_list_platform_plugins"] = {"items": [
+            {"plugin_id": "rainbond-enterprise-logs", "installed": True, "status": "RUNNING"}]}
+        server = FakeServer(answers)
+        rainbond_release.deploy_staging(
+            self.client(server), "rainbond-enterprise-logs", "3.3.0",
+            [{"component": "frontend", "kind": "frontend", "image": "reg/rainbond-enterprise-logs:3.3.0"}],
+            sleep=lambda _: None)
+        switched = [(a["service_id"], a["image"]) for n, a in server.calls if n == "rainbond_change_component_image"]
+        self.assertEqual(switched, [("svc-logs-ui", "reg/rainbond-enterprise-logs:3.3.0")])
+        self.assertNotIn("rainbond_manage_component_envs", [n for n, _ in server.calls])
+
+    def test_missing_component_fails_before_any_change(self):
+        server = FakeServer(happy_answers())
+        plan = [{"component": "frontend", "image": "x"}, {"component": "worker", "image": "y"}]
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "has no 'worker' component"):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-enterprise-pipeline", "3.1.0",
+                                            plan, sleep=lambda _: None)
+        self.assertEqual(server.calls, [])
 
     def test_rerun_reuses_existing_snapshot(self):
         answers = happy_answers()

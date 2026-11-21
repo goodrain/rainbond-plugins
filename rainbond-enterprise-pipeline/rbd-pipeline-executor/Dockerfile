@@ -1,32 +1,35 @@
 # Build stage
-FROM golang:1.23-alpine AS builder
+# Runs on the build machine's own architecture and cross-compiles for the
+# target, so multi-arch builds do not emulate the whole Go toolchain.
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS builder
 
 WORKDIR /workspace
 
-# 配置国内镜像源加速（使用HTTP避免SSL问题）
-RUN sed -i 's/https/http/g' /etc/apk/repositories && \
-    sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories
+# Package and module mirrors. The defaults suit builds inside China; CI on
+# GitHub-hosted runners overrides them with the upstream sources. An empty
+# ALPINE_MIRROR keeps the image's own repositories.
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+ARG GOPROXY=https://goproxy.cn,direct
 
-# 配置 Go 模块代理加速
-ENV GOPROXY=https://goproxy.cn,direct
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
-# Copy go mod files
 COPY go.mod go.sum ./
-RUN go mod download
+RUN GOPROXY=${GOPROXY} go mod download
 
 # Copy source code
 COPY cmd/ cmd/
 COPY internal/ internal/
 
-# Build
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -o executor cmd/executor/main.go
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -a -o executor cmd/executor/main.go
 
 # Runtime stage
 FROM alpine:3.18
 
-# 配置国内镜像源加速（使用HTTP避免SSL问题）
-RUN sed -i 's/https/http/g' /etc/apk/repositories && \
-    sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories
+ARG ALPINE_MIRROR=https://mirrors.aliyun.com/alpine
+
+RUN if [ -n "${ALPINE_MIRROR}" ]; then sed -i "s#https://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR}#g" /etc/apk/repositories; fi
 
 RUN apk --no-cache add ca-certificates
 

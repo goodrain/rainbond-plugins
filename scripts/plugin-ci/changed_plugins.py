@@ -5,18 +5,29 @@ Usage:
   changed_plugins.py --base <sha> --head <sha>      # diff two commits
   changed_plugins.py --files-from <file>            # one path per line (tests)
   changed_plugins.py --all                          # every catalog plugin
+  changed_plugins.py --release-plan <plugin> --version <v>   # images one release builds
 
 Prints one JSON object:
   {
     "plugins":  ["rainbond-observability", ...],
-    "backend":  [{"plugin": ..., "directory": ..., "dockerfile": ..., "image_name": ...,
-                  "smoke_command": ..., "go_files": [...]}],
+    "backend":  [{"plugin": ..., "component": ..., "cache_key": ..., "directory": ..., "dockerfile": ...,
+                  "image_name": ..., "smoke_command": ..., "env": ..., "go_files": [...]}],
     "frontend": [{"plugin": ..., "directory": ..., "package_manager": ..., "node_version": ..., "lock_file": ...}],
     "infra":    true/false   # build/, scripts/, tests/, docker/ or .github/ changed
   }
 
 A plugin is "touched" when a file under its top-level directory changes, or
 when its entry in build/plugin-catalog.json changes.
+
+A catalog entry has either one "backend" (component name "backend") or a
+"backends" list for multi-component plugins, each with its own "component"
+name, which is the key of that component in PLUGIN_STAGING_TARGETS. A backend
+with "env": {"component": C, "name": N} is not a Rainbond component of its
+own: its image is passed to component C as environment variable N (for
+example the pipeline executor image, which the operator starts as jobs).
+
+--release-plan prints {"plugin", "version", "components": [...]} where each
+component has "component", "kind" (backend or frontend) and "image".
 """
 import argparse
 import json
@@ -63,6 +74,68 @@ def under(path, directory):
     return path.startswith(directory)
 
 
+def backend_entries(key, entry):
+    """Enabled backends of one catalog entry, normalized to a list."""
+    single = entry.get("backend") or {}
+    if single.get("enabled"):
+        return [{**single, "component": "backend"}]
+    return [be for be in entry.get("backends") or [] if be.get("enabled", True)]
+
+
+def cache_key(key, component):
+    # "backend" keeps the plugin's existing cache scope.
+    return key if component == "backend" else f"{key}-{component}"
+
+
+def frontend_entry(entry):
+    fe = entry.get("frontend") or {}
+    if not fe.get("enabled"):
+        return None
+    manager = fe["package_manager"]
+    lock = "yarn.lock" if manager == "yarn" else "package-lock.json"
+    return {
+        "directory": fe["directory"],
+        "type": fe.get("type", "plugin-js"),
+        "entry_path": "/static/main.js" if fe.get("type", "plugin-js") == "plugin-js" else "/",
+        "package_manager": manager,
+        "node_version": fe["node_version"],
+        "lock_file": f"{fe['directory']}/{lock}",
+    }
+
+
+def release_plan(key, catalog, registry, version):
+    """Images one release of the plugin builds, in deploy order (backends first)."""
+    entry = catalog.get(key)
+    if not entry:
+        raise ValueError(f"unknown plugin {key}")
+    if not (entry.get("release") or {}).get("enabled"):
+        raise ValueError(f"{key} is not release-enabled in {CATALOG_PATH}")
+    frontend = frontend_entry(entry)
+    if not frontend:
+        raise ValueError(f"{key} has no frontend; every platform plugin release ships one")
+    components = []
+    for be in backend_entries(key, entry):
+        components.append({
+            "component": be["component"],
+            "kind": "backend",
+            "cache_key": cache_key(key, be["component"]),
+            "directory": be["directory"],
+            "dockerfile": be.get("dockerfile", "Dockerfile"),
+            "image_name": be["image_name"],
+            "image": f"{registry}/{be['image_name']}:{version}",
+            "smoke_command": be.get("smoke_command", ""),
+            "env": be.get("env"),
+        })
+    components.append({
+        "component": "frontend",
+        "kind": "frontend",
+        "cache_key": key,
+        "image": f"{registry}/{key}:{version}",
+        **frontend,
+    })
+    return {"plugin": key, "version": version, "components": components}
+
+
 def build_matrix(files, catalog, extra_plugins=()):
     plugins = set(extra_plugins)
     for path in files:
@@ -73,34 +146,26 @@ def build_matrix(files, catalog, extra_plugins=()):
     backend, frontend = [], []
     for key in sorted(plugins):
         entry = catalog[key]
-        be = entry.get("backend") or {}
-        if be.get("enabled"):
+        for be in backend_entries(key, entry):
             directory = be["directory"]
             backend.append({
                 "plugin": key,
+                "component": be["component"],
+                "cache_key": cache_key(key, be["component"]),
                 "directory": directory,
                 "dockerfile": be.get("dockerfile", "Dockerfile"),
                 "image_name": be["image_name"],
                 "smoke_command": be.get("smoke_command", ""),
+                "env": be.get("env"),
                 "go_files": sorted(
                     f for f in files
                     if f.endswith(".go") and under(f, directory)
                     and os.path.exists(os.path.join(ROOT, f))
                 ),
             })
-        fe = entry.get("frontend") or {}
-        if fe.get("enabled"):
-            manager = fe["package_manager"]
-            lock = "yarn.lock" if manager == "yarn" else "package-lock.json"
-            frontend.append({
-                "plugin": key,
-                "directory": fe["directory"],
-                "type": fe.get("type", "plugin-js"),
-                "entry_path": "/static/main.js" if fe.get("type", "plugin-js") == "plugin-js" else "/",
-                "package_manager": manager,
-                "node_version": fe["node_version"],
-                "lock_file": f"{fe['directory']}/{lock}",
-            })
+        fe = frontend_entry(entry)
+        if fe:
+            frontend.append({"plugin": key, **fe})
 
     return {
         "plugins": sorted(plugins),
@@ -117,10 +182,25 @@ def main(argv=None):
     parser.add_argument("--files-from")
     parser.add_argument("--catalog", default=os.path.join(ROOT, CATALOG_PATH))
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--release-plan", metavar="PLUGIN")
+    parser.add_argument("--version")
     args = parser.parse_args(argv)
 
     with open(args.catalog, encoding="utf-8") as fh:
-        catalog = load_catalog(fh.read())
+        text = fh.read()
+    catalog = load_catalog(text)
+
+    if args.release_plan:
+        if not args.version:
+            parser.error("--release-plan needs --version")
+        try:
+            plan = release_plan(args.release_plan, catalog, json.loads(text)["registry"], args.version)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        json.dump(plan, sys.stdout, ensure_ascii=False)
+        sys.stdout.write("\n")
+        return 0
 
     extra = set()
     if args.all:
@@ -141,4 +221,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
