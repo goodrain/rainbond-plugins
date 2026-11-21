@@ -35,7 +35,7 @@ import { getCleanBusinessGroupIds, getDefaultBusinessGroupKey } from '@/componen
 import { getN9eConfig } from '@/pages/siteSettings/services';
 import HeaderMenu from './components/menu/SideMenu';
 import Content from './routers';
-import Empty from '../public/image/empty.png';
+import Empty from '../public/image/Empty.png';
 
 // @ts-ignore
 import useIsPlus from 'plus:/components/useIsPlus';
