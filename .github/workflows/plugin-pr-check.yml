@@ -97,7 +97,7 @@ jobs:
         run: bash tests/plugin-frontend/run.sh
 
   backend:
-    name: backend (${{ matrix.plugin }})
+    name: backend (${{ matrix.plugin }}, ${{ matrix.component }})
     needs: detect
     if: needs.detect.outputs.has_backend == 'true'
     runs-on: ubuntu-latest
@@ -141,7 +141,7 @@ jobs:
         run: go build ./...
 
   backend-image:
-    name: backend image (${{ matrix.target.plugin }}, ${{ matrix.arch }})
+    name: backend image (${{ matrix.target.plugin }}, ${{ matrix.target.component }}, ${{ matrix.arch }})
     needs: [detect, backend]
     if: needs.detect.outputs.has_backend == 'true'
     runs-on: ubuntu-latest
@@ -173,9 +173,9 @@ jobs:
             GOPROXY=https://proxy.golang.org,direct
           tags: ${{ matrix.target.image_name }}:pr-check-${{ matrix.arch }}
           cache-from: |
-            type=gha,version=2,scope=plugin-${{ matrix.target.plugin }}-backend-${{ matrix.arch }}
-            type=gha,version=2,scope=plugin-${{ matrix.target.plugin }}-backend
-          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ matrix.target.plugin }}-backend-${{ matrix.arch }},ignore-error=true,timeout=5m
+            type=gha,version=2,scope=plugin-${{ matrix.target.cache_key }}-backend-${{ matrix.arch }}
+            type=gha,version=2,scope=plugin-${{ matrix.target.cache_key }}-backend
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ matrix.target.cache_key }}-backend-${{ matrix.arch }},ignore-error=true,timeout=5m
 
       - name: Smoke backend image
         env:

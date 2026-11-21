@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "plugin-ci"))
@@ -10,6 +11,24 @@ import changed_plugins  # noqa: E402
 
 with open(os.path.join(ROOT, "build", "plugin-catalog.json"), encoding="utf-8") as fh:
     CATALOG = json.load(fh)["plugins"]
+
+# A multi-component plugin shaped like the pipeline plugin (api, operator, and an
+# executor image the operator starts as jobs), so the format is tested on its own.
+MULTI = {
+    "rainbond-multi": {
+        "frontend": {"enabled": True, "type": "spa", "directory": "rainbond-multi/studio",
+                     "package_manager": "npm", "node_version": "22"},
+        "backends": [
+            {"component": "api", "directory": "rainbond-multi/api", "image_name": "multi-api",
+             "smoke_command": "test -x /app/api"},
+            {"component": "operator", "directory": "rainbond-multi/operator", "image_name": "multi-operator",
+             "smoke_command": "/manager -h"},
+            {"component": "executor", "directory": "rainbond-multi/executor", "image_name": "multi-executor",
+             "env": {"component": "operator", "name": "EXECUTOR_IMAGE"}},
+        ],
+        "release": {"enabled": True},
+    }
+}
 
 
 class BuildMatrixTest(unittest.TestCase):
@@ -91,19 +110,99 @@ class BuildMatrixTest(unittest.TestCase):
 
     def test_catalog_backend_directories_exist(self):
         for key, entry in CATALOG.items():
-            backend = entry.get("backend") or {}
-            if not backend.get("enabled"):
-                continue
-            directory = os.path.join(ROOT, backend["directory"])
-            self.assertTrue(os.path.isfile(os.path.join(directory, "go.mod")), key)
-            self.assertTrue(os.path.isfile(os.path.join(directory, backend.get("dockerfile", "Dockerfile"))), key)
-            self.assertRegex(backend["image_name"], r"^[a-z0-9][a-z0-9-]*$", key)
+            for backend in changed_plugins.backend_entries(key, entry):
+                with self.subTest(plugin=key, component=backend["component"]):
+                    directory = os.path.join(ROOT, backend["directory"])
+                    self.assertTrue(os.path.isfile(os.path.join(directory, "go.mod")))
+                    self.assertTrue(os.path.isfile(os.path.join(directory, backend.get("dockerfile", "Dockerfile"))))
+                    self.assertRegex(backend["image_name"], r"^[a-z0-9][a-z0-9-]*$")
+                    self.assertRegex(backend["component"], r"^[a-z][a-z0-9-]*$")
 
-    def test_release_requires_backend_and_frontend(self):
+    def test_backend_component_names_are_unique_and_env_targets_exist(self):
+        for key, entry in CATALOG.items():
+            names = [be["component"] for be in changed_plugins.backend_entries(key, entry)]
+            self.assertEqual(len(names), len(set(names)), key)
+            self.assertNotIn("frontend", names, key)
+            for be in changed_plugins.backend_entries(key, entry):
+                if be.get("env"):
+                    self.assertIn(be["env"]["component"], names, key)
+                    self.assertFalse(be["env"]["component"] == be["component"], key)
+
+    def test_release_requires_frontend(self):
         for key, entry in CATALOG.items():
             if (entry.get("release") or {}).get("enabled"):
-                self.assertTrue((entry.get("backend") or {}).get("enabled"), key)
                 self.assertTrue((entry.get("frontend") or {}).get("enabled"), key)
+
+    def test_multi_backend_plugin_selects_every_backend(self):
+        files = ["rainbond-multi/operator/cmd/main.go"]
+        with mock.patch.object(changed_plugins.os.path, "exists", return_value=True):
+            result = changed_plugins.build_matrix(files, MULTI)
+        self.assertEqual(result["plugins"], ["rainbond-multi"])
+        self.assertEqual([b["component"] for b in result["backend"]], ["api", "operator", "executor"])
+        self.assertEqual([b["cache_key"] for b in result["backend"]],
+                         ["rainbond-multi-api", "rainbond-multi-operator", "rainbond-multi-executor"])
+        operator = result["backend"][1]
+        self.assertEqual(operator["go_files"], files)
+        self.assertEqual(result["backend"][0]["go_files"], [])
+        self.assertEqual(result["backend"][2]["env"], {"component": "operator", "name": "EXECUTOR_IMAGE"})
+
+    def test_single_backend_keeps_its_cache_scope(self):
+        result = changed_plugins.build_matrix([], CATALOG, extra_plugins={"rainbond-gpu"})
+        self.assertEqual(result["backend"][0]["component"], "backend")
+        self.assertEqual(result["backend"][0]["cache_key"], "rainbond-gpu")
+
+
+class ReleasePlanTest(unittest.TestCase):
+    REGISTRY = "registry.example/rbd-plugins"
+
+    def plan(self, plugin, version="1.2.3", catalog=CATALOG):
+        return changed_plugins.release_plan(plugin, catalog, self.REGISTRY, version)
+
+    def test_standard_plugin(self):
+        plan = self.plan("rainbond-gpu")
+        self.assertEqual([(c["component"], c["kind"], c["image"]) for c in plan["components"]], [
+            ("backend", "backend", "registry.example/rbd-plugins/rainbond-gpu-backend:1.2.3"),
+            ("frontend", "frontend", "registry.example/rbd-plugins/rainbond-gpu:1.2.3"),
+        ])
+
+    def test_frontend_only_plugins(self):
+        for plugin, entry_path in (("rainbond-enterprise-logs", "/static/main.js"),
+                                   ("rainbond-enterprise-alarm", "/")):
+            with self.subTest(plugin=plugin):
+                components = self.plan(plugin)["components"]
+                self.assertEqual([c["component"] for c in components], ["frontend"])
+                self.assertEqual(components[0]["image"], f"{self.REGISTRY}/{plugin}:1.2.3")
+                self.assertEqual(components[0]["entry_path"], entry_path)
+
+    def test_sourcescan_has_backend_and_frontend(self):
+        components = self.plan("rainbond-sourcescan")["components"]
+        self.assertEqual([c["component"] for c in components], ["backend", "frontend"])
+        self.assertEqual(components[0]["directory"], "rainbond-sourcescan")
+        self.assertEqual(components[0]["image"], f"{self.REGISTRY}/rainbond-sourcescan-backend:1.2.3")
+
+    def test_multi_component_plugin(self):
+        components = self.plan("rainbond-multi", catalog=MULTI)["components"]
+        self.assertEqual([c["component"] for c in components], ["api", "operator", "executor", "frontend"])
+        self.assertEqual(components[2]["image"], f"{self.REGISTRY}/multi-executor:1.2.3")
+        self.assertEqual(components[3]["image"], f"{self.REGISTRY}/rainbond-multi:1.2.3")
+        self.assertEqual(components[3]["entry_path"], "/")
+        self.assertEqual(components[2]["env"], {"component": "operator", "name": "EXECUTOR_IMAGE"})
+        self.assertIsNone(components[0]["env"])
+
+    def test_refuses_plugins_that_are_not_release_enabled(self):
+        for plugin in ("rainbond-kb", "rainbond-hub", "rainbond-enterprise-pipeline", "rainbond-unknown"):
+            with self.subTest(plugin=plugin):
+                with self.assertRaises(ValueError):
+                    self.plan(plugin)
+
+    def test_cli_prints_plan_and_fails_for_unknown_plugin(self):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(changed_plugins.main(["--release-plan", "rainbond-enterprise-logs", "--version", "3.3.0"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["components"][0]["component"], "frontend")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(changed_plugins.main(["--release-plan", "rainbond-kb", "--version", "1.0.0"]), 1)
 
 
 if __name__ == "__main__":
