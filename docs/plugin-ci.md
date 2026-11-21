@@ -8,13 +8,13 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 
 - 插件目录下有文件改动，或它在 `plugin-catalog.json` 里的条目有改动，就算改到了这个插件。
 - 登记了后端的插件（`backend`，或多组件插件的 `backends` 列表，见下文「插件的组件」）：每个后端分别对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`。校验通过后，amd64 和 arm64 的镜像构建拆成两个并行任务，并用 `backend.smoke_command` 各启动一次容器（arm64 的容器启动检查使用 QEMU）。
-- 后端 Dockerfile 的编译阶段在构建机自身的架构上执行（`FROM --platform=$BUILDPLATFORM`）。纯 Go 后端使用 `GOARCH=$TARGETARCH`；GPU、灾备恢复、源码扫描和流水线 api 后端依赖 CGO SQLite，使用 `tonistiigi/xx` 配置目标平台的头文件、库和 C 编译参数，再通过 `xx-go` 交叉编译并检查产物架构，避免在 QEMU 中运行整个 Go/C 编译过程。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
+- 后端 Dockerfile 的编译阶段在构建机自身的架构上执行（`FROM --platform=$BUILDPLATFORM`）。纯 Go 后端使用 `GOARCH=$TARGETARCH`；GPU、灾备恢复和源码扫描后端依赖 CGO SQLite，使用 `tonistiigi/xx` 配置目标平台的头文件、库和 C 编译参数，再通过 `xx-go` 交叉编译并检查产物架构，避免在 QEMU 中运行整个 Go/C 编译过程。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
 - Docker 构建通过 GitHub Actions cache v2 持久保存镜像层和模块下载层，缓存按插件、前后端和独立构建的 CPU 架构区分，并使用 `mode=max` 保留编译阶段。main 分支提交后的检查任务会预热缓存，后续 tag 发版可以读取这些缓存。源码变化会使对应编译层失效，这不等同于持久保存 Go 的增量编译缓存；首次构建或依赖变化仍需要下载和编译。缓存写入失败不会使构建失败。
 - `frontend.enabled` 的插件：用发版同一个脚本安装依赖、构建、打包，构建前端镜像并检查它能返回入口文件（`/static/main.js`，spa 类型检查 `/`）。如果 `package.json` 里定义了 `lint` 或 `test`，也会运行。
 - 改动了 `build/`、`scripts/`、`tests/`、`docker/` 或 `.github/` 时，还会跑 `tests/plugin-ci` 和 `tests/plugin-frontend`。
 - 最后一个任务 `plugin-pr-check` 汇总以上结果。合并前必需检查只需要设置这一个。
 
-目前 `rainbond-observability`、`rainbond-vm`、`rainbond-gpu`、`rainbond-recovery`、`rainbond-security-center` 和 `rainbond-sourcescan` 登记了 `backend`，`rainbond-enterprise-pipeline` 登记了 `backends`（api、operator、executor）。其他插件改动时只检查前端。给其他插件补上后端条目后，会自动开始检查后端。
+目前 `rainbond-observability`、`rainbond-vm`、`rainbond-gpu`、`rainbond-recovery`、`rainbond-security-center` 和 `rainbond-sourcescan` 登记了 `backend`。其他插件改动时只检查前端。给其他插件补上后端条目后，会自动开始检查后端。
 
 ## 插件的组件
 
@@ -24,7 +24,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 |---|---|---|---|
 | 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心、GPU 管理、源码扫描 |
 | 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心、告警中心 |
-| 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 流水线 |
+| 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 流水线（api、operator、executor，尚未接入） |
 
 - 插件应用里其他组件（Grafana、Loki、夜莺、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。

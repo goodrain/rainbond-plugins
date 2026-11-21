@@ -75,39 +75,6 @@
         "package_manager": "npm",
         "output_dir": "dist",
         "node_version": "22"
-      },
-      "backends": [
-        {
-          "component": "api",
-          "language": "go",
-          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-api",
-          "dockerfile": "Dockerfile",
-          "image_name": "rbd-pipeline-api",
-          "smoke_command": "test -x /app/rbd-pipeline-api"
-        },
-        {
-          "component": "operator",
-          "language": "go",
-          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-operator",
-          "dockerfile": "Dockerfile",
-          "image_name": "rbd-pipeline-operator",
-          "smoke_command": "/manager -h"
-        },
-        {
-          "component": "executor",
-          "language": "go",
-          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-executor",
-          "dockerfile": "Dockerfile",
-          "image_name": "rbd-pipeline-executor",
-          "smoke_command": "test -x /executor",
-          "env": {
-            "component": "operator",
-            "name": "EXECUTOR_IMAGE"
-          }
-        }
-      ],
-      "release": {
-        "enabled": true
       }
     },
     "rainbond-gpu": {
