@@ -23,7 +23,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 | 插件类型 | 清单写法 | 构建的镜像 | 例子 |
 |---|---|---|---|
 | 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心、GPU 管理、源码扫描 |
-| 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心、告警中心 |
+| 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心 |
 | 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 流水线（api、operator、executor，尚未接入） |
 
 - 插件应用里其他组件（Grafana、Loki、夜莺、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
