@@ -24,9 +24,9 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 |---|---|---|---|
 | 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心、GPU 管理、源码扫描 |
 | 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心 |
-| 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 流水线（api、operator、executor，尚未接入） |
+| 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 告警中心（n9e）；流水线（api、operator、executor，尚未接入） |
 
-- 插件应用里其他组件（Grafana、Loki、夜莺、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
+- 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。
 - 有的镜像不是一个独立组件，而是由另一个组件引用。例如流水线的 executor 镜像由 operator 按环境变量 `EXECUTOR_IMAGE` 启动成任务。这种后端写 `"env": {"component": "operator", "name": "EXECUTOR_IMAGE"}`：测试环境部署时把新镜像写进 operator 的这个环境变量，再部署 operator。
 - 发版必须有前端；后端可以没有，也可以有多个。

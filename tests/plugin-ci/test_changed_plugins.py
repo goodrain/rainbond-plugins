@@ -189,13 +189,18 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertIsNone(components[0]["env"])
 
     def test_refuses_plugins_that_are_not_release_enabled(self):
-        # rainbond-enterprise-alarm: the directory holds the Nightingale SPA, not the
-        # JSInject bundle its plugin component serves, so it must not be released from here.
         for plugin in ("rainbond-kb", "rainbond-hub", "rainbond-enterprise-pipeline",
-                       "rainbond-enterprise-alarm", "rainbond-unknown"):
+                       "rainbond-unknown"):
             with self.subTest(plugin=plugin):
                 with self.assertRaises(ValueError):
                     self.plan(plugin)
+
+    def test_alarm_builds_n9e_and_plugin_frontend(self):
+        components = self.plan("rainbond-enterprise-alarm")["components"]
+        self.assertEqual([c["component"] for c in components], ["n9e", "frontend"])
+        self.assertEqual(components[0]["directory"], "rainbond-enterprise-alarm/n9e")
+        self.assertEqual(components[1]["directory"], "rainbond-enterprise-alarm/plugin")
+        self.assertEqual(components[1]["type"], "plugin-js")
 
     def test_cli_prints_plan_and_fails_for_unknown_plugin(self):
         import contextlib, io

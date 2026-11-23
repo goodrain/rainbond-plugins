@@ -25,11 +25,24 @@
       "distribution": "enterprise",
       "frontend": {
         "enabled": true,
-        "type": "spa",
-        "directory": "rainbond-enterprise-alarm",
-        "package_manager": "npm",
-        "output_dir": "pub",
-        "node_version": "16.15.0"
+        "type": "plugin-js",
+        "directory": "rainbond-enterprise-alarm/plugin",
+        "package_manager": "yarn",
+        "output_dir": "dist",
+        "node_version": "22"
+      },
+      "backends": [
+        {
+          "component": "n9e",
+          "language": "go",
+          "directory": "rainbond-enterprise-alarm/n9e",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-enterprise-alarm-n9e",
+          "smoke_command": "test -x /app/n9e"
+        }
+      ],
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-enterprise-base": {
