@@ -1,0 +1,8 @@
+{
+  "type": "page-app",
+  "name": "rainbond-enterprise-alarm",
+  "id": "rainbond-enterprise-alarm",
+  "version": "%VERSION%",
+  "updated": "%TODAY%",
+  "to": "/plugins/%PLUGIN_ID%"
+}
