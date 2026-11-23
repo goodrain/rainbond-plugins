@@ -53,6 +53,10 @@ package_manager="$(jq -r '.frontend.package_manager' <<<"${resolved}")"
 output_dir="$(jq -r '.frontend.output_dir' <<<"${resolved}")"
 frontend_type="$(jq -r '.frontend.type' <<<"${resolved}")"
 plugin_id="$(jq -r '.plugin_id' <<<"${resolved}")"
+# Enterprise plugin-js frontends ship behind the license server unless the
+# catalog opts out with frontend.license: false.
+license="$(jq -r 'if .frontend.license != null then .frontend.license
+  else (.distribution == "enterprise" and (.frontend.type // "plugin-js") == "plugin-js") end' <<<"${resolved}")"
 resolved_tag="$(jq -r '.image_tag' <<<"${resolved}")"
 resolved_request_id="$(jq -r '.request_id' <<<"${resolved}")"
 
@@ -92,4 +96,5 @@ esac
   --destination "${destination_dir}" \
   --version "${resolved_tag}" \
   --commit "${commit_sha}" \
-  --request-id "${resolved_request_id}"
+  --request-id "${resolved_request_id}" \
+  --license "${license}"
