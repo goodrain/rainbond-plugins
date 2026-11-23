@@ -1,6 +1,6 @@
 import React, { Component } from 'react'
 import { ConfigProvider } from 'antd'
-import Content from '../page/Content/index'
+import Content from '../page/content/index'
 import intl from 'react-intl-universal';
 import dayjs from 'dayjs';
 import enUS from 'antd/locale/en_US';
