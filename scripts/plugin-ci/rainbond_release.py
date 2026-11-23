@@ -388,6 +388,54 @@ def resolve_market_name(client, market):
     raise RainbondError(f"market {market['market_id']} is not configured on staging")
 
 
+def parse_version(value):
+    """'3.2' -> (3, 2, 0); None for versions that are not plain numbers."""
+    parts = str(value or "").split("-")[0].split(".")
+    if not parts or not all(p.isdigit() for p in parts):
+        return None
+    nums = [int(p) for p in parts]
+    return tuple(nums + [0] * (3 - len(nums)))
+
+
+def market_versions(client, market, market_name):
+    """Versions of the plugin's app already in the market."""
+    for enterprise in client.call("rainbond_query_enterprises", {}).get("items") or []:
+        result = client.call("rainbond_query_app_model_versions", {
+            "enterprise_id": enterprise.get("enterprise_id"),
+            "source": "cloud",
+            "market_name": market_name,
+            "app_model_id": market["store_app_id"],
+            "query_all": True,
+        })
+        return [item.get("version") for item in result.get("items") or [] if item.get("version")]
+    raise RainbondError("staging has no enterprise to query the market with")
+
+
+def check_version(client, plugin, version):
+    """Refuse a version that is not newer than every version in the market.
+
+    Users only see an upgrade when the new version is higher, so the release
+    version must continue from the market (e.g. 3.2 -> 3.2.1), not from an
+    image tag or a missing git tag.
+    """
+    target = load_target(plugin)
+    market = target.get("market") or {}
+    if not market.get("store_app_id"):
+        raise RainbondError(f"staging target for {plugin} has no market.store_app_id")
+    market_name = resolve_market_name(client, market)
+    existing = [v for v in market_versions(client, market, market_name) if parse_version(v)]
+    if not existing:
+        return None
+    latest = max(existing, key=parse_version)
+    wanted = parse_version(version)
+    if wanted is None or wanted <= parse_version(latest):
+        raise RainbondError(
+            f"{plugin} {version} is not newer than market version {latest}; "
+            f"release a version above {latest} (for example {latest}.1 or the next minor)"
+        )
+    return latest
+
+
 def wait_for_share_events(client, ctx, share_id, deadline, sleep=time.sleep):
     """Run every share sync event (image push to the market) and wait for all."""
     base = {"team_name": ctx["team_name"], "region_name": ctx["region_name"], "share_id": share_id}
@@ -445,6 +493,7 @@ def publish(client, plugin, version, version_id=None, timeout=1800, sleep=time.s
     if missing:
         raise RainbondError(f"staging target for {plugin} has no market.{', market.'.join(missing)}")
     market_name = resolve_market_name(client, market)
+    check_version(client, plugin, version)
     scope_target = {"store_id": market_name}
 
     record = client.call("rainbond_create_app_share_record", {
@@ -518,6 +567,9 @@ def main(argv=None):
     pub.add_argument("--version", required=True)
     pub.add_argument("--snapshot-version-id")
     pub.add_argument("--timeout", type=int, default=1800)
+    chk = sub.add_parser("check-version")
+    chk.add_argument("--plugin", required=True)
+    chk.add_argument("--version", required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -532,6 +584,9 @@ def main(argv=None):
             version_id = deploy_staging(client, args.plugin, args.version, images, timeout=args.timeout)
             write_output("snapshot_version_id", version_id)
             print(version_id)
+        elif args.command == "check-version":
+            latest = check_version(client, args.plugin, args.version)
+            print(f"{args.plugin} {args.version} is newer than market version {latest or '(none)'}")
         else:
             result = publish(client, args.plugin, args.version, args.snapshot_version_id, timeout=args.timeout)
             print(json.dumps(result, ensure_ascii=False))

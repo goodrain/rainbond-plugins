@@ -130,6 +130,7 @@ def happy_answers():
         "rainbond_create_app_version_snapshot": {"snapshot": {"version_id": 99, "created": True}},
         "rainbond_query_enterprises": {"items": [{"enterprise_id": "ent-1"}]},
         "rainbond_query_cloud_markets": {"items": [{"ID": 3, "name": "other"}, {"ID": 4, "name": "enterprise"}]},
+        "rainbond_query_app_model_versions": {"items": [{"version": "2.2"}, {"version": "2.2.9"}, {"version": "1.10"}]},
         "rainbond_submit_app_share_info": {"submitted": True},
         "rainbond_list_app_share_events": {"event_list": [
             {"ID": 501, "type": "service", "service_name": "插件后端", "event_status": "not_start"},
@@ -529,6 +530,32 @@ class DeployStagingTest(unittest.TestCase):
         with self.assertRaisesRegex(rainbond_release.RainbondError, "no staging snapshot named 2.3.0"):
             self.publish(server)
         self.assertNotIn("rainbond_create_app_share_record", [n for n, _ in server.calls])
+
+    def test_publish_refuses_version_not_above_market(self):
+        answers = self.publish_answers()
+        answers["rainbond_query_app_model_versions"] = {"items": [{"version": "3.2"}, {"version": "3.1"}]}
+        server = FakeServer(answers)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "not newer than market version 3.2"):
+            self.publish(server)
+        self.assertNotIn("rainbond_create_app_share_record", [n for n, _ in server.calls])
+        versions = self.call(server, "rainbond_query_app_model_versions")
+        self.assertEqual(versions["app_model_id"], "store-app")
+        self.assertEqual(versions["market_name"], "enterprise")
+
+    def test_check_version_compares_numerically(self):
+        answers = happy_answers()
+        answers["rainbond_query_app_model_versions"] = {"items": [{"version": "3.2"}, {"version": "3.10"}, {"version": "beta"}]}
+        client = self.client(FakeServer(answers))
+        self.assertEqual(rainbond_release.check_version(client, "rainbond-observability", "3.10.1"), "3.10")
+        for version in ("3.10", "3.10.0", "3.9.9", "1.0.1"):
+            with self.assertRaises(rainbond_release.RainbondError):
+                rainbond_release.check_version(client, "rainbond-observability", version)
+
+    def test_check_version_allows_first_market_version(self):
+        answers = happy_answers()
+        answers["rainbond_query_app_model_versions"] = {"items": []}
+        client = self.client(FakeServer(answers))
+        self.assertIsNone(rainbond_release.check_version(client, "rainbond-observability", "1.0.0"))
 
     def test_unknown_market_id_is_reported(self):
         answers = self.publish_answers()
