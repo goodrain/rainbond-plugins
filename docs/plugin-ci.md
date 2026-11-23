@@ -32,6 +32,16 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 - 发版必须有前端；后端可以没有，也可以有多个。
 - `smoke_command` 会以镜像的 entrypoint 运行。程序不支持 `-h` 这类立即退出的参数时，用 `test -x <二进制路径>` 检查文件存在。
 
+## 企业版插件的授权
+
+企业版插件（目录里 `distribution: enterprise`，前端类型 `plugin-js`）的前端镜像不是 nginx，而是把 main.js 嵌进 rainbond-plugin-template 的 Go 服务（`docker/plugin-license/`）：
+
+- 授权（`rbd-system/rbd-license-info`）包含该插件 ID 时，`/static/main.js` 正常返回；否则返回 403，控制台里插件不显示。
+- 开源插件（`distribution: opensource`）和 `spa` 类型的前端仍然用 nginx。
+- 单个企业版插件不需要授权层时，在 `frontend` 里加 `"license": false`。
+- CI 检查这类镜像时不启动服务（集群外拿不到授权），而是运行 `/bin/plugin -check`，确认公钥能加载、main.js 已嵌入、插件 ID 已写入。
+- 测试环境的授权必须包含要发版的插件 ID，否则发版后在测试环境里插件是 403。
+
 ## 发版（`.github/workflows/plugin-release.yml`）
 
 有两种方式开始发版，后面的步骤完全一样。

@@ -96,4 +96,36 @@ printf 'app\n' > "${spa_source}/assets/app.123.js"
 [[ -f "${spa_destination}/site/assets/app.123.js" ]] || fail "SPA assets were not copied"
 [[ "$(jq -r '.type' "${spa_destination}/site/build-manifest.json")" == "spa" ]] || fail "SPA manifest is wrong"
 
+license_destination="${TEMP_DIR}/license-destination"
+"${PACKAGER}" \
+  --plugin-id test-enterprise \
+  --type plugin-js \
+  --source "${plugin_source}" \
+  --destination "${license_destination}" \
+  --version v1.2.3 \
+  --commit deadbeef \
+  --request-id request-license \
+  --license true
+cmp -s "${plugin_source}/bundle.js" "${license_destination}/main.js" || fail "license image must embed the bundle as main.js"
+[[ "$(cat "${license_destination}/plugin-id")" == "test-enterprise" ]] || fail "license image plugin ID is wrong"
+[[ "$(cat "${license_destination}/version")" == "v1.2.3" ]] || fail "license image version is wrong"
+[[ -f "${license_destination}/template/go.mod" ]] || fail "license template was not staged"
+[[ -f "${license_destination}/template/public.pem" ]] || fail "license public key was not staged"
+rg -q 'main.PluginID=' "${license_destination}/Dockerfile" || fail "license Dockerfile must set the plugin ID"
+[[ ! -e "${license_destination}/site" ]] || fail "license image must not stage an nginx site"
+[[ "$(jq -r '.license' "${license_destination}/build-metadata.json")" == "true" ]] || fail "build metadata must record the license gate"
+
+if "${PACKAGER}" \
+  --plugin-id test-spa \
+  --type spa \
+  --source "${spa_source}" \
+  --destination "${TEMP_DIR}/license-spa" \
+  --version release-1 \
+  --commit deadbeef \
+  --request-id request-spa \
+  --license true >/dev/null 2>&1
+then
+  fail "license gate must reject spa frontends"
+fi
+
 printf 'package_frontend_test: passed\n'

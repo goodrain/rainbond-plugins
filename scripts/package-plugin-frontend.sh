@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NGINX_CONFIG="${ROOT_DIR}/docker/plugin-frontend/nginx.conf"
 DOCKERFILE="${ROOT_DIR}/docker/plugin-frontend/Dockerfile"
+LICENSE_DIR="${ROOT_DIR}/docker/plugin-license"
 
 fail() {
   printf 'package-plugin-frontend: %s\n' "$1" >&2
@@ -17,6 +18,7 @@ destination_dir=""
 version=""
 commit_sha=""
 request_id=""
+license="false"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -48,6 +50,10 @@ while [[ $# -gt 0 ]]; do
       request_id="${2:-}"
       shift 2
       ;;
+    --license)
+      license="${2:-}"
+      shift 2
+      ;;
     *)
       fail "unknown argument: $1"
       ;;
@@ -62,8 +68,44 @@ done
 [[ "${version}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || fail "invalid version"
 [[ "${commit_sha}" =~ ^[0-9a-fA-F]{7,64}$ ]] || fail "invalid commit SHA"
 [[ "${request_id}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || fail "invalid request ID"
+[[ "${license}" == "true" || "${license}" == "false" ]] || fail "--license must be true or false"
+[[ "${license}" == "false" || "${frontend_type}" == "plugin-js" ]] || fail "license gate only supports plugin-js frontends"
 [[ -f "${NGINX_CONFIG}" ]] || fail "nginx config not found: ${NGINX_CONFIG}"
 [[ -f "${DOCKERFILE}" ]] || fail "Dockerfile not found: ${DOCKERFILE}"
+
+write_build_metadata() {
+  jq -n \
+    --arg plugin_id "${plugin_id}" \
+    --arg type "${frontend_type}" \
+    --arg version "${version}" \
+    --arg commit "${commit_sha}" \
+    --arg request_id "${request_id}" \
+    --argjson license "${license}" \
+    '{plugin_id: $plugin_id, type: $type, version: $version, commit: $commit, request_id: $request_id, license: $license}' \
+    > "${destination_dir}/build-metadata.json"
+}
+
+if [[ "${license}" == "true" ]]; then
+  # Enterprise plugin: embed the single entry in the license server, which
+  # serves it at /static/main.js only while the cluster license grants
+  # this plugin ID. rbd-api proxies only that one file, as with nginx.
+  [[ -f "${LICENSE_DIR}/Dockerfile" ]] || fail "license Dockerfile not found: ${LICENSE_DIR}/Dockerfile"
+  entry_files=()
+  while IFS= read -r entry_file; do
+    entry_files+=("${entry_file}")
+  done < <(find "${source_dir}" -maxdepth 1 -type f -name '*.js' ! -name '*.map' -print | sort)
+  [[ "${#entry_files[@]}" -eq 1 ]] || fail "expected exactly one top-level JavaScript entry, found ${#entry_files[@]}"
+
+  mkdir -p "${destination_dir}"
+  cp -R "${LICENSE_DIR}/template" "${destination_dir}/template"
+  cp "${LICENSE_DIR}/Dockerfile" "${destination_dir}/Dockerfile"
+  cp "${entry_files[0]}" "${destination_dir}/main.js"
+  printf '%s' "${plugin_id}" > "${destination_dir}/plugin-id"
+  printf '%s' "${version}" > "${destination_dir}/version"
+  write_build_metadata
+  printf 'Packaged %s frontend (license gate) in %s\n' "${plugin_id}" "${destination_dir}"
+  exit 0
+fi
 
 mkdir -p "${destination_dir}/site"
 cp -R "${source_dir}/." "${destination_dir}/site/"
@@ -121,13 +163,6 @@ else
     > "${destination_dir}/site/build-manifest.json"
 fi
 
-jq -n \
-  --arg plugin_id "${plugin_id}" \
-  --arg type "${frontend_type}" \
-  --arg version "${version}" \
-  --arg commit "${commit_sha}" \
-  --arg request_id "${request_id}" \
-  '{plugin_id: $plugin_id, type: $type, version: $version, commit: $commit, request_id: $request_id}' \
-  > "${destination_dir}/build-metadata.json"
+write_build_metadata
 
 printf 'Packaged %s frontend in %s\n' "${plugin_id}" "${destination_dir}"
