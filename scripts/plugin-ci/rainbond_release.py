@@ -472,7 +472,7 @@ def wait_for_share_events(client, ctx, share_id, deadline, sleep=time.sleep):
             sleep(10)
 
 
-def publish(client, plugin, version, version_id=None, timeout=1800, sleep=time.sleep):
+def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.sleep):
     """Publish a staging snapshot through the console's normal publish flow.
 
     This is the same flow as 发布到应用市场 in the console UI (share record ->
@@ -566,7 +566,7 @@ def main(argv=None):
     pub.add_argument("--plugin", required=True)
     pub.add_argument("--version", required=True)
     pub.add_argument("--snapshot-version-id")
-    pub.add_argument("--timeout", type=int, default=1800)
+    pub.add_argument("--timeout", type=int, default=3600)
     chk = sub.add_parser("check-version")
     chk.add_argument("--plugin", required=True)
     chk.add_argument("--version", required=True)

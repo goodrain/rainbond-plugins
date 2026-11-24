@@ -357,7 +357,7 @@ jobs:
     needs: resolve
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'publish'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     permissions:
       contents: write
     steps:
