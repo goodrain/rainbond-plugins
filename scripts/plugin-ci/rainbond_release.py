@@ -66,7 +66,7 @@ class McpClient:
             "id": self._id,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
-        }).encode("utf-8")
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         request = urllib.request.Request(
             self.endpoint,
             data=body,
@@ -77,8 +77,14 @@ class McpClient:
                 "Authorization": "Bearer " + self.token,
             },
         )
+        # CRD-heavy snapshots can take minutes to upload from a hosted runner.
+        # Keep ordinary calls bounded while allowing this larger write to finish.
+        request_timeout = self.timeout
+        if tool == "rainbond_create_app_version_snapshot":
+            request_timeout = max(request_timeout, 1500)
+            log(f"snapshot request: {len(body)} bytes, timeout {request_timeout}s")
         try:
-            with self.opener(request, timeout=self.timeout) as response:
+            with self.opener(request, timeout=request_timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]
@@ -496,6 +502,11 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     market_name = resolve_market_name(client, market)
     check_version(client, plugin, version)
     scope_target = {"store_id": market_name}
+    description = snapshot.get("app_version_info") or f"{plugin} {version}"
+    # ShareRecord.share_app_version_info is limited to 255 characters, whereas
+    # snapshot notes can contain the full image list for a multi-component app.
+    if len(description) > 255:
+        description = f"{market['app_name']} {version}"
 
     record = client.call("rainbond_create_app_share_record", {
         **ctx,
@@ -520,7 +531,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
                 "app_model_id": market["store_app_id"],
                 "version": version,
                 "version_alias": f"{plugin} {version}",
-                "describe": snapshot.get("app_version_info") or f"{plugin} {version}",
+                "describe": description,
                 "scope": "goodrain",
                 "scope_target": scope_target,
                 "market_id": market_name,
