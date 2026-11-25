@@ -30,7 +30,11 @@ type LarkService struct {
 // NewLarkService 创建飞书服务实例
 func NewLarkService(config *utils.Config) *LarkService {
 	// 创建飞书 SDK Client
-	larkClient := lark.NewClient(config.Lark.AppID, config.Lark.AppSecret)
+	options := []lark.ClientOptionFunc{}
+	if config.Lark.APIBaseURL != "" {
+		options = append(options, lark.WithOpenBaseUrl(config.Lark.APIBaseURL))
+	}
+	larkClient := lark.NewClient(config.Lark.AppID, config.Lark.AppSecret, options...)
 
 	return &LarkService{
 		config:     config,
@@ -161,12 +165,12 @@ type PageResponse struct {
 
 // Employee 员工信息
 type Employee struct {
-	BaseInfo     BaseInfo     `json:"base_info,omitempty"`
-	WorkInfo     WorkInfo     `json:"work_info,omitempty"`
-	DepartmentID string       `json:"department_id,omitempty"`
-	OpenID       string       `json:"open_id,omitempty"`
-	UserID       string       `json:"user_id,omitempty"`
-	UnionID      string       `json:"union_id,omitempty"`
+	BaseInfo     BaseInfo `json:"base_info,omitempty"`
+	WorkInfo     WorkInfo `json:"work_info,omitempty"`
+	DepartmentID string   `json:"department_id,omitempty"`
+	OpenID       string   `json:"open_id,omitempty"`
+	UserID       string   `json:"user_id,omitempty"`
+	UnionID      string   `json:"union_id,omitempty"`
 }
 
 // BaseInfo 基本信息
@@ -239,39 +243,18 @@ func (s *LarkService) GetDepartmentEmployees(ctx context.Context, req *GetDepart
 		pageSize = 10
 	}
 
-	// 创建请求体 - 完全按照示例代码格式
-	bodyJsonStr := fmt.Sprintf(`{
-  "filter": {
-    "conditions": [              {
-                "field": "work_info.staff_status",
-                "operator": "eq",
-                "value": "1"
-            },
-            {
-                "field": "base_info.departments.department_id",
-                "operator": "in",
-                "value": "[\"%s\"]"
-            }
-    ]
-  },
-  "required_fields": %s,
-  "page_request": {
-    "page_size": %d
-  }
-}`, req.DepartmentID, toJSONArray(requiredFields), pageSize)
-
-	body := map[string]interface{}{}
-	err := json.Unmarshal([]byte(bodyJsonStr), &body)
-	if err != nil {
-		logrus.Errorf("Failed to unmarshal body: %v", err)
-		return nil, fmt.Errorf("failed to unmarshal body: %w", err)
+	// Serialize request fields rather than interpolating department IDs into JSON.
+	body := FilterEmployeesRequest{
+		Filter: FilterCondition{Conditions: []Condition{
+			{Field: "work_info.staff_status", Operator: "eq", Value: "1"},
+			{Field: "base_info.departments.department_id", Operator: "in", Value: toJSONArray([]string{req.DepartmentID})},
+		}},
+		RequiredFields: requiredFields,
+		PageRequest:    PageRequest{PageSize: pageSize, PageToken: req.PageToken},
 	}
 
-	// 记录请求体用于调试
-	logrus.Debugf("Employee filter request body: %s", bodyJsonStr)
-
 	// 发起请求
-	resp, err := s.larkClient.Post(context.Background(),
+	resp, err := s.larkClient.Post(ctx,
 		"/open-apis/directory/v1/employees/filter?department_id_type=open_department_id&employee_id_type=open_id",
 		body,
 		larkcore.AccessTokenTypeTenant)
@@ -320,20 +303,20 @@ type DepartmentFilterResponse struct {
 
 // DepartmentInfo 部门信息
 type DepartmentInfo struct {
-	DepartmentID    string          `json:"department_id,omitempty"`
-	Name            DepartmentName  `json:"name,omitempty"`
-	ParentDepartmentID string       `json:"parent_department_id,omitempty"`
-	MemberCount     int             `json:"member_count,omitempty"`
-	Status          int             `json:"status,omitempty"`
-	Order           int             `json:"order,omitempty"`
-	Leaders         []Leader        `json:"leaders,omitempty"`
-	DepartmentCount map[string]interface{} `json:"department_count,omitempty"`
+	DepartmentID       string                 `json:"department_id,omitempty"`
+	Name               DepartmentName         `json:"name,omitempty"`
+	ParentDepartmentID string                 `json:"parent_department_id,omitempty"`
+	MemberCount        int                    `json:"member_count,omitempty"`
+	Status             int                    `json:"status,omitempty"`
+	Order              int                    `json:"order,omitempty"`
+	Leaders            []Leader               `json:"leaders,omitempty"`
+	DepartmentCount    map[string]interface{} `json:"department_count,omitempty"`
 }
 
 // DepartmentName 部门名称（支持多语言）
 type DepartmentName struct {
-	DefaultValue string                 `json:"default_value,omitempty"`
-	I18nValue    map[string]string      `json:"i18n_value,omitempty"`
+	DefaultValue string            `json:"default_value,omitempty"`
+	I18nValue    map[string]string `json:"i18n_value,omitempty"`
 }
 
 // Leader 部门负责人

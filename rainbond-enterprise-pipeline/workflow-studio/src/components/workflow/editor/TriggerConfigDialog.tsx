@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import type { WorkflowTrigger, TriggerType } from '@/types/workflow';
+import type { WorkflowConfig, WorkflowTrigger, TriggerType } from '@/types/workflow';
 
 interface TriggerConfigDialogProps {
   open: boolean;
@@ -51,7 +51,7 @@ export function TriggerConfigDialog({
   trigger,
   onSave,
 }: TriggerConfigDialogProps) {
-  const [config, setConfig] = useState<Record<string, any>>({});
+  const [config, setConfig] = useState<WorkflowConfig>({});
 
   useEffect(() => {
     if (trigger) {

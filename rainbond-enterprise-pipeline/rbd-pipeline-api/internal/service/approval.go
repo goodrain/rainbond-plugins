@@ -10,9 +10,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+type approvalWorkflowClient interface {
+	GetWorkflowStatus(context.Context, string) (*k8s.WorkflowStatus, error)
+	UpdateWorkflowStatus(context.Context, string, *k8s.WorkflowStatus) error
+}
+
 // ApprovalService handles approval workflow logic
 type ApprovalService struct {
-	k8sClient *k8s.Client
+	k8sClient approvalWorkflowClient
 }
 
 // NewApprovalService creates a new approval service

@@ -10,7 +10,7 @@ import { TaskTypeDialog } from '@/components/workflow/editor/TaskTypeDialog';
 import { TriggerConfigDialog } from '@/components/workflow/editor/TriggerConfigDialog';
 import { StageConfigDialog } from '@/components/workflow/editor/StageConfigDialog';
 import { getWorkflowStages, getWorkflowById } from '@/data/workflowData';
-import type { WorkflowStage, WorkflowTask, TaskType, WorkflowTrigger, TriggerType, StageTaskLayout } from '@/types/workflow';
+import type { WorkflowConfig, WorkflowStage, WorkflowTask, TaskType, WorkflowTrigger, TriggerType, StageTaskLayout } from '@/types/workflow';
 
 export default function WorkflowEditor() {
   const navigate = useNavigate();
@@ -166,7 +166,7 @@ export default function WorkflowEditor() {
   }, []);
 
   const handleTaskUpdate = useCallback(
-    (taskId: string, config: Record<string, any>) => {
+    (taskId: string, config: WorkflowConfig) => {
       setStages((prev) =>
         prev.map((stage) => ({
           ...stage,

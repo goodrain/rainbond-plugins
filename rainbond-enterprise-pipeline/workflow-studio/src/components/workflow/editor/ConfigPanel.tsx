@@ -8,7 +8,7 @@ import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
-import type { WorkflowNode, TaskType, WorkflowTask } from '@/types/workflow';
+import type { WorkflowConfig, WorkflowNode, TaskType, WorkflowTask } from '@/types/workflow';
 
 const APPROVAL_CHANNELS = [
   { id: 'rainbond', name: 'Rainbond 平台' },
@@ -45,7 +45,7 @@ const MOCK_APPLICATIONS = [
 interface ConfigPanelProps {
   node: WorkflowNode | null;
   onClose: () => void;
-  onUpdate: (nodeId: string, config: Record<string, any>) => void;
+  onUpdate: (nodeId: string, config: WorkflowConfig) => void;
   allTasks?: WorkflowTask[]; // 用于获取所有灰度任务列表
 }
 
@@ -103,8 +103,8 @@ function DeployConfig({
   onBatchConfigChange
 }: { 
   node: WorkflowNode; 
-  onConfigChange: (key: string, value: any) => void;
-  onBatchConfigChange: (updates: Record<string, any>) => void;
+  onConfigChange: (key: string, value: unknown) => void;
+  onBatchConfigChange: (updates: WorkflowConfig) => void;
 }) {
   const [appNameModified, setAppNameModified] = useState(false);
 
@@ -235,7 +235,7 @@ function CanaryConfig({
   allTasks = []
 }: { 
   node: WorkflowNode; 
-  onConfigChange: (key: string, value: any) => void;
+  onConfigChange: (key: string, value: unknown) => void;
   allTasks?: WorkflowTask[];
 }) {
   const canaryType: CanaryTaskType = node.config?.canaryType || 'first';
@@ -494,7 +494,7 @@ function CanaryRollbackConfig({
   allTasks
 }: { 
   node: WorkflowNode;
-  onConfigChange: (key: string, value: any) => void;
+  onConfigChange: (key: string, value: unknown) => void;
   allTasks: WorkflowTask[];
 }) {
   // 获取所有灰度任务（用于选择要回滚的任务）
@@ -553,11 +553,11 @@ export function ConfigPanel({ node, onClose, onUpdate, allTasks = [] }: ConfigPa
     );
   }
 
-  const handleConfigChange = (key: string, value: any) => {
+  const handleConfigChange = (key: string, value: unknown) => {
     onUpdate(node.id, { ...node.config, [key]: value });
   };
 
-  const handleBatchConfigChange = (updates: Record<string, any>) => {
+  const handleBatchConfigChange = (updates: WorkflowConfig) => {
     onUpdate(node.id, { ...node.config, ...updates });
   };
 
@@ -679,7 +679,7 @@ export function ConfigPanel({ node, onClose, onUpdate, allTasks = [] }: ConfigPa
                       ? [...currentApprovers, approver.id]
                       : currentApprovers.filter((id) => id !== approver.id);
                     
-                    const updates: Record<string, any> = { 
+                    const updates: WorkflowConfig = {
                       ...node.config, 
                       approvers: newApprovers 
                     };

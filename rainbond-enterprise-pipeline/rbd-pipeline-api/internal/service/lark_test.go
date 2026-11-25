@@ -207,11 +207,11 @@ func TestGetDepartmentEmployees(t *testing.T) {
 			mockEmpResponse: EmployeeFilterResponse{
 				Code: 0,
 				Msg:  "ok",
-			Data: struct {
-				Employees    []Employee   `json:"employees"`
-				PageResponse PageResponse `json:"page_response"`
-			}{
-				Employees: []Employee{
+				Data: struct {
+					Employees    []Employee   `json:"employees"`
+					PageResponse PageResponse `json:"page_response"`
+				}{
+					Employees: []Employee{
 						{
 							BaseInfo: BaseInfo{
 								EmployeeID: "E001",
@@ -230,7 +230,7 @@ func TestGetDepartmentEmployees(t *testing.T) {
 						{
 							BaseInfo: BaseInfo{
 								EmployeeID: "E002",
-								Name: NameField{Name: NameValue{DefaultValue: "李四"}},
+								Name:       NameField{Name: NameValue{DefaultValue: "李四"}},
 								Email:      "lisi@example.com",
 							},
 							WorkInfo: WorkInfo{
@@ -239,11 +239,10 @@ func TestGetDepartmentEmployees(t *testing.T) {
 							},
 						},
 					},
-					HasMore:    false,
-				PageResponse: PageResponse{
-					HasMore:   false,
-					PageToken: "",
-				},
+					PageResponse: PageResponse{
+						HasMore:   false,
+						PageToken: "",
+					},
 				},
 			},
 			expectError: false,
@@ -296,33 +295,14 @@ func TestGetDepartmentEmployees(t *testing.T) {
 				TenantAccessToken: "t-test-token",
 				Expire:            7200,
 			},
-			mockEmpResponse: EmployeeFilterResponse{
-				Code: 0,
-				Msg:  "ok",
-			Data: struct {
-				Employees    []Employee   `json:"employees"`
-				PageResponse PageResponse `json:"page_response"`
-			}{
-				Employees: []Employee{
-				PageResponse: PageResponse{
-					HasMore:   false,
-					PageToken: "",
-				},
-				},
-			},
-			expectError: false,
+			mockEmpResponse: EmployeeFilterResponse{Code: 0, Msg: "ok"},
+			expectError:     false,
 			validateRequest: func(t *testing.T, req *FilterEmployeesRequest) {
 				// 验证使用了默认字段
 				expectedFields := []string{
+					"base_info.gender",
 					"base_info.employee_id",
 					"base_info.name",
-					"base_info.en_name",
-					"base_info.gender",
-					"base_info.email",
-					"base_info.mobile",
-					"base_info.departments",
-					"work_info.staff_status",
-					"work_info.job_title",
 				}
 				if len(req.RequiredFields) != len(expectedFields) {
 					t.Errorf("Expected %d default fields, got %d", len(expectedFields), len(req.RequiredFields))
@@ -345,15 +325,10 @@ func TestGetDepartmentEmployees(t *testing.T) {
 			mockEmpResponse: EmployeeFilterResponse{
 				Code: 0,
 				Msg:  "ok",
-			Data: struct {
-				Employees    []Employee   `json:"employees"`
-				PageResponse PageResponse `json:"page_response"`
-			}{
-				Employees: []Employee{
-					HasMore:       true,
-					NextPageToken: "page_token_456",
-					PageSize:      5,
-				},
+				Data: struct {
+					Employees    []Employee   `json:"employees"`
+					PageResponse PageResponse `json:"page_response"`
+				}{PageResponse: PageResponse{HasMore: true}},
 			},
 			expectError: false,
 			validateRequest: func(t *testing.T, req *FilterEmployeesRequest) {

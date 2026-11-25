@@ -1,5 +1,5 @@
 import yaml from 'js-yaml';
-import type { Workflow, WorkflowStage, WorkflowTrigger, WorkflowTask, TriggerType, TaskType, StageTaskLayout } from '@/types/workflow';
+import type { WorkflowConfig, Workflow, WorkflowStage, WorkflowTrigger, WorkflowTask, TriggerType, TaskType, StageTaskLayout } from '@/types/workflow';
 
 // YAML-friendly structure for serialization
 interface WorkflowYAML {
@@ -13,7 +13,7 @@ interface TriggerYAML {
   type: TriggerType;
   name?: string;
   enabled?: boolean;
-  config?: Record<string, any>;
+  config?: WorkflowConfig;
 }
 
 interface StageYAML {
@@ -25,7 +25,7 @@ interface StageYAML {
 interface TaskYAML {
   type: TaskType;
   name?: string;
-  config?: Record<string, any>;
+  config?: WorkflowConfig;
 }
 
 /**
