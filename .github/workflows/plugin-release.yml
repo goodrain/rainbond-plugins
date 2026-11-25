@@ -7,12 +7,11 @@ name: Plugin Release
 #                  the catalog, plus the frontend) on ACR
 #   4. staging   - switch the staging Rainbond app's components to the new images, wait until the
 #                  platform plugin is RUNNING, snapshot the app
-# A tag push stops there. Instead of pushing a tag, Run workflow with action=release and a
+# Instead of pushing a tag, Run workflow with action=release and a
 # plugin (plus bump, or an explicit tag): the run creates the next tag on the tip of main
-# and continues the same way. Publishing is a separate manual run (Run workflow, the plugin
-# or the same tag, action=publish) by the person who checked the plugin on staging: it publishes that
-# snapshot to the app market and creates the GitHub Release. The organization is on the
-# free plan, so private repositories cannot use protected environments for this approval.
+# and continues the same way. A successful staging deployment automatically publishes
+# that snapshot to the app market and creates the GitHub Release. action=publish
+# remains available to publish an existing staging snapshot separately.
 # See docs/plugin-ci.md for the one-time settings (secrets and variables).
 
 run-name: Release ${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }} ${{ github.event.inputs.action }}
@@ -24,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "release = create the next tag on main and deploy it to staging; staging = rebuild and redeploy an existing tag; publish = publish the staging snapshot to the market and create the GitHub Release"
+        description: "release = build, deploy, snapshot and publish the next version; staging = rebuild and redeploy an existing tag; publish = publish an existing staging snapshot"
         required: true
         type: choice
         default: release
@@ -351,12 +350,16 @@ jobs:
           {
             echo "- staging snapshot: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`"
             echo
-            echo "Check the plugin on staging, then publish it: Run workflow → action \`publish\` → tag \`${TAG}\` (or plugin \`${PLUGIN}\` for its latest tag)."
+            echo "Staging checks passed. A release run automatically publishes this snapshot; a staging-only run stops here."
           } >> "${GITHUB_STEP_SUMMARY}"
 
   publish:
-    needs: resolve
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'publish'
+    needs: [resolve, staging]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success'
+      && ((needs.staging.result == 'success'
+           && (github.event_name == 'push' || github.event.inputs.action == 'release'))
+          || (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'publish'))
     runs-on: ubuntu-latest
     timeout-minutes: 70
     permissions:

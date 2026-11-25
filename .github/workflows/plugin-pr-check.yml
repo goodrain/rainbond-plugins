@@ -248,7 +248,7 @@ jobs:
           CI: "true"
         run: |
           set -euo pipefail
-          for script in lint test; do
+          for script in lint test test:plugin; do
             if jq -e --arg s "${script}" '.scripts[$s] // empty' package.json >/dev/null; then
               echo "running ${MANAGER} run ${script}"
               "${MANAGER}" run "${script}"

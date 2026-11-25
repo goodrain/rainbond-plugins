@@ -80,7 +80,7 @@
       "distribution": "enterprise",
       "frontend": {
         "enabled": true,
-        "type": "spa",
+        "type": "plugin-js",
         "directory": "rainbond-enterprise-pipeline/workflow-studio",
         "package_manager": "npm",
         "output_dir": "dist",
@@ -169,7 +169,7 @@
         "language": "go",
         "directory": "rainbond-kb",
         "dockerfile": "deploy/docker/Dockerfile",
-        "image_name": "rainbond-kb-backend",
+        "image_name": "rainbond-kb",
         "smoke_command": ""
       },
       "release": {

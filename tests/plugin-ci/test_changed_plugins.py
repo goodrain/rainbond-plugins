@@ -223,6 +223,8 @@ class ReleasePlanTest(unittest.TestCase):
                          ["api", "operator", "executor", "frontend"])
         self.assertEqual(components[2]["env"],
                          {"component": "operator", "name": "EXECUTOR_IMAGE"})
+        self.assertEqual(components[3]["type"], "plugin-js")
+        self.assertEqual(components[3]["entry_path"], "/static/main.js")
 
     def test_refuses_release_with_no_components(self):
         catalog = {"rainbond-empty": {"release": {"enabled": True}}}
