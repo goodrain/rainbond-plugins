@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/goodrain/rbd-pipeline/api/internal/service"
@@ -13,11 +14,11 @@ import (
 )
 
 // setupTestHandler 设置测试 handler
-func setupTestHandler() *Handler {
+func setupTestHandler(baseURL string) *Handler {
 	config := &utils.Config{}
 	config.Lark.AppID = "test_app_id"
 	config.Lark.AppSecret = "test_secret"
-	config.Lark.APIBaseURL = "http://localhost:9999" // 假设的 URL
+	config.Lark.APIBaseURL = baseURL
 
 	larkService := service.NewLarkService(config)
 
@@ -130,10 +131,28 @@ func TestGetDepartmentEmployees_Handler(t *testing.T) {
 			c := e.NewContext(req, rec)
 
 			// 设置 handler
-			handler := setupTestHandler()
+			handler := setupTestHandler("http://localhost:9999")
+			if tt.setupMockServer {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+					if strings.HasPrefix(r.URL.Path, "/open-apis/auth/") {
+						json.NewEncoder(w).Encode(service.TenantAccessTokenResponse{Code: 0, Expire: 7200})
+						return
+					}
+					json.NewEncoder(w).Encode(tt.mockServerResponse)
+				}))
+				t.Cleanup(server.Close)
+				handler = setupTestHandler(server.URL)
+			}
+			previous := GlobalHandler
+			GlobalHandler = handler
+			t.Cleanup(func() { GlobalHandler = previous })
 
-			// 执行 handler
-			err = handler.GetDepartmentEmployees(c)
+			// 执行当前包级 handler。
+			err = GetDepartmentEmployees(c)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			// 验证响应状态码
 			if rec.Code != tt.expectedStatus {
@@ -170,17 +189,23 @@ func TestGetDepartmentEmployees_ServiceNotInitialized(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	// 创建一个没有初始化 LarkService 的 handler
-	handler := &Handler{}
+	previous := GlobalHandler
+	GlobalHandler = &Handler{}
+	t.Cleanup(func() { GlobalHandler = previous })
 
-	err := handler.GetDepartmentEmployees(c)
-	if err == nil {
-		t.Error("Expected error when LarkService is nil")
+	if err := GetDepartmentEmployees(c); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("Expected HTTP 500 when LarkService is nil, got %d", rec.Code)
 	}
 }
 
 // BenchmarkGetDepartmentEmployees 性能基准测试
 func BenchmarkGetDepartmentEmployees(b *testing.B) {
-	handler := setupTestHandler()
+	previous := GlobalHandler
+	GlobalHandler = setupTestHandler("http://localhost:9999")
+	b.Cleanup(func() { GlobalHandler = previous })
 	e := echo.New()
 
 	reqBody, _ := json.Marshal(map[string]interface{}{
@@ -196,6 +221,6 @@ func BenchmarkGetDepartmentEmployees(b *testing.B) {
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
 
-		handler.GetDepartmentEmployees(c)
+		GetDepartmentEmployees(c)
 	}
 }

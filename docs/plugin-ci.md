@@ -7,14 +7,14 @@
 PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scripts/plugin-ci/changed_plugins.py`：
 
 - 插件目录下有文件改动，或它在 `plugin-catalog.json` 里的条目有改动，就算改到了这个插件。
-- 登记了后端的插件（`backend`，或多组件插件的 `backends` 列表，见下文「插件的组件」）：每个后端分别对改动的 Go 文件跑 gofmt，然后 `go vet`、`go test`、`go build`。校验通过后，amd64 和 arm64 的镜像构建拆成两个并行任务，并用 `backend.smoke_command` 各启动一次容器（arm64 的容器启动检查使用 QEMU）。
-- 后端 Dockerfile 的编译阶段在构建机自身的架构上执行（`FROM --platform=$BUILDPLATFORM`）。纯 Go 后端使用 `GOARCH=$TARGETARCH`；GPU、灾备恢复和源码扫描后端依赖 CGO SQLite，使用 `tonistiigi/xx` 配置目标平台的头文件、库和 C 编译参数，再通过 `xx-go` 交叉编译并检查产物架构，避免在 QEMU 中运行整个 Go/C 编译过程。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
+- 登记了后端的插件（`backend`，或多组件插件的 `backends` 列表，见下文「插件的组件」）：每个后端对改动的 Go 文件跑 gofmt，再运行 `go vet`、`go test`、`go build`。校验通过后，amd64 和 arm64 的镜像构建拆成两个并行任务，并在配置了 `smoke_command` 时启动容器检查（arm64 使用 QEMU）。
+- 后端 Dockerfile 的编译阶段在构建机自身的架构上执行（`FROM --platform=$BUILDPLATFORM`）。纯 Go 后端使用 `GOARCH=$TARGETARCH`；GPU、灾备恢复、源码扫描和流水线 API 后端依赖 CGO SQLite，使用 `tonistiigi/xx` 配置目标平台的头文件、库和 C 编译参数，再通过 `xx-go` 交叉编译并检查产物架构，避免在 QEMU 中运行整个 Go/C 编译过程。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
 - Docker 构建通过 GitHub Actions cache v2 持久保存镜像层和模块下载层，缓存按插件、前后端和独立构建的 CPU 架构区分，并使用 `mode=max` 保留编译阶段。main 分支提交后的检查任务会预热缓存，后续 tag 发版可以读取这些缓存。源码变化会使对应编译层失效，这不等同于持久保存 Go 的增量编译缓存；首次构建或依赖变化仍需要下载和编译。缓存写入失败不会使构建失败。
 - `frontend.enabled` 的插件：用发版同一个脚本安装依赖、构建、打包，构建前端镜像并检查它能返回入口文件（`/static/main.js`，spa 类型检查 `/`）。如果 `package.json` 里定义了 `lint` 或 `test`，也会运行。
 - 改动了 `build/`、`scripts/`、`tests/`、`docker/` 或 `.github/` 时，还会跑 `tests/plugin-ci` 和 `tests/plugin-frontend`。
 - 最后一个任务 `plugin-pr-check` 汇总以上结果。合并前必需检查只需要设置这一个。
 
-目前 `rainbond-observability`、`rainbond-vm`、`rainbond-gpu`、`rainbond-recovery`、`rainbond-security-center` 和 `rainbond-sourcescan` 登记了 `backend`。其他插件改动时只检查前端。给其他插件补上后端条目后，会自动开始检查后端。
+标准 Go 插件、源码扫描、告警中心的 n9e、流水线的 API/Operator/Executor 和 KubeBlocks 适配器均已登记后端检查。基础功能扩展目前只有空页面模板，没有启用发版。
 
 ## 插件的组件
 
@@ -24,13 +24,20 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 |---|---|---|---|
 | 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心、GPU 管理、源码扫描 |
 | 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心 |
-| 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 告警中心（n9e）；流水线（api、operator、executor，尚未接入） |
+| 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 告警中心（n9e）；流水线（api、operator、executor） |
+| 只有后端 | `backend`，`frontend.enabled: false` | 组件 `backend` | KubeBlocks 适配器 |
 
 - 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。
 - 有的镜像不是一个独立组件，而是由另一个组件引用。例如流水线的 executor 镜像由 operator 按环境变量 `EXECUTOR_IMAGE` 启动成任务。这种后端写 `"env": {"component": "operator", "name": "EXECUTOR_IMAGE"}`：测试环境部署时把新镜像写进 operator 的这个环境变量，再部署 operator。
-- 发版必须有前端；后端可以没有，也可以有多个。
+- 这类下游镜像仍然构建、冒烟检查并推送到统一镜像仓库，但不需要 `service_id`。快照保存宿主组件中的固定版本引用；下游镜像不会仅因为写进环境变量就被市场自动复制，安装环境需要能拉取这个统一仓库。
+- 流水线前端生产构建生成单个 AMD `main.js`，命名导出 `plugin`，由现有授权镜像提供 `/static/main.js`。其中的 React 18 应用在内嵌文档中运行，使用内存路由，适配 Console 的 React 16 宿主。`npm run build:standalone` 用于原来的独立页面构建；CI 额外运行 `test:plugin` 检查单文件及导出契约。
+- 发版至少要有一个可构建组件。只有后端的插件不会生成前端镜像。
 - `smoke_command` 会以镜像的 entrypoint 运行。程序不支持 `-h` 这类立即退出的参数时，用 `test -x <二进制路径>` 检查文件存在。
+- KubeBlocks 使用不含 Shell 的 distroless 镜像，启动依赖集群配置，目前不配置离线 `smoke_command`；Go 编译和测试、镜像构建不能替代测试环境中的运行验证。
+- 源码扫描的任务通过 `SCANNER_IMAGE` 使用第三方 Sonar Scanner 镜像，没有仓库内独立的扫描器构建目标。
+
+`PLUGIN_STAGING_TARGETS` 指定实际应用及组件。KubeBlocks 使用平台现有「数据库插件」应用中的 `rainblock` 单组件：清单 id 是 `rainbond-kb`，部署目标增加 `"platform_plugin_id": "rainbond-databases"`，用于等待正确的平台插件状态；快照和市场发布仍走同一应用流程。基础功能扩展、AI 助手和大模型组件暂不接入本次发版。
 
 ## 企业版插件的授权
 
@@ -68,9 +75,9 @@ git push origin rainbond-observability/v2.3.0
 发版按以下步骤进行：
 
 1. **resolve**：确定 tag（手动运行 `release` 时在这里创建）。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。手动运行 `release` 时，`PLUGIN_STAGING_TARGETS` 里没有这个插件会在打 tag 之前停下。
-2. **verify**：每个后端分别运行 `go vet` 和 `go test`。只有前端的插件跳过这一步。
+2. **verify**：每个后端运行 `go vet`、`go test` 和 `go build`，与 PR 检查保持一致。只有前端的插件跳过这一步。
 3. **images**：每个组件一个并行任务，构建 amd64 和 arm64 两个架构的镜像，推到 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins`：
-   - 后端：`rbd-plugins/<image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`、`rbd-pipeline-operator:3.1.0`。
+   - 后端：`rbd-plugins/<image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`、`rainbond-enterprise-pipeline-operator:3.1.0`。
    - 前端：`rbd-plugins/<插件 id>:<版本>`，比如 `rainbond-observability:2.3.0`。
 
    后端镜像会同时读取 main 分支 PR 检查产生的 amd64、arm64 缓存；前端镜像和独立前端构建共用对应插件的缓存。不同 tag 的缓存受 GitHub 的分支访问规则限制，因此不能只依赖上一次 tag 的缓存。
@@ -83,12 +90,14 @@ git push origin rainbond-observability/v2.3.0
    2. 等待这些组件都部署成功，并且平台插件状态变为 `RUNNING`。
    3. 给应用创建一个以版本号命名的快照。
 
-**发版只会运行到这一步。** 发布到市场需要人确认：在测试环境里检查插件页面和功能都正常后，到 Actions → Plugin Release → Run workflow，`action` 选 `publish`，`plugin` 填插件 id（默认发布这个插件最新的 tag），或者在 `tag` 里填完整 tag。这次运行会做两件事：
+**一次 `action=release` 会自动继续以下步骤。** 只有测试环境组件部署成功、平台插件为 `RUNNING` 且快照创建成功时，才会进入市场发布。手动打 tag 也走相同流程；普通 main 提交仍只运行 PR 检查。
 
 5. **publish**：在测试环境里找到以这个版本号命名的快照，把它作为已有市场应用（`store_app_id`）的新版本发布到应用市场。快照不存在时会拒绝发布，也就是说，没有在测试环境部署验证过的版本不能发布。
 6. 创建 GitHub Release，说明里附上镜像地址和这个插件目录的提交记录。
 
 在 Run workflow 里把 `action` 选为 `staging`（同样可以只填 `plugin`，表示最新的 tag），会对已有 tag 重新构建并重新部署到测试环境，适合在测试环境出问题后重试。重试时，如果同名快照已经存在，会直接沿用。
+
+`action=staging` 只部署和创建快照。需要单独发布已有快照时，使用 `action=publish`，填写 `plugin` 或完整 tag；这个兼容入口会跳过构建和部署。
 
 > 为什么不用 GitHub 的环境审批：goodrain 组织是免费版，私有仓库不能使用规则集、分支保护和受保护的环境。所以「谁能发布」靠的是「谁能手动运行工作流」，也就是有仓库写权限的人。Codex-Dev 的 skill 明确禁止它打 tag 和运行这个工作流；发版助理只在 Multica 任务里得到发版负责人的确认后才运行它。
 
@@ -138,7 +147,7 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 }
 ```
 
-- `components` 的键是组件名：标准插件是 `backend` 和 `frontend`，只有前端的插件只写 `frontend`，多组件插件写清单 `backends` 里的 `component`（不写带 `env` 的那几个），再加 `frontend`。例如流水线：`{"api": "<service_id>", "operator": "<service_id>", "frontend": "<service_id>"}`。
+- `components` 的键是组件名：标准插件是 `backend` 和 `frontend`，只有前端的插件只写 `frontend`，只有后端的插件只写 `backend`，多组件插件写清单 `backends` 里的 `component`（不写带 `env` 的那几个），再加上实际存在的 `frontend`。例如流水线：`{"api": "<service_id>", "operator": "<service_id>", "frontend": "<service_id>"}`。
 - `app_id` 和 `service_id` 在控制台的应用和组件页面 URL 里能看到，也可以用 rainbond MCP 的 `rainbond_get_team_apps` 和 `rainbond_query_components` 查到。
 - `market_id` 是**测试环境**里绑定的市场 ID，用 `rainbond_query_cloud_markets` 查询。这个市场需要有 Write 权限。
 - `store_app_id` 是市场里现有「监控中心」插件应用的 app_key（来自生产环境的只读查询）。新版本会挂在这个应用下。

@@ -148,6 +148,26 @@ class DeployStagingTest(unittest.TestCase):
     def client(self, server):
         return rainbond_release.McpClient("http://staging:7071/", "tkn", opener=server)
 
+    def test_backend_only_plugin_deploys_and_snapshots(self):
+        target = {**TARGETS["rainbond-observability"], "components": {"backend": "svc-backend"}}
+        target["platform_plugin_id"] = "rainbond-databases"
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = {"items": [
+            {"plugin_id": "rainbond-databases", "installed": True, "status": "RUNNING"}]}
+        answers["rainbond_get_app_health_overview"] = health("svc-backend")
+        server = FakeServer(answers)
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-kb": target})}):
+            version_id = rainbond_release.deploy_staging(
+                self.client(server), "rainbond-kb", "1.0.0",
+                [{"component": "backend", "kind": "backend", "image": "reg/kb:1.0.0"}],
+                timeout=0, sleep=lambda _: None,
+            )
+        self.assertEqual(version_id, 99)
+        images = [args for name, args in server.calls if name == "rainbond_change_component_image"]
+        self.assertEqual([(a["service_id"], a["image"]) for a in images], [("svc-backend", "reg/kb:1.0.0")])
+        self.assertEqual(server.calls[-1][0], "rainbond_create_app_version_snapshot")
+
     def test_deploy_switches_images_waits_and_snapshots(self):
         server = FakeServer(happy_answers())
         version_id = rainbond_release.deploy_staging(

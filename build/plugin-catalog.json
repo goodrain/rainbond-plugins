@@ -80,11 +80,44 @@
       "distribution": "enterprise",
       "frontend": {
         "enabled": true,
-        "type": "spa",
+        "type": "plugin-js",
         "directory": "rainbond-enterprise-pipeline/workflow-studio",
         "package_manager": "npm",
         "output_dir": "dist",
         "node_version": "22"
+      },
+      "backends": [
+        {
+          "component": "api",
+          "language": "go",
+          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-api",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-enterprise-pipeline-api",
+          "smoke_command": "test -x /app/rbd-pipeline-api"
+        },
+        {
+          "component": "operator",
+          "language": "go",
+          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-operator",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-enterprise-pipeline-operator",
+          "smoke_command": "/manager -h"
+        },
+        {
+          "component": "executor",
+          "language": "go",
+          "directory": "rainbond-enterprise-pipeline/rbd-pipeline-executor",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-enterprise-pipeline-executor",
+          "smoke_command": "test -x /executor",
+          "env": {
+            "component": "operator",
+            "name": "EXECUTOR_IMAGE"
+          }
+        }
+      ],
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-gpu": {
@@ -130,6 +163,17 @@
       "distribution": "opensource",
       "frontend": {
         "enabled": false
+      },
+      "backend": {
+        "enabled": true,
+        "language": "go",
+        "directory": "rainbond-kb",
+        "dockerfile": "deploy/docker/Dockerfile",
+        "image_name": "rainbond-kb",
+        "smoke_command": ""
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-observability": {

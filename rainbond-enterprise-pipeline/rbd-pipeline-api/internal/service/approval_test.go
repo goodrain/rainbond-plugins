@@ -85,6 +85,7 @@ func TestEvaluateApprovalStatus_All(t *testing.T) {
 				Approvers: []string{"user1", "user2"},
 				ApprovalRecords: []k8s.ApprovalRecord{
 					{Approver: "user1", Action: "approve"},
+					{Approver: "user2", Action: "approve"},
 				},
 			},
 			action:         "approve",
@@ -98,6 +99,7 @@ func TestEvaluateApprovalStatus_All(t *testing.T) {
 				Approvers: []string{"user1", "user2"},
 				ApprovalRecords: []k8s.ApprovalRecord{
 					{Approver: "user1", Action: "approve"},
+					{Approver: "user2", Action: "reject"},
 				},
 			},
 			action:         "reject",

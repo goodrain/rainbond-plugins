@@ -330,8 +330,9 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         log(f"[{role}] waiting for deployment event {event_id}")
         wait_for_event(client, ctx, service_id, event_id, deadline, sleep=sleep)
 
-    log(f"waiting for platform plugin {plugin} to report RUNNING")
-    plugin_state = wait_for_plugin(client, ctx["region_name"], plugin, deadline, sleep=sleep)
+    platform_plugin = target.get("platform_plugin_id") or plugin
+    log(f"waiting for platform plugin {platform_plugin} to report RUNNING")
+    plugin_state = wait_for_plugin(client, ctx["region_name"], platform_plugin, deadline, sleep=sleep)
     log(f"plugin status: {plugin_state.get('status')}")
 
     wait_for_components(client, ctx, {role: service_id for role, service_id, _ in events}, deadline, sleep=sleep)

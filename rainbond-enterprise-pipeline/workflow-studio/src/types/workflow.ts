@@ -4,11 +4,36 @@ export type TaskType = 'deploy' | 'notification' | 'approval' | 'canary' | 'cana
 
 export type TriggerType = 'schedule' | 'template_version';
 
+export interface WorkflowConfig {
+  [key: string]: unknown;
+  taskName?: string;
+  templateId?: string;
+  templateName?: string;
+  applicationName?: string;
+  application?: string;
+  approver?: string;
+  approvers?: string[];
+  canaryType?: 'first' | 'follow';
+  channel?: string;
+  content?: string;
+  cron?: string;
+  description?: string;
+  domain?: string;
+  percentage?: number;
+  receivers?: string;
+  referenceTaskId?: string;
+  referenceTaskName?: string;
+  requiredCount?: number;
+  stages?: unknown[];
+  team?: string;
+  timeout?: number;
+}
+
 export interface WorkflowTrigger {
   id: string;
   type: TriggerType;
   name: string;
-  config: Record<string, any>;
+  config: WorkflowConfig;
   enabled: boolean;
 }
 
@@ -16,7 +41,7 @@ export interface WorkflowTask {
   id: string;
   type: TaskType;
   name: string;
-  config: Record<string, any>;
+  config: WorkflowConfig;
   status?: WorkflowStatus;
 }
 
@@ -48,7 +73,7 @@ export interface WorkflowNode {
   type: TaskType;
   name: string;
   position: { x: number; y: number };
-  config: Record<string, any>;
+  config: WorkflowConfig;
   status?: WorkflowStatus;
 }
 
