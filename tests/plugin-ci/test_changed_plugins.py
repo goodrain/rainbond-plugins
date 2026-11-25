@@ -128,10 +128,11 @@ class BuildMatrixTest(unittest.TestCase):
                     self.assertIn(be["env"]["component"], names, key)
                     self.assertFalse(be["env"]["component"] == be["component"], key)
 
-    def test_release_requires_frontend(self):
+    def test_release_requires_at_least_one_component(self):
         for key, entry in CATALOG.items():
             if (entry.get("release") or {}).get("enabled"):
-                self.assertTrue((entry.get("frontend") or {}).get("enabled"), key)
+                self.assertTrue(changed_plugins.backend_entries(key, entry)
+                                or (entry.get("frontend") or {}).get("enabled"), key)
 
     def test_multi_backend_plugin_selects_every_backend(self):
         files = ["rainbond-multi/operator/cmd/main.go"]
@@ -189,7 +190,7 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertIsNone(components[0]["env"])
 
     def test_refuses_plugins_that_are_not_release_enabled(self):
-        for plugin in ("rainbond-kb", "rainbond-hub", "rainbond-enterprise-pipeline",
+        for plugin in ("rainbond-enterprise-base", "rainbond-hub",
                        "rainbond-unknown"):
             with self.subTest(plugin=plugin):
                 with self.assertRaises(ValueError):
@@ -209,7 +210,24 @@ class ReleasePlanTest(unittest.TestCase):
             self.assertEqual(changed_plugins.main(["--release-plan", "rainbond-enterprise-logs", "--version", "3.3.0"]), 0)
         self.assertEqual(json.loads(out.getvalue())["components"][0]["component"], "frontend")
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(changed_plugins.main(["--release-plan", "rainbond-kb", "--version", "1.0.0"]), 1)
+            self.assertEqual(changed_plugins.main(["--release-plan", "rainbond-unknown", "--version", "1.0.0"]), 1)
+
+    def test_backend_only_plugin_has_no_frontend_image(self):
+        components = self.plan("rainbond-kb")["components"]
+        self.assertEqual([c["component"] for c in components], ["backend"])
+        self.assertEqual(components[0]["dockerfile"], "deploy/docker/Dockerfile")
+
+    def test_pipeline_executor_image_is_passed_to_operator(self):
+        components = self.plan("rainbond-enterprise-pipeline")["components"]
+        self.assertEqual([c["component"] for c in components],
+                         ["api", "operator", "executor", "frontend"])
+        self.assertEqual(components[2]["env"],
+                         {"component": "operator", "name": "EXECUTOR_IMAGE"})
+
+    def test_refuses_release_with_no_components(self):
+        catalog = {"rainbond-empty": {"release": {"enabled": True}}}
+        with self.assertRaisesRegex(ValueError, "no buildable components"):
+            self.plan("rainbond-empty", catalog=catalog)
 
 
 if __name__ == "__main__":

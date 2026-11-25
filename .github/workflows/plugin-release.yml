@@ -187,11 +187,12 @@ jobs:
           go-version-file: ${{ matrix.directory }}/go.mod
           cache-dependency-path: ${{ matrix.directory }}/go.sum
 
-      - name: go vet and go test
+      - name: go vet, go test and go build
         working-directory: ${{ matrix.directory }}
         run: |
           go vet ./...
           go test -count=1 ./...
+          go build ./...
 
   images:
     name: image (${{ matrix.component }})

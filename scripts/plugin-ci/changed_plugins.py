@@ -111,8 +111,6 @@ def release_plan(key, catalog, registry, version):
     if not (entry.get("release") or {}).get("enabled"):
         raise ValueError(f"{key} is not release-enabled in {CATALOG_PATH}")
     frontend = frontend_entry(entry)
-    if not frontend:
-        raise ValueError(f"{key} has no frontend; every platform plugin release ships one")
     components = []
     for be in backend_entries(key, entry):
         components.append({
@@ -126,13 +124,16 @@ def release_plan(key, catalog, registry, version):
             "smoke_command": be.get("smoke_command", ""),
             "env": be.get("env"),
         })
-    components.append({
-        "component": "frontend",
-        "kind": "frontend",
-        "cache_key": key,
-        "image": f"{registry}/{key}:{version}",
-        **frontend,
-    })
+    if frontend:
+        components.append({
+            "component": "frontend",
+            "kind": "frontend",
+            "cache_key": key,
+            "image": f"{registry}/{key}:{version}",
+            **frontend,
+        })
+    if not components:
+        raise ValueError(f"{key} has no buildable components")
     return {"plugin": key, "version": version, "components": components}
 
 
