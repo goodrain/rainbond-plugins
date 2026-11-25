@@ -66,7 +66,7 @@ class McpClient:
             "id": self._id,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
-        }).encode("utf-8")
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         request = urllib.request.Request(
             self.endpoint,
             data=body,
@@ -77,8 +77,13 @@ class McpClient:
                 "Authorization": "Bearer " + self.token,
             },
         )
+        # CRD-heavy snapshots can take minutes to upload from a hosted runner.
+        # Keep ordinary calls bounded while allowing this larger write to finish.
+        request_timeout = self.timeout
+        if tool == "rainbond_create_app_version_snapshot":
+            request_timeout = max(request_timeout, 600)
         try:
-            with self.opener(request, timeout=self.timeout) as response:
+            with self.opener(request, timeout=request_timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]

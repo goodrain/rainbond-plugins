@@ -592,6 +592,33 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(rainbond_release.RainbondError):
             rainbond_release.McpClient("http://x", "")
 
+    def test_large_snapshot_preserves_unicode_without_expanding_the_payload(self):
+        tool = "rainbond_create_app_version_snapshot"
+        content = "数据库集群的配置说明。" * 10000
+        arguments = {"share_k8s_resources": [{"kind": "CustomResourceDefinition", "content": content}]}
+        opener = mock.Mock(side_effect=FakeServer({tool: {"created": True}}))
+        client = rainbond_release.McpClient("http://staging:7071", "unused", opener=opener)
+
+        client.call(tool, arguments)
+
+        request = opener.call_args.args[0]
+        self.assertEqual(json.loads(request.data)["params"]["arguments"], arguments)
+        self.assertLess(len(request.data), len(content.encode("utf-8")) + 1024)
+        self.assertEqual(opener.call_args.kwargs["timeout"], 600)
+
+    def test_snapshot_timeout_does_not_shorten_explicit_timeouts_or_slow_reads(self):
+        for tool, configured, expected in [
+            ("rainbond_create_app_version_snapshot", 900, 900),
+            ("rainbond_list_app_version_snapshots", 150, 150),
+        ]:
+            with self.subTest(tool=tool):
+                opener = mock.Mock(side_effect=FakeServer({tool: {}}))
+                client = rainbond_release.McpClient(
+                    "http://staging:7071", "unused", opener=opener, timeout=configured,
+                )
+                client.call(tool, {})
+                self.assertEqual(opener.call_args.kwargs["timeout"], expected)
+
 
 class PluginReadRetryTest(unittest.TestCase):
     tool = "rainbond_list_platform_plugins"
