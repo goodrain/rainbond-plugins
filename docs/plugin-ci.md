@@ -99,6 +99,10 @@ git push origin rainbond-observability/v2.3.0
 
 `action=staging` 只部署和创建快照。需要单独发布已有快照时，使用 `action=publish`，填写 `plugin` 或完整 tag；这个兼容入口会跳过构建和部署。
 
+KubeBlocks 等应用的快照包含 CRD 清单，请求可能达到数 MiB。CI 使用紧凑 UTF-8 JSON，记录快照请求字节数，并将该请求的默认超时设为 25 分钟；普通请求仍使用 150 秒超时。
+
+平台的市场发布说明最多支持 255 字符。多组件快照的镜像列表超过限制时，市场说明改用应用名和版本号；完整镜像引用保存在快照和 GitHub Release 中。
+
 > 为什么不用 GitHub 的环境审批：goodrain 组织是免费版，私有仓库不能使用规则集、分支保护和受保护的环境。所以「谁能发布」靠的是「谁能手动运行工作流」，也就是有仓库写权限的人。Codex-Dev 的 skill 明确禁止它打 tag 和运行这个工作流；发版助理只在 Multica 任务里得到发版负责人的确认后才运行它。
 
 ## 需要在 GitHub 上手动设置的内容
