@@ -621,11 +621,11 @@ class ClientTest(unittest.TestCase):
         request = opener.call_args.args[0]
         self.assertEqual(json.loads(request.data)["params"]["arguments"], arguments)
         self.assertLess(len(request.data), len(content.encode("utf-8")) + 1024)
-        self.assertEqual(opener.call_args.kwargs["timeout"], 600)
+        self.assertEqual(opener.call_args.kwargs["timeout"], 1500)
 
     def test_snapshot_timeout_does_not_shorten_explicit_timeouts_or_slow_reads(self):
         for tool, configured, expected in [
-            ("rainbond_create_app_version_snapshot", 900, 900),
+            ("rainbond_create_app_version_snapshot", 1800, 1800),
             ("rainbond_list_app_version_snapshots", 150, 150),
         ]:
             with self.subTest(tool=tool):

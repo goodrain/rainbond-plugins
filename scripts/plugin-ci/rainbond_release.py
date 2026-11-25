@@ -81,7 +81,8 @@ class McpClient:
         # Keep ordinary calls bounded while allowing this larger write to finish.
         request_timeout = self.timeout
         if tool == "rainbond_create_app_version_snapshot":
-            request_timeout = max(request_timeout, 600)
+            request_timeout = max(request_timeout, 1500)
+            log(f"snapshot request: {len(body)} bytes, timeout {request_timeout}s")
         try:
             with self.opener(request, timeout=request_timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
