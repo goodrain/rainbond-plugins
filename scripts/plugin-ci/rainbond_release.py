@@ -501,6 +501,11 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     market_name = resolve_market_name(client, market)
     check_version(client, plugin, version)
     scope_target = {"store_id": market_name}
+    description = snapshot.get("app_version_info") or f"{plugin} {version}"
+    # ShareRecord.share_app_version_info is limited to 255 characters, whereas
+    # snapshot notes can contain the full image list for a multi-component app.
+    if len(description) > 255:
+        description = f"{market['app_name']} {version}"
 
     record = client.call("rainbond_create_app_share_record", {
         **ctx,
@@ -525,7 +530,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
                 "app_model_id": market["store_app_id"],
                 "version": version,
                 "version_alias": f"{plugin} {version}",
-                "describe": snapshot.get("app_version_info") or f"{plugin} {version}",
+                "describe": description,
                 "scope": "goodrain",
                 "scope_target": scope_target,
                 "market_id": market_name,

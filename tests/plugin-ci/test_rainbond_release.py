@@ -486,6 +486,23 @@ class DeployStagingTest(unittest.TestCase):
         ]}
         return answers
 
+    def test_multi_image_snapshot_uses_a_short_market_description(self):
+        answers = self.publish_answers()
+        snapshot = answers["rainbond_list_app_version_snapshots"]["items"][0]
+        note = "images " + ", ".join(
+            "registry.cn-hangzhou.aliyuncs.com/rbd-plugins/" + item["image"] for item in PIPELINE_PLAN
+        )
+        self.assertGreater(len(note), 255)
+        snapshot["app_version_info"] = note
+        server = FakeServer(answers)
+
+        self.publish(server)
+
+        submitted = next(args for name, args in server.calls if name == "rainbond_submit_app_share_info")
+        self.assertEqual(submitted["app_version_info"]["describe"], "监控中心 2.3.0")
+        self.assertEqual(snapshot["app_version_info"], note)
+        self.assertEqual(server.calls[-1][0], "rainbond_complete_app_share")
+
     def publish(self, server, version_id=None):
         return rainbond_release.publish(
             self.client(server), "rainbond-observability", "2.3.0", version_id, sleep=lambda _: None)
