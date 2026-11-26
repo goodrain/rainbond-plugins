@@ -484,6 +484,13 @@ class DeployStagingTest(unittest.TestCase):
         answers["rainbond_list_app_version_snapshots"] = {"items": [
             {"version_id": 42, "version": "2.3.0", "app_model_id": "hidden-tpl", "app_version_info": "images x"},
         ]}
+        answers["rainbond_list_platform_plugins"] = {"items": [{
+            "plugin_id": "rainbond-observability", "installed": True, "app_id": 12,
+            "plugin_type": "JSInject", "plugin_views": ["Platform", "Application", "Component"],
+            "latest_version": "2.3.0",
+            "app_key": "store-app",
+        }]}
+        answers["rainbond_get_component_detail"] = {"service_cname": "监控插件"}
         return answers
 
     def test_multi_image_snapshot_uses_a_short_market_description(self):
@@ -501,7 +508,7 @@ class DeployStagingTest(unittest.TestCase):
         submitted = next(args for name, args in server.calls if name == "rainbond_submit_app_share_info")
         self.assertEqual(submitted["app_version_info"]["describe"], "监控中心 2.3.0")
         self.assertEqual(snapshot["app_version_info"], note)
-        self.assertEqual(server.calls[-1][0], "rainbond_complete_app_share")
+        self.assertEqual(server.calls[-1][0], "rainbond_list_platform_plugins")
 
     def publish(self, server, version_id=None):
         return rainbond_release.publish(
@@ -514,7 +521,7 @@ class DeployStagingTest(unittest.TestCase):
         server = FakeServer(self.publish_answers())
         self.publish(server)
         names = [n for n, _ in server.calls]
-        self.assertEqual(names[-1], "rainbond_complete_app_share")
+        self.assertEqual(names[-1], "rainbond_list_platform_plugins")
         self.assertNotIn("rainbond_publish_snapshot_to_store", names)
         self.assertNotIn("rainbond_giveup_app_share", names)
 
@@ -533,6 +540,12 @@ class DeployStagingTest(unittest.TestCase):
         self.assertEqual(version_info["version"], "2.3.0")
         self.assertEqual(version_info["scope_target"], {"store_id": "enterprise"})
         self.assertEqual(version_info["template_type"], "RAM")
+        self.assertIs(version_info["is_platform_plugin"], True)
+        self.assertEqual(version_info["plugin_id"], "rainbond-observability")
+        self.assertEqual(version_info["frontend_component"], "监控插件")
+        self.assertEqual(version_info["entry_path"], "/static/main.js")
+        self.assertEqual(version_info["inject_position"], ["Platform", "Application", "Component"])
+        self.assertEqual(version_info["route_path"], "/plugins/rainbond-observability")
 
         started = [a for n, a in server.calls if n == "rainbond_start_app_share_event"]
         self.assertEqual([a["event_id"] for a in started], [501])
@@ -542,6 +555,72 @@ class DeployStagingTest(unittest.TestCase):
         server = FakeServer(self.publish_answers())
         self.publish(server, "42")
         self.assertEqual(self.call(server, "rainbond_create_app_share_record")["snapshot_app_id"], "hidden-tpl")
+
+    def test_missing_installed_plugin_refuses_before_creating_a_draft(self):
+        answers = self.publish_answers()
+        answers["rainbond_list_platform_plugins"] = {"items": []}
+        server = FakeServer(answers)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot resolve installed platform plugin"):
+            self.publish(server)
+        self.assertNotIn("rainbond_create_app_share_record", [n for n, _ in server.calls])
+
+    def test_backend_only_plugin_keeps_its_identity_and_has_no_injection(self):
+        target = {**TARGETS["rainbond-observability"], "platform_plugin_id": "rainbond-databases",
+                  "components": {"backend": "svc-backend"}}
+        server = FakeServer({"rainbond_list_platform_plugins": {"items": [{
+            "plugin_id": "rainbond-databases", "installed": True, "app_id": 12,
+            "plugin_type": "Iframe", "plugin_views": [],
+        }]}})
+        config = rainbond_release.platform_plugin_config(
+            self.client(server), "rainbond-kb", target, rainbond_release.staging_context(target),
+        )
+        self.assertEqual(config["plugin_id"], "rainbond-databases")
+        for key in ("frontend_component", "entry_path", "menu_title", "route_path"):
+            self.assertEqual(config[key], "")
+        self.assertEqual(config["inject_position"], [])
+        self.assertEqual(len(server.calls), 1)
+
+    def test_directory_verification_failure_does_not_give_up_completed_share(self):
+        answers = self.publish_answers()
+        installed = answers["rainbond_list_platform_plugins"]["items"][0]
+        installed["catalog_available"] = False
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+                rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0",
+                                         timeout=25, sleep=clock.sleep)
+        self.assertIn("rainbond_complete_app_share", [n for n, _ in server.calls])
+        self.assertNotIn("rainbond_giveup_app_share", [n for n, _ in server.calls])
+        self.assertEqual(clock.now, 25)
+
+    def test_directory_verification_rejects_a_different_market_app(self):
+        server = FakeServer({"rainbond_list_platform_plugins": {"items": [{
+            "plugin_id": "rainbond-observability", "latest_version": "2.3.0", "app_key": "different-sku",
+        }]}})
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+                rainbond_release.verify_market_plugin(
+                    self.client(server), {"region_name": "rainbond"}, "rainbond-observability", "2.3.0",
+                    deadline=0, sleep=clock.sleep, store_app_id="store-app",
+                )
+
+    def test_metadata_repair_only_republishes_matching_latest_snapshot(self):
+        answers = self.publish_answers()
+        answers["rainbond_query_app_model_versions"] = {"items": [{"version": "2.3.0"}]}
+        server = FakeServer(answers)
+        rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0",
+                                 repair_metadata=True, sleep=lambda _: None)
+        info = self.call(server, "rainbond_submit_app_share_info")["app_version_info"]
+        self.assertEqual(info["version"], "2.3.0")
+        self.assertTrue(info["is_platform_plugin"])
+        answers = self.publish_answers()
+        server = FakeServer(answers)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "matching staging snapshot"):
+            rainbond_release.publish(self.client(server), "rainbond-observability", "2.3.0",
+                                     repair_metadata=True)
+        self.assertNotIn("rainbond_create_app_share_record", [n for n, _ in server.calls])
 
     def test_publish_prefers_configured_market_name(self):
         targets = json.loads(json.dumps(TARGETS))
