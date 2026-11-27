@@ -25,7 +25,8 @@ Commands:
       Publish the staging snapshot named V (or snapshot id N) to the market
       configured for the plugin, as a new version of the existing market app
       (store_app_id), through the console's normal publish flow with
-      作为平台插件 (is_plugin) set. Refuses when no such snapshot exists, i.e.
+      both the plugin category and platform_plugin template metadata set.
+      Refuses when no such snapshot exists, i.e.
       the version never passed deploy-staging.
 """
 import argparse
@@ -479,12 +480,69 @@ def wait_for_share_events(client, ctx, share_id, deadline, sleep=time.sleep):
             sleep(10)
 
 
-def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.sleep):
+def platform_plugin_config(client, plugin, target, ctx):
+    """Preserve the installed plugin's views and bind its actual frontend name."""
+    plugin_id = target.get("platform_plugin_id") or plugin
+    items = client.call("rainbond_list_platform_plugins", {"region_name": ctx["region_name"]}).get("items") or []
+    installed = next((item for item in items if item.get("plugin_id") == plugin_id
+                      and item.get("installed") and item.get("app_id") == ctx["app_id"]), None)
+    if not installed:
+        raise RainbondError(f"cannot resolve installed platform plugin {plugin_id} for app {ctx['app_id']}")
+    views = installed.get("plugin_views") or []
+    if not isinstance(views, list) or any(v not in {"Platform", "Team", "Application", "Component"} for v in views):
+        raise RainbondError(f"invalid injection positions for platform plugin {plugin_id}")
+    name = target["market"]["app_name"]
+    frontend_id = target["components"].get("frontend")
+    frontend_name = ""
+    if frontend_id:
+        if installed.get("plugin_views") is None:
+            raise RainbondError(f"cannot resolve injection positions for platform plugin {plugin_id}")
+        frontend_name = client.call("rainbond_get_component_detail", {
+            **ctx, "service_id": frontend_id,
+        }).get("service_cname") or ""
+        if not frontend_name:
+            raise RainbondError(f"cannot resolve frontend component name for {plugin_id}")
+    plugin_type = installed.get("plugin_type")
+    if plugin_type not in {"JSInject", "Iframe"}:
+        raise RainbondError(f"cannot resolve plugin type for {plugin_id}")
+    if views and not frontend_name:
+        raise RainbondError(f"platform plugin {plugin_id} has views but no frontend component")
+    return {
+        "is_platform_plugin": True,
+        "plugin_id": plugin_id,
+        "plugin_name": installed.get("plugin_name") if installed.get("plugin_name") not in (None, "", plugin_id) else name,
+        "plugin_type": plugin_type,
+        "frontend_component": frontend_name,
+        "entry_path": installed.get("entry_path") or ("/static/main.js" if frontend_id else ""),
+        "inject_position": views,
+        "menu_title": installed.get("menu_title") or (name if views else ""),
+        "route_path": installed.get("route_path") or (f"/plugins/{plugin_id}" if views else ""),
+    }
+
+
+def verify_market_plugin(client, ctx, plugin_id, version, deadline, sleep=time.sleep, store_app_id=None):
+    """A completed share is insufficient: require the platform market catalog."""
+    deadline = min(deadline, time.monotonic() + 180)
+    while True:
+        items = client.call("rainbond_list_platform_plugins", {"region_name": ctx["region_name"]}).get("items") or []
+        if any(item.get("plugin_id") == plugin_id and item.get("catalog_available") is not False
+               and item.get("latest_version") == version
+               and (store_app_id is None or item.get("app_key") == store_app_id) for item in items):
+            log(f"platform plugin {plugin_id} {version} is discoverable in the market catalog")
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RainbondError(f"published {plugin_id} {version} is not discoverable in the platform plugin catalog")
+        sleep(min(10, remaining))
+
+
+def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.sleep, repair_metadata=False):
     """Publish a staging snapshot through the console's normal publish flow.
 
     This is the same flow as 发布到应用市场 in the console UI (share record ->
     share info -> sync events -> complete), so the market version is created
-    with 作为平台插件 (is_plugin) set, and images are pushed to the market.
+    with the platform plugin identity, views and frontend binding in the
+    template. is_plugin alone only selects the ordinary plugin category.
     """
     target = load_target(plugin)
     ctx = staging_context(target)
@@ -500,7 +558,14 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     if missing:
         raise RainbondError(f"staging target for {plugin} has no market.{', market.'.join(missing)}")
     market_name = resolve_market_name(client, market)
-    check_version(client, plugin, version)
+    if repair_metadata:
+        versions = [v for v in market_versions(client, market, market_name) if parse_version(v)]
+        latest = max(versions, key=parse_version) if versions else None
+        if latest != version or snapshot.get("version") != version:
+            raise RainbondError("metadata repair requires the latest market version and its matching staging snapshot")
+    else:
+        check_version(client, plugin, version)
+    platform_config = platform_plugin_config(client, plugin, target, ctx)
     scope_target = {"store_id": market_name}
     description = snapshot.get("app_version_info") or f"{plugin} {version}"
     # ShareRecord.share_app_version_info is limited to 255 characters, whereas
@@ -537,6 +602,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
                 "market_id": market_name,
                 "template_type": "RAM",
                 "is_plugin": True,
+                **platform_config,
             },
         })
         wait_for_share_events(client, ctx, share_id, deadline, sleep=sleep)
@@ -548,6 +614,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             "is_plugin": True,
         })
         completed = True
+        verify_market_plugin(client, ctx, platform_config["plugin_id"], version, deadline, sleep=sleep,
+                             store_app_id=market["store_app_id"])
         return result
     finally:
         if not completed:
@@ -579,6 +647,8 @@ def main(argv=None):
     pub.add_argument("--version", required=True)
     pub.add_argument("--snapshot-version-id")
     pub.add_argument("--timeout", type=int, default=3600)
+    pub.add_argument("--repair-platform-metadata", action="store_true",
+                     help="republish the latest version's matching snapshot to repair platform plugin metadata")
     chk = sub.add_parser("check-version")
     chk.add_argument("--plugin", required=True)
     chk.add_argument("--version", required=True)
@@ -600,7 +670,8 @@ def main(argv=None):
             latest = check_version(client, args.plugin, args.version)
             print(f"{args.plugin} {args.version} is newer than market version {latest or '(none)'}")
         else:
-            result = publish(client, args.plugin, args.version, args.snapshot_version_id, timeout=args.timeout)
+            result = publish(client, args.plugin, args.version, args.snapshot_version_id, timeout=args.timeout,
+                             repair_metadata=args.repair_platform_metadata)
             print(json.dumps(result, ensure_ascii=False))
     except RainbondError as exc:
         print(f"::error::{exc}", file=sys.stderr)
