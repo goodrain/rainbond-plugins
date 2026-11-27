@@ -72,6 +72,9 @@ func (s *Service) GetAddons(ctx context.Context) ([]*model.Addon, error) {
 				break
 			}
 		}
+		if _, additional := engine.Profiles[item.Name]; additional && profile == nil {
+			continue
+		}
 		releases := make([]string, 0, len(item.Spec.Releases))
 		for _, release := range item.Spec.Releases {
 			if profile != nil && !layoutAvailable(*profile, item, release.Name, definitions.Items, clusters.Items) {
@@ -115,7 +118,7 @@ func matchesDefinition(pattern, name string) bool {
 		matched, err := regexp.MatchString(pattern, name)
 		return err == nil && matched
 	}
-	return name == pattern || strings.HasPrefix(name, pattern+"-")
+	return strings.HasPrefix(name, pattern)
 }
 
 func layoutAvailable(p engine.Profile, cv kbappsv1.ComponentVersion, release string, definitions []kbappsv1.ComponentDefinition, clusters []kbappsv1.ClusterDefinition) bool {
@@ -123,6 +126,9 @@ func layoutAvailable(p engine.Profile, cv kbappsv1.ComponentVersion, release str
 		return false
 	}
 	pattern := p.Component
+	if p.DefinitionPrefix != "" {
+		pattern = p.DefinitionPrefix
+	}
 	if p.ClusterDef != "" {
 		pattern = ""
 		for _, cd := range clusters {

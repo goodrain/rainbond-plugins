@@ -65,6 +65,9 @@ func (s *Service) RestoreFromBackup(ctx context.Context, oldServiceID, newServic
 	if err != nil {
 		return "", fmt.Errorf("wait for restored cluster: %w", err)
 	}
+	if err := s.setRestoredEngineType(ctx, cluster, newCluster); err != nil {
+		return "", err
+	}
 
 	// 为新 cluster 添加 service_id 标签，建立与 KubeBlocks Component 的关联
 	if err := s.associateToKubeBlocksComponent(ctx, newCluster, newServiceID); err != nil {
@@ -82,6 +85,22 @@ func (s *Service) RestoreFromBackup(ctx context.Context, oldServiceID, newServic
 		componentName = p.Component
 	}
 	return fmt.Sprintf("%s-%s", newCluster.Name, componentName), nil
+}
+
+func (s *Service) setRestoredEngineType(ctx context.Context, source, restored *kbappsv1.Cluster) error {
+	typeName := kbkit.ClusterType(source)
+	if _, additional := engine.Profiles[typeName]; !additional {
+		return nil
+	}
+	patch := client.MergeFrom(restored.DeepCopy())
+	if restored.Labels == nil {
+		restored.Labels = make(map[string]string)
+	}
+	restored.Labels[engine.TypeLabel] = typeName
+	if err := s.client.Patch(ctx, restored, patch); err != nil {
+		return fmt.Errorf("preserve restored engine type: %w", err)
+	}
+	return nil
 }
 
 // waitForRestoredCluster 等待由 Restore OpsRequest 创建的新 cluster 出现在集群中

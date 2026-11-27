@@ -37,3 +37,31 @@ func TestUnsupportedMinIOScalingCreatesNoOperations(t *testing.T) {
 		t.Fatal("partial operations created before validating complete input")
 	}
 }
+
+func TestMongoDBVolumeExpansionRequiresExpandableStorage(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		input := model.ClusterInput{ClusterInfo: model.ClusterInfo{Name: "documents", Namespace: "team", Type: "mongodb", Version: "8.0.8", StorageClass: "standard"}, ClusterResource: model.ClusterResource{CPU: "1", Memory: "2Gi", Storage: "20Gi", Replicas: 3}}
+		cluster, err := registry.Cluster["mongodb"].Builder.BuildCluster(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cluster.Labels[index.ServiceIDLabel] = "svc"
+		cluster.Status.Phase = kb.RunningClusterPhase
+		sc := testutil.NewStorageClassBuilder("standard").WithAllowVolumeExpansion(allow).Build()
+		c := testutil.NewFakeClient(cluster, sc)
+		err = NewService(c).ExpansionCluster(context.Background(), model.ExpansionInput{RBDService: model.RBDService{ServiceID: "svc"}, ClusterResource: model.ClusterResource{CPU: "1", Memory: "2Gi", Storage: "30Gi", Replicas: 3}})
+		if (err == nil) != allow {
+			t.Fatalf("incorrect StorageClass handling: allow=%v error=%v", allow, err)
+		}
+		var operations ops.OpsRequestList
+		if err := c.List(context.Background(), &operations); err != nil {
+			t.Fatal(err)
+		}
+		if allow && (len(operations.Items) != 1 || operations.Items[0].Spec.VolumeExpansionList[0].ComponentName != "mongodb") {
+			t.Fatal("volume expansion did not target the MongoDB component")
+		}
+		if !allow && len(operations.Items) != 0 {
+			t.Fatal("operation created for a non-expandable StorageClass")
+		}
+	}
+}

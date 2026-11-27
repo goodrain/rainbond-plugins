@@ -39,3 +39,15 @@ func TestKafkaRestartTargetsActualComponent(t *testing.T) {
 		t.Fatalf("wrong restart target: %#v", requests.Items)
 	}
 }
+
+func TestRestorePreservesComponentOnlyEngineType(t *testing.T) {
+	source := &kb.Cluster{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{engine.TypeLabel: "clickhouse"}}}
+	restored := &kb.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "restored", Namespace: "team"}, Spec: kb.ClusterSpec{ComponentSpecs: []kb.ClusterComponentSpec{{Name: "clickhouse", ComponentDef: "clickhouse-1.0.1"}}}}
+	c := testutil.NewFakeClient(restored)
+	if err := NewService(c).setRestoredEngineType(context.Background(), source, restored); err != nil {
+		t.Fatal(err)
+	}
+	if kbkit.ClusterType(restored) != "clickhouse" {
+		t.Fatal("restored component-only clusters must retain their logical type")
+	}
+}

@@ -193,7 +193,7 @@ func CreateBackupOpsRequest(ctx context.Context,
 
 	specificOps := opsv1alpha1.SpecificOpsRequest{
 		Backup: &opsv1alpha1.Backup{
-			BackupPolicyName: fmt.Sprintf("%s-%s-backup-policy", cluster.Name, ClusterType(cluster)),
+			BackupPolicyName: fmt.Sprintf("%s-%s-backup-policy", cluster.Name, operationComponent(cluster)),
 			BackupMethod:     backupMethod,
 			DeletionPolicy:   defaultBackupDeletionPolicy,
 		},

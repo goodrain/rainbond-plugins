@@ -46,7 +46,11 @@ func (b *Engine) BuildCluster(input model.ClusterInput) (*kbappsv1.Cluster, erro
 	c := &cluster.Spec.ComponentSpecs[0]
 	c.Name = p.Component
 	if p.ClusterDef == "" {
+		cluster.Spec.Topology = ""
 		c.ComponentDef = p.Component
+		if p.DefinitionPrefix != "" {
+			c.ComponentDef = p.DefinitionPrefix
+		}
 	}
 	if cluster.Spec.Backup != nil {
 		cluster.Spec.Backup.Method = p.BackupMethod

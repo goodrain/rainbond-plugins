@@ -25,3 +25,15 @@ func TestAdditionalEngineParameterFormats(t *testing.T) {
 		t.Fatal("malformed XML accepted")
 	}
 }
+
+func TestAdditionalEngineParameterConfigurationNames(t *testing.T) {
+	for kind, want := range map[string]string{"kafka": "db-kafka-combine-kafka-configuration-tpl", "clickhouse": "db-clickhouse-clickhouse-tpl"} {
+		name := (&Engine{Type: kind}).GetParametersConfigMap("db")
+		if name == nil || *name != want {
+			t.Fatalf("incorrect parameter configuration mapping for %s", kind)
+		}
+	}
+	if (&Engine{Type: "minio"}).GetParametersConfigMap("db") != nil {
+		t.Fatal("unsupported parameters must have no configuration target")
+	}
+}

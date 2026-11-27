@@ -29,6 +29,7 @@ type Profile struct {
 	Type             string       `json:"-"`
 	Component        string       `json:"component"`
 	ComponentVersion string       `json:"-"`
+	DefinitionPrefix string       `json:"-"`
 	ClusterDef       string       `json:"-"`
 	Topology         string       `json:"topology"`
 	DefaultReplicas  int32        `json:"default_replicas"`
@@ -47,7 +48,7 @@ var Profiles = map[string]Profile{
 	"kafka":         {Type: "kafka", Component: "kafka-combine", ComponentVersion: "kafka-combine", ClusterDef: "kafka", Topology: "combined", DefaultReplicas: 3, AllowedReplicas: []int32{1, 3}, ConfigName: "kafka-configuration-tpl", Ports: []Port{{"kafka", 9092, "tcp"}}, Capabilities: caps(false, false, true, true, false)},
 	"elasticsearch": {Type: "elasticsearch", Component: "mdit", ComponentVersion: "elasticsearch", ClusterDef: "elasticsearch", Topology: "mdit", DefaultReplicas: 3, AllowedReplicas: []int32{3, 4, 5, 6, 7}, Account: "elastic", BackupMethod: "full-backup", Ports: []Port{{"elasticsearch", 9200, "http"}}, Capabilities: caps(true, false, true, false, true)},
 	"minio":         {Type: "minio", Component: "minio", ComponentVersion: "minio", DefaultReplicas: 4, AllowedReplicas: []int32{4}, Account: "root", Ports: []Port{{"minio", 9000, "http"}, {"minio-console", 9001, "http"}}, Capabilities: caps(false, false, false, false, false)},
-	"clickhouse":    {Type: "clickhouse", Component: "clickhouse", ComponentVersion: "clickhouse", ClusterDef: "clickhouse", Topology: "standalone", DefaultReplicas: 1, AllowedReplicas: []int32{1}, Account: "admin", BackupMethod: "full", ConfigName: "clickhouse-tpl", Ports: []Port{{"clickhouse", 9000, "tcp"}, {"clickhouse-http", 8123, "http"}}, Capabilities: caps(false, false, true, true, true)},
+	"clickhouse":    {Type: "clickhouse", Component: "clickhouse", ComponentVersion: "clickhouse", DefinitionPrefix: "clickhouse-1", Topology: "standalone", DefaultReplicas: 1, AllowedReplicas: []int32{1}, Account: "admin", BackupMethod: "full", ConfigName: "clickhouse-tpl", Ports: []Port{{"clickhouse", 9000, "tcp"}, {"clickhouse-http", 8123, "http"}}, Capabilities: caps(false, false, true, true, true)},
 }
 
 func caps(horizontal, scaleIn, volume, parameters, backup bool) Capabilities {

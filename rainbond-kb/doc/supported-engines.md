@@ -15,12 +15,15 @@ also exist. Installing an upstream Addon does not enable every upstream feature.
 | Kafka | KRaft combined | 1 or 3, fixed after creation | 9092 | server.properties | No |
 | Elasticsearch | mdit, without Kibana | 3–7; scale-out only | 9200 | No | full-backup |
 | MinIO | ComponentDefinition, without ClusterDefinition | 4, fixed | 9000, 9001 | No | No |
-| ClickHouse | standalone, without Keeper | 1, fixed | 9000, 8123 | XML configuration | full |
+| ClickHouse | standalone ComponentDefinition, without Keeper | 1, fixed | 9000, 8123 | XML configuration | full |
 
 Additional engines support start, stop, restart and vertical resource changes.
 MongoDB and Elasticsearch support the horizontal changes shown above. Kafka's
 combined brokers are also controllers, so changing their count is not exposed.
 Distributed ClickHouse, MongoDB sharding and Kafka separated mode are not exposed.
+The ClickHouse standalone profile uses a data ComponentDefinition directly:
+the v1.0.1 ClusterDefinition's standalone topology declares shardings, so sending
+componentSpecs to that topology would not create the intended standalone layout.
 These are explicit capability limits enforced by the API as well as the UI.
 
 Volume expansion is available for MongoDB, Kafka, Elasticsearch and ClickHouse
