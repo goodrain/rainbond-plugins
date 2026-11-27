@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
+
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/index"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/registry"
 
@@ -66,7 +68,17 @@ func ClusterType(cluster *kbappsv1.Cluster) string {
 	if cluster == nil {
 		return ""
 	}
+	if t := cluster.Labels[engine.TypeLabel]; t != "" {
+		return t
+	}
 	return cluster.Spec.ClusterDef
+}
+
+func operationComponent(cluster *kbappsv1.Cluster) string {
+	if p, ok := engine.Profiles[ClusterType(cluster)]; ok {
+		return p.Component
+	}
+	return ClusterType(cluster)
 }
 
 // IsSupportBackup 判定给定的数据库类型是否支持备份

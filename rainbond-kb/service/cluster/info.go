@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
+
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/log"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/model"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/mono"
@@ -35,6 +37,35 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 		return nil, fmt.Errorf("unsupported cluster type: %s", dbType)
 	}
 	secretName := clusterAdapter.Coordinator.GetSecretName(cluster.Name)
+	info := model.ConnectInfo{}
+	if p, additional := engine.Profiles[dbType]; additional {
+		info.Host = fmt.Sprintf("%s-%s-headless.%s.svc", cluster.Name, p.Component, cluster.Namespace)
+		info.Ports = p.Ports
+		info.AuthType = "password"
+		if dbType == "mongodb" {
+			info.Options = map[string]string{"authSource": "admin"}
+		}
+		if secretName == "" {
+			info.AuthType = "none"
+			return []model.ConnectInfo{info}, nil
+		}
+		// Prefer an actual client Service; service names differ across Addons.
+		var services corev1.ServiceList
+		if err := s.client.List(ctx, &services, client.InNamespace(cluster.Namespace), client.MatchingLabels{"app.kubernetes.io/instance": cluster.Name, "apps.kubeblocks.io/component-name": p.Component}); err != nil {
+			return nil, fmt.Errorf("list connection services: %w", err)
+		}
+		for _, svc := range services.Items {
+			if svc.Spec.ClusterIP == corev1.ClusterIPNone || strings.Contains(svc.Name, "readonly") || strings.HasSuffix(svc.Name, "-ro") {
+				continue
+			}
+			for _, port := range svc.Spec.Ports {
+				if int(port.Port) == p.Ports[0].Port {
+					info.Host = fmt.Sprintf("%s.%s.svc", svc.Name, cluster.Namespace)
+					break
+				}
+			}
+		}
+	}
 
 	secret := &corev1.Secret{}
 	timeoutCtx, cancel := context.WithTimeout(ctx, 80*time.Second)
@@ -83,16 +114,8 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 		return nil, fmt.Errorf("get password: %w", err)
 	}
 
-	connectInfo := model.ConnectInfo{
-		User:     user,
-		Password: pwd,
-	}
-
-	log.Debug("get connect info",
-		log.Any("connect_info", connectInfo),
-	)
-
-	return []model.ConnectInfo{connectInfo}, nil
+	info.User, info.Password = user, pwd
+	return []model.ConnectInfo{info}, nil
 }
 
 // GetClusterDetail 通过 ServiceIdentifier.ID 获取 Cluster 的详细信息
@@ -107,6 +130,9 @@ func (s *Service) GetClusterDetail(ctx context.Context, rbd model.RBDService) (*
 		return nil, fmt.Errorf("get cluster pods: %w", err)
 	}
 
+	if len(cluster.Spec.ComponentSpecs) == 0 {
+		return nil, fmt.Errorf("cluster has no components")
+	}
 	component := cluster.Spec.ComponentSpecs[0]
 	resourceInfo := s.extractResourceInfo(component)
 	basicInfo := s.buildBasicInfo(cluster, component, rbd, podList)
@@ -171,11 +197,16 @@ func (s *Service) buildBasicInfo(
 		storageClass = *component.VolumeClaimTemplates[0].Spec.StorageClassName
 	}
 
+	var profile *engine.Profile
+	if p, ok := engine.Profiles[kbkit.ClusterType(cluster)]; ok {
+		profile = &p
+	}
 	return model.BasicInfo{
 		ClusterInfo: model.ClusterInfo{
 			Name:              cluster.Name,
 			Namespace:         cluster.Namespace,
-			Type:              cluster.Spec.ClusterDef,
+			Type:              kbkit.ClusterType(cluster),
+			Topology:          cluster.Spec.Topology,
 			Version:           component.ServiceVersion,
 			StorageClass:      storageClass,
 			TerminationPolicy: cluster.Spec.TerminationPolicy,
@@ -189,6 +220,7 @@ func (s *Service) buildBasicInfo(
 		Replicas:           podList,
 		IsSupportBackup:    kbkit.IsSupportBackup(kbkit.ClusterType(cluster)),
 		IsSupportParameter: kbkit.IsSupportParameter(kbkit.ClusterType(cluster)),
+		Profile:            profile,
 	}
 }
 

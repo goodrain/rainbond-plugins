@@ -4,6 +4,11 @@ package resource
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
 
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/model"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/mono"
@@ -48,16 +53,41 @@ func (s *Service) GetAddons(ctx context.Context) ([]*model.Addon, error) {
 	}
 
 	addons := make([]*model.Addon, 0, len(cmpvList.Items))
+	var definitions kbappsv1.ComponentDefinitionList
+	var clusters kbappsv1.ClusterDefinitionList
+	if err := s.client.List(ctx, &definitions); err != nil {
+		return nil, fmt.Errorf("list ComponentDefinitions: %w", err)
+	}
+	if err := s.client.List(ctx, &clusters); err != nil {
+		return nil, fmt.Errorf("list ClusterDefinitions: %w", err)
+	}
 	for _, item := range cmpvList.Items {
+		logicalType := item.Name
+		var profile *engine.Profile
+		for _, p := range engine.Profiles {
+			if p.ComponentVersion == item.Name {
+				copy := p
+				profile = &copy
+				logicalType = p.Type
+				break
+			}
+		}
 		releases := make([]string, 0, len(item.Spec.Releases))
 		for _, release := range item.Spec.Releases {
+			if profile != nil && !layoutAvailable(*profile, item, release.Name, definitions.Items, clusters.Items) {
+				continue
+			}
 			releases = append(releases, release.ServiceVersion)
+		}
+		if len(releases) == 0 {
+			continue
 		}
 
 		addon := &model.Addon{
-			Type:            item.Name,
-			Version:         mono.Sorted(releases),
-			IsSupportBackup: kbkit.IsSupportBackup(item.Name),
+			Type:            logicalType,
+			Version:         slices.Compact(mono.Sorted(releases)),
+			IsSupportBackup: kbkit.IsSupportBackup(logicalType),
+			Profile:         profile,
 		}
 		addons = append(addons, addon)
 	}
@@ -73,11 +103,81 @@ func (s *Service) GetClusterPort(ctx context.Context, serviceID string) int {
 	if err != nil {
 		return -1
 	}
-	adapter, ok := registry.Cluster[cluster.Spec.ClusterDef]
+	adapter, ok := registry.Cluster[kbkit.ClusterType(cluster)]
 	if !ok {
 		return -1
 	}
 	return adapter.Coordinator.TargetPort()
+}
+
+func matchesDefinition(pattern, name string) bool {
+	if strings.HasPrefix(pattern, "^") {
+		matched, err := regexp.MatchString(pattern, name)
+		return err == nil && matched
+	}
+	return name == pattern || strings.HasPrefix(name, pattern+"-")
+}
+
+func layoutAvailable(p engine.Profile, cv kbappsv1.ComponentVersion, release string, definitions []kbappsv1.ComponentDefinition, clusters []kbappsv1.ClusterDefinition) bool {
+	if cv.Status.Phase == kbappsv1.UnavailablePhase {
+		return false
+	}
+	pattern := p.Component
+	if p.ClusterDef != "" {
+		pattern = ""
+		for _, cd := range clusters {
+			if cd.Name != p.ClusterDef || cd.Status.Phase == kbappsv1.UnavailablePhase {
+				continue
+			}
+			for _, topology := range cd.Spec.Topologies {
+				if topology.Name != p.Topology {
+					continue
+				}
+				for _, component := range topology.Components {
+					if component.Name == p.Component {
+						pattern = component.CompDef
+					}
+				}
+			}
+		}
+		if pattern == "" {
+			return false
+		}
+	}
+	for _, rule := range cv.Spec.CompatibilityRules {
+		if !slices.Contains(rule.Releases, release) {
+			continue
+		}
+		for _, def := range definitions {
+			if def.Status.Phase == kbappsv1.UnavailablePhase || !matchesDefinition(pattern, def.Name) {
+				continue
+			}
+			for _, allowed := range rule.CompDefs {
+				if matchesDefinition(allowed, def.Name) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ValidateEngineInput checks the same installed-resource intersection used by
+// discovery, so direct API callers cannot bypass the version/layout checks.
+func ValidateEngineInput(ctx context.Context, c client.Client, input model.ClusterInput) error {
+	if _, additional := engine.Profiles[input.Type]; !additional {
+		return nil
+	}
+	addons, err := NewService(c).GetAddons(ctx)
+	if err != nil {
+		return err
+	}
+	for _, addon := range addons {
+		if addon.Type == input.Type && slices.Contains(addon.Version, input.Version) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s %s has no compatible installed ComponentVersion/ComponentDefinition/topology", input.Type, input.Version)
 }
 
 // filterSupportedAddons mono.Filter 的过滤函数

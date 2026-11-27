@@ -1,5 +1,7 @@
 package model
 
+import "github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
+
 const (
 	ParameterTypeString  ParameterType = "string"
 	ParameterTypeInteger ParameterType = "integer"
@@ -13,9 +15,10 @@ type StorageClasses []string
 
 // Addon 表示 KubeBlocks 支持的数据库类型及其版本
 type Addon struct {
-	Type            string   `json:"type"`
-	Version         []string `json:"version"`
-	IsSupportBackup bool     `json:"support_backup"`
+	Type            string          `json:"type"`
+	Version         []string        `json:"version"`
+	IsSupportBackup bool            `json:"support_backup"`
+	Profile         *engine.Profile `json:"profile,omitempty"`
 }
 
 // ParameterSets 保存静态/动态/不可变参数集合。

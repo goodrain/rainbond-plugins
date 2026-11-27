@@ -112,6 +112,9 @@ func (s *Service) ChangeClusterParameter(
 		return nil, fmt.Errorf("get cluster by service_id %s: %w", req.ServiceID, err)
 	}
 
+	if !kbkit.IsSupportParameter(kbkit.ClusterType(cluster)) {
+		return nil, fmt.Errorf("parameter changes are not supported for this engine")
+	}
 	constraints, err := s.getParameterConstraints(ctx, cluster)
 	if err != nil {
 		return nil, fmt.Errorf("get parameter constraints: %w", err)
@@ -299,7 +302,7 @@ func (s *Service) getParametersFromConfigmap(
 ) (parameters []model.ParameterEntry, err error) {
 
 	// 获取对应数据库类型的适配器
-	a, exists := registry.Cluster[cluster.Spec.ClusterDef]
+	a, exists := registry.Cluster[kbkit.ClusterType(cluster)]
 	if !exists {
 		return nil, fmt.Errorf("unsupported cluster type: %s", cluster.Spec.ClusterDef)
 	}

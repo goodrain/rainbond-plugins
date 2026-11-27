@@ -12,6 +12,7 @@ import (
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/adapter"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/kbkit"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/registry"
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/resource"
 
 	kbappsv1 "github.com/apecloud/kubeblocks/apis/apps/v1"
 	opsv1alpha1 "github.com/apecloud/kubeblocks/apis/operations/v1alpha1"
@@ -42,6 +43,9 @@ func (s *Service) CreateCluster(ctx context.Context, input model.ClusterInput) (
 	cluster, err := clusterAdapter.Builder.BuildCluster(input)
 	if err != nil {
 		return nil, fmt.Errorf("build %s cluster: %w", input.Type, err)
+	}
+	if err := resource.ValidateEngineInput(ctx, s.client, input); err != nil {
+		return nil, err
 	}
 
 	var (

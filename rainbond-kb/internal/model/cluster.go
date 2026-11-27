@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
+
 	kbappsv1 "github.com/apecloud/kubeblocks/apis/apps/v1"
 	datav1alpha "github.com/apecloud/kubeblocks/apis/dataprotection/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -39,6 +41,7 @@ type ClusterInfo struct {
 	Name         string `json:"name"`
 	Namespace    string `json:"namespace"`
 	Type         string `json:"type"`
+	Topology     string `json:"topology,omitempty"`
 	Version      string `json:"version"`
 	StorageClass string `json:"storageClass"`
 
@@ -191,8 +194,13 @@ func (s *BackupSchedule) Uncron(cronExpr string) error {
 
 // ConnectInfo 数据库连接信息
 type ConnectInfo struct {
-	User     string `json:"user"`
-	Password string `json:"password"`
+	User           string            `json:"user"`
+	Password       string            `json:"password"`
+	Host           string            `json:"host,omitempty"`
+	AuthType       string            `json:"auth_type,omitempty"`
+	Ports          []engine.Port     `json:"ports,omitempty"`
+	Options        map[string]string `json:"options,omitempty"`
+	ExternalAccess bool              `json:"external_access"`
 }
 
 // ClusterDetail Cluster 的详细信息
@@ -206,10 +214,11 @@ type ClusterDetail struct {
 type BasicInfo struct {
 	ClusterInfo
 	RBDService
-	Status             ClusterStatus `json:"status"`
-	Replicas           []Status      `json:"replicas"`
-	IsSupportBackup    bool          `json:"support_backup"`
-	IsSupportParameter bool          `json:"support_parameter"`
+	Status             ClusterStatus   `json:"status"`
+	Replicas           []Status        `json:"replicas"`
+	IsSupportBackup    bool            `json:"support_backup"`
+	IsSupportParameter bool            `json:"support_parameter"`
+	Profile            *engine.Profile `json:"profile,omitempty"`
 }
 
 // ClusterResourceStatus Cluster 的实际资源状态信息

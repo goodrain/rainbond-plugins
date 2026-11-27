@@ -9,10 +9,15 @@ import (
 
 // Cluster 在这里注册 Block Mechanica 支持的数据库集群
 var Cluster = map[string]adapter.ClusterAdapter{
-	"postgresql": _postgresql,
-	"mysql":      _mysql,
-	"redis":      _redis,
-	"rabbitmq":   _rabbitmq,
+	"postgresql":    _postgresql,
+	"mysql":         _mysql,
+	"redis":         _redis,
+	"rabbitmq":      _rabbitmq,
+	"mongodb":       {Builder: &builder.Engine{Type: "mongodb"}, Coordinator: &coordinator.Engine{Type: "mongodb"}},
+	"kafka":         {Builder: &builder.Engine{Type: "kafka"}, Coordinator: &coordinator.Engine{Type: "kafka"}},
+	"elasticsearch": {Builder: &builder.Engine{Type: "elasticsearch"}, Coordinator: &coordinator.Engine{Type: "elasticsearch"}},
+	"minio":         {Builder: &builder.Engine{Type: "minio"}, Coordinator: &coordinator.Engine{Type: "minio"}},
+	"clickhouse":    {Builder: &builder.Engine{Type: "clickhouse"}, Coordinator: &coordinator.Engine{Type: "clickhouse"}},
 	// ... new types here
 }
 

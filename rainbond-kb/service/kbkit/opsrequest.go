@@ -167,7 +167,7 @@ func CreateLifecycleOpsRequest(ctx context.Context,
 	if opsType == opsv1alpha1.RestartType {
 		opsSpecific.RestartList = []opsv1alpha1.ComponentOps{
 			{
-				ComponentName: ClusterType(cluster),
+				ComponentName: operationComponent(cluster),
 			},
 		}
 	}
@@ -333,7 +333,7 @@ func CreateParameterChangeOpsRequest(ctx context.Context,
 	specificOps := opsv1alpha1.SpecificOpsRequest{
 		Reconfigures: []opsv1alpha1.Reconfigure{
 			{
-				ComponentOps: opsv1alpha1.ComponentOps{ComponentName: ClusterType(cluster)},
+				ComponentOps: opsv1alpha1.ComponentOps{ComponentName: operationComponent(cluster)},
 			},
 		},
 	}

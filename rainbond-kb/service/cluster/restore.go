@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	datav1 "github.com/apecloud/kubeblocks/apis/dataprotection/v1alpha1"
+	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
+
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/log"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/kbkit"
 
@@ -26,6 +29,18 @@ func (s *Service) RestoreFromBackup(ctx context.Context, oldServiceID, newServic
 	cluster, err := kbkit.GetClusterByServiceID(ctx, s.client, oldServiceID)
 	if err != nil {
 		return "", fmt.Errorf("get cluster by service_id: %w", err)
+	}
+	if p, ok := engine.Profiles[kbkit.ClusterType(cluster)]; ok {
+		if !p.Capabilities.Restore {
+			return "", fmt.Errorf("restore is not supported for %s", p.Type)
+		}
+		var backup datav1.Backup
+		if err := s.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: backupName}, &backup); err != nil {
+			return "", fmt.Errorf("read backup: %w", err)
+		}
+		if backup.Labels["app.kubernetes.io/instance"] != cluster.Name || backup.Status.Phase != datav1.BackupPhaseCompleted {
+			return "", fmt.Errorf("backup must belong to this cluster and be Completed")
+		}
 	}
 
 	log.Debug("starting cluster restore from backup",
@@ -62,7 +77,11 @@ func (s *Service) RestoreFromBackup(ctx context.Context, oldServiceID, newServic
 		log.String("new_cluster", newCluster.Name),
 	)
 
-	return fmt.Sprintf("%s-%s", newCluster.Name, newCluster.Spec.ClusterDef), nil
+	componentName := newCluster.Spec.ClusterDef
+	if p, ok := engine.Profiles[kbkit.ClusterType(cluster)]; ok {
+		componentName = p.Component
+	}
+	return fmt.Sprintf("%s-%s", newCluster.Name, componentName), nil
 }
 
 // waitForRestoredCluster 等待由 Restore OpsRequest 创建的新 cluster 出现在集群中

@@ -44,6 +44,9 @@ func (s *Service) ExpansionCluster(ctx context.Context, expansion model.Expansio
 	if err != nil {
 		return fmt.Errorf("parse desired resources: %w", err)
 	}
+	if err := s.validateEngineExpansion(ctx, cluster, expansion, desiredResources); err != nil {
+		return err
+	}
 
 	// 为各个组件构建当前状态
 	// 用于记录所有组件的伸缩操作的上下文

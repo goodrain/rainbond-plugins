@@ -199,6 +199,9 @@ func (s *Service) ReScheduleBackup(ctx context.Context, schedule model.BackupSch
 	// Determine backup method based on cluster type (required by KubeBlocks)
 	adapter := registry.Cluster[kbkit.ClusterType(cluster)]
 	backupMethod := adapter.Coordinator.GetBackupMethod()
+	if schedule.BackupRepo != "" && backupMethod == "" {
+		return fmt.Errorf("backup is not supported for this engine")
+	}
 
 	needUpdate := false
 	var patchData map[string]any
@@ -296,11 +299,14 @@ func (s *Service) BackupCluster(ctx context.Context, req model.BackupInput) erro
 
 	adapter := registry.Cluster[kbkit.ClusterType(cluster)]
 
-	if cluster.Spec.Backup == nil || !*cluster.Spec.Backup.Enabled {
+	if cluster.Spec.Backup == nil || cluster.Spec.Backup.Enabled == nil || !*cluster.Spec.Backup.Enabled {
 		return fmt.Errorf("backup is not enabled for cluster %s", cluster.Name)
 	}
 
 	backupMethod := adapter.Coordinator.GetBackupMethod()
+	if backupMethod == "" {
+		return fmt.Errorf("backup is not supported for this engine")
+	}
 
 	if err := kbkit.CreateBackupOpsRequest(ctx, s.client, cluster, backupMethod); err != nil {
 		return fmt.Errorf("create backup opsrequest: %w", err)
