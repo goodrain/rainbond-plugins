@@ -49,7 +49,7 @@ helm install kubeblocks kubeblocks/kubeblocks --namespace kb-system --create-nam
 
 在部署时创建 BackupRepo 会[简单](#配置-backuprepo)很多，下面以 Rainbond 自动创建的 minio 为例:
 
-Rainbond 自动创建的 minio 账号密码为: `admin/admin1234`，你需要手动创建 `ACCESS KEY` 和 `SECRET KEY` 并创建一个 Bucket
+请从部署配置或 Kubernetes Secret 中获取 MinIO 凭据，并创建专用访问密钥和 Bucket；不要将凭据写入代码或文档。
 
 ```yaml
 # backuprepo.yaml
@@ -163,6 +163,12 @@ make deploy
 ```
 
 Block Mechanica 需要部署在 rbd-plugins namespace 中，为了简化安装, rbd-api 中硬编码了 kb-adapter-rbdplugin 使用的 namespace，所以不要修改 `deploy.yaml` 中除镜像地址以外的内容，未来待 Rainbond 的插件体系完善之后将会有所优化
+
+### 限定管理的命名空间
+
+可在 Adapter 容器中设置 `WATCH_NAMESPACE` 为一个团队命名空间，例如 `team-a`。Adapter 的 namespaced 资源缓存和 leader election Lease 均限定在该命名空间；非法命名空间会使启动失败。未设置时保持原有的平台范围模式。
+
+使用限定模式时，将 Pod、Service、ConfigMap、Secret、Cluster、OpsRequest、Backup、InstanceSet 和 Lease 的权限绑定到目标命名空间的 Role；Adapter 的 ServiceAccount 仍位于 `rbd-plugins`。StorageClass、ClusterDefinition、ComponentDefinition、ComponentVersion、BackupRepo、ParamConfigRenderer 和 ParametersDefinition 仍需要集群范围的只读权限。部署时应同步调整 RBAC，单独设置环境变量不会修改现有权限绑定。
 
 ## 在 Rainbond 中使用 KubeBlocks
 

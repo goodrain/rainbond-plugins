@@ -55,6 +55,17 @@ func (b *Engine) BuildCluster(input model.ClusterInput) (*kbappsv1.Cluster, erro
 	if cluster.Spec.Backup != nil {
 		cluster.Spec.Backup.Method = p.BackupMethod
 	}
+	if b.Type == "clickhouse" {
+		// The upstream Addon leaves its initial admin password empty unless
+		// the Cluster explicitly supplies a generation policy.
+		c.SystemAccounts = []kbappsv1.ComponentSystemAccount{{
+			Name: p.Account,
+			PasswordConfig: &kbappsv1.PasswordConfig{
+				Length:    16,
+				NumDigits: 8,
+			},
+		}}
+	}
 	if b.Type == "kafka" {
 		metadata := c.VolumeClaimTemplates[0].DeepCopy()
 		metadata.Name = "metadata"

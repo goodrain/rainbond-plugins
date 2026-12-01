@@ -4,6 +4,8 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/api"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/config"
@@ -20,7 +22,9 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
@@ -41,22 +45,35 @@ func init() {
 //
 // 设置 logger 为 zap
 func NewManager() (ctrl.Manager, error) {
-	enableLeaderElection := !config.InDevelopment()
+	options, err := managerOptions()
+	if err != nil {
+		return nil, err
+	}
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
+	if err != nil {
+		return nil, fmt.Errorf("create manager: %w", err)
+	}
+	return mgr, nil
+}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+func managerOptions() (ctrl.Options, error) {
+	options := ctrl.Options{
 		Scheme:                  _scheme,
-		LeaderElection:          enableLeaderElection,
+		LeaderElection:          !config.InDevelopment(),
 		LeaderElectionID:        "kb-adapter-leader-election",
 		LeaderElectionNamespace: "rbd-system",
 		Metrics: server.Options{
 			BindAddress: ":9090",
 		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create manager: %w", err)
 	}
-
-	return mgr, nil
+	if namespace := strings.TrimSpace(os.Getenv("WATCH_NAMESPACE")); namespace != "" {
+		if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
+			return ctrl.Options{}, fmt.Errorf("invalid WATCH_NAMESPACE: %s", strings.Join(problems, "; "))
+		}
+		options.Cache.DefaultNamespaces = map[string]cache.Config{namespace: {}}
+		options.LeaderElectionNamespace = namespace
+	}
+	return options, nil
 }
 
 // Setup 初始化 manage
