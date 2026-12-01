@@ -33,10 +33,6 @@ export function AppHeader({ onMenuToggle }: AppHeaderProps) {
       </div>
 
       <div className="flex items-center gap-2">
-        <div className="bg-orange-500 text-white px-3 py-1 rounded text-sm">
-          余额
-          <span className="font-semibold ml-1">YNaN</span>
-        </div>
         <Button variant="ghost" size="icon" className="text-header-foreground hover:bg-white/10">
           <QrCode className="h-5 w-5" />
         </Button>

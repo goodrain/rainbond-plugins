@@ -45,6 +45,9 @@ const statusIcons: Record<WorkflowStatus, React.ElementType | null> = {
   error: XCircle,
   running: Loader2,
   pending: null,
+  cancelled: XCircle,
+  skipped: null,
+  unknown: null,
 };
 
 const statusColors: Record<WorkflowStatus, string> = {
@@ -52,6 +55,9 @@ const statusColors: Record<WorkflowStatus, string> = {
   error: 'text-red-500',
   running: 'text-blue-500',
   pending: 'text-gray-400',
+  cancelled: 'text-gray-400',
+  skipped: 'text-gray-400',
+  unknown: 'text-gray-400',
 };
 
 export function WorkflowNodeComponent({ node, selected, onClick, onMouseDown }: WorkflowNodeProps) {
@@ -103,8 +109,8 @@ export function WorkflowNodeComponent({ node, selected, onClick, onMouseDown }: 
       <div className="p-3">
         {node.type === 'deploy' && (
           <div className="space-y-1 text-xs text-muted-foreground">
-            <div>团队：{node.config?.team || '未配置'}</div>
-            <div>应用：{node.config?.application || '未配置'}</div>
+            <div>团队：{String(node.config?.team_id || '未配置')}</div>
+            <div>应用：{String(node.config?.app_name || node.config?.app_id || '未配置')}</div>
           </div>
         )}
         {node.type === 'notification' && (
@@ -114,12 +120,12 @@ export function WorkflowNodeComponent({ node, selected, onClick, onMouseDown }: 
         )}
         {node.type === 'approval' && (
           <div className="text-xs text-muted-foreground">
-            审批人：{node.config?.approver || '未配置'}
+            审批人：{(Array.isArray(node.config?.approvers) ? node.config.approvers.join(', ') : '') || '未配置'}
           </div>
         )}
         {node.type === 'canary' && (
           <div className="space-y-1 text-xs text-muted-foreground">
-            <div>应用：{node.config?.application || '未配置'}</div>
+            <div>应用：{String(node.config?.app_name || node.config?.app_id || '未配置')}</div>
             <div>阶段：{node.config?.stages?.length || 0} 个</div>
           </div>
         )}

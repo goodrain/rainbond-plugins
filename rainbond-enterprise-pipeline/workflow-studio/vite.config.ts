@@ -17,7 +17,11 @@ function rainbondPluginEntry(): Plugin {
         + '<body style="margin:0"><div id="root"></div><script>'
         + entry.code.replace(/<\/script/gi, "<\\/script") + '</script></body></html>';
       entry.code = 'define(["exports","react","xu-demo-data"],function(exports,React,host){'
-        + 'function PipelinePage(){return React.createElement("iframe",{title:"流水线",srcDoc:'
+        + 'function PipelinePage(props){props=props||{};var base=props.baseInfo||{};'
+        + 'var routeQuery=typeof location!=="undefined"?(location.hash.indexOf("?")>=0?location.hash.slice(location.hash.indexOf("?")+1):location.search):"";'
+        + 'var routeRegion=typeof URLSearchParams!=="undefined"?new URLSearchParams(routeQuery).get("regionName")||"":"";'
+        + 'var region=base.region_name||props.regionName||routeRegion||(props.globalUtile&&typeof props.globalUtile.getCurrRegionName==="function"?props.globalUtile.getCurrRegionName():"");'
+        + 'return React.createElement("iframe",{title:"流水线",key:region,"data-region-name":region,srcDoc:'
         + JSON.stringify(html)
         + ',style:{width:"100%",height:"calc(100vh - 120px)",border:0}});}'
         + 'var plugin=new host.RainbondRootPagePlugin().setRootPage(PipelinePage).addOtherPage(PipelinePage);'

@@ -108,11 +108,13 @@ func (r *WorkflowTemplateRepository) GetAll(ctx context.Context) ([]model.Workfl
 func (r *WorkflowTemplateRepository) FindByTriggerTemplateID(ctx context.Context, templateID string) ([]model.WorkflowTemplate, error) {
 	var templates []model.WorkflowTemplate
 
-	// 使用 MySQL JSON 查询功能
-	// 查询条件：triggers 数组中存在 type='template_version', enabled=true, config.templateId=templateID 的元素
-	err := r.db.WithContext(ctx).
-		Where("JSON_SEARCH(triggers, 'one', ?, NULL, '$[*].config.templateId') IS NOT NULL", templateID).
-		Find(&templates).Error
+	// Keep the MySQL candidate filter, but use the same exact Go predicate on
+	// SQLite and other dialects that do not implement JSON_SEARCH.
+	query := r.db.WithContext(ctx)
+	if r.db.Dialector.Name() == "mysql" {
+		query = query.Where("JSON_SEARCH(triggers, 'one', ?, NULL, '$[*].config.templateId') IS NOT NULL", templateID)
+	}
+	err := query.Find(&templates).Error
 
 	if err != nil {
 		return nil, err

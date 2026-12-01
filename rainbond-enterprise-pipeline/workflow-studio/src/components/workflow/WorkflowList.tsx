@@ -20,6 +20,8 @@ import type { Workflow } from '@/types/workflow';
 
 interface WorkflowListProps {
   workflows: Workflow[];
+  disabled?: boolean;
+  writeDisabled?: boolean;
   onEdit: (workflow: Workflow) => void;
   onExecute: (workflow: Workflow) => void;
   onHistory: (workflow: Workflow) => void;
@@ -29,6 +31,8 @@ interface WorkflowListProps {
 
 export function WorkflowList({
   workflows,
+  disabled = false,
+  writeDisabled = false,
   onEdit,
   onExecute,
   onHistory,
@@ -53,6 +57,7 @@ export function WorkflowList({
             <TableRow key={workflow.id} className="group">
               <TableCell>
                 <button
+                  disabled={disabled}
                   onClick={() => onEdit(workflow)}
                   className="font-medium text-foreground hover:text-primary transition-colors text-left"
                 >
@@ -74,7 +79,7 @@ export function WorkflowList({
               </TableCell>
               <TableCell>
                 <span className="text-sm text-muted-foreground">
-                  {workflow.lastExecutedAt
+                  {workflow.lastExecutedAt && Number.isFinite(workflow.lastExecutedAt.getTime())
                     ? formatDistanceToNow(workflow.lastExecutedAt, {
                         addSuffix: true,
                         locale: zhCN,
@@ -84,7 +89,7 @@ export function WorkflowList({
               </TableCell>
               <TableCell>
                 <span className="text-sm text-muted-foreground">
-                  {format(workflow.createdAt, 'yyyy-MM-dd HH:mm')}
+                  {workflow.createdAt && Number.isFinite(workflow.createdAt.getTime()) ? format(workflow.createdAt, 'yyyy-MM-dd HH:mm') : '-'}
                 </span>
               </TableCell>
               <TableCell>
@@ -95,6 +100,8 @@ export function WorkflowList({
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
+                        disabled={disabled || writeDisabled}
+                        aria-label={`执行 ${workflow.name}`}
                         onClick={() => onExecute(workflow)}
                       >
                         <Play className="h-4 w-4" />
@@ -109,6 +116,8 @@ export function WorkflowList({
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
+                        disabled={disabled}
+                        aria-label={`编辑 ${workflow.name}`}
                         onClick={() => onEdit(workflow)}
                       >
                         <Edit className="h-4 w-4" />
@@ -123,6 +132,8 @@ export function WorkflowList({
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
+                        disabled={disabled}
+                        aria-label={`执行历史 ${workflow.name}`}
                         onClick={() => onHistory(workflow)}
                       >
                         <Clock className="h-4 w-4" />
@@ -137,6 +148,8 @@ export function WorkflowList({
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8"
+                        disabled={disabled}
+                        aria-label={`查看 YAML ${workflow.name}`}
                         onClick={() => onViewYaml(workflow)}
                       >
                         <FileCode className="h-4 w-4" />
@@ -151,6 +164,8 @@ export function WorkflowList({
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8 text-destructive hover:text-destructive"
+                        disabled={disabled || writeDisabled}
+                        aria-label={`删除 ${workflow.name}`}
                         onClick={() => onDelete(workflow)}
                       >
                         <Trash2 className="h-4 w-4" />

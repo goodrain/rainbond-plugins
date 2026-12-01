@@ -1,4 +1,4 @@
-import { ArrowLeft, Play, ExternalLink, Eye, Pencil } from 'lucide-react';
+import { ArrowLeft, Play, Eye, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -8,6 +8,9 @@ export type EditorMode = 'view' | 'edit';
 
 interface EditorToolbarProps {
   workflowName: string;
+  busy?: 'save' | 'execute' | null;
+  dirty?: boolean;
+  writeBlocked?: boolean;
   onNameChange: (name: string) => void;
   onBack: () => void;
   onSave: () => void;
@@ -20,6 +23,9 @@ interface EditorToolbarProps {
 
 export function EditorToolbar({
   workflowName,
+  busy = null,
+  dirty = false,
+  writeBlocked = false,
   onNameChange,
   onBack,
   onSave,
@@ -38,13 +44,13 @@ export function EditorToolbar({
           <span className="text-muted-foreground">流水线</span>
           <span className="text-muted-foreground">/</span>
           <Input
+            aria-label="流水线名称"
+            maxLength={255}
             value={workflowName}
             onChange={(e) => onNameChange(e.target.value)}
             className="w-48 h-8 font-medium border-transparent hover:border-input focus:border-input"
           />
-          <Button variant="ghost" size="icon" className="h-6 w-6">
-            <ExternalLink className="h-3 w-3" />
-          </Button>
+          {dirty && <span className="text-xs text-muted-foreground">未保存</span>}
         </div>
       </div>
 
@@ -78,12 +84,12 @@ export function EditorToolbar({
 
       {/* Right section */}
       <div className="flex items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onSave}>
-          保存
+        <Button variant="outline" size="sm" onClick={onSave} disabled={busy !== null || writeBlocked}>
+          {busy === 'save' ? '保存中…' : '保存'}
         </Button>
-        <Button size="sm" onClick={onExecute}>
+        <Button size="sm" onClick={onExecute} disabled={busy !== null || writeBlocked}>
           <Play className="h-3 w-3 mr-1" />
-          执行
+          {busy === 'execute' ? '执行中…' : '执行'}
         </Button>
       </div>
     </div>
