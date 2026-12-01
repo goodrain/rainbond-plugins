@@ -440,7 +440,7 @@ func TestPriorityOpsDecide(t *testing.T) {
 
 				return testutil.CreateObjects(ctx, c, []client.Object{blockingToCancel, blockingToExpire})
 			},
-			targetType:  opsv1alpha1.RestartType,
+			targetType:  opsv1alpha1.StopType,
 			expectErr:   true,
 			errContains: "patch failed",
 		},

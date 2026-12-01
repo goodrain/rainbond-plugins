@@ -80,8 +80,7 @@ func TestCreateLifecycleOpsRequest(t *testing.T) {
 					WithCreateError(apierrors.NewAlreadyExists(schema.GroupResource{}, "resource")).
 					Build()
 			},
-			expectError:   true,
-			errorContains: "operation skipped",
+			expectError: false,
 		},
 	}
 

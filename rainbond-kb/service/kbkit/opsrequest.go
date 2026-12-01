@@ -89,6 +89,13 @@ func (priorityOps) decide(ctx context.Context, c client.Client, ops *opsv1alpha1
 	if len(blockingOps) == 0 {
 		return preflightResult{Decision: preflightProceed}, nil
 	}
+	for _, existing := range blockingOps {
+		if existing.Spec.Type == ops.Spec.Type {
+			// Console and the region worker can submit the same lifecycle
+			// action. Reuse it instead of timing out an accepted operation.
+			return preflightResult{Decision: preflightSkip}, nil
+		}
+	}
 
 	if err := CleanupBlockingOps(ctx, c, blockingOps); err != nil {
 		return preflightResult{}, err
@@ -173,7 +180,9 @@ func CreateLifecycleOpsRequest(ctx context.Context,
 	}
 
 	if _, err := createOpsRequest(ctx, c, cluster, opsType, opsSpecific, withPreflight(priorityOps{})); err != nil {
-		return err
+		if err != ErrCreateOpsSkipped {
+			return err
+		}
 	}
 
 	return nil
