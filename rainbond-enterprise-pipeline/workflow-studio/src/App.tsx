@@ -9,12 +9,14 @@ import WorkflowEditor from "./pages/WorkflowEditor";
 import WorkflowMonitor from "./pages/WorkflowMonitor";
 import WorkflowHistory from "./pages/WorkflowHistory";
 import NotFound from "./pages/NotFound";
+import { EmbeddedModeContext } from "./contexts/EmbeddedModeContext";
 
 const queryClient = new QueryClient();
 
 const App = ({ embedded = false }: { embedded?: boolean }) => {
   const Router = embedded ? MemoryRouter : BrowserRouter;
   return (
+  <EmbeddedModeContext.Provider value={embedded}>
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
       <Toaster />
@@ -32,6 +34,7 @@ const App = ({ embedded = false }: { embedded?: boolean }) => {
       </Router>
     </TooltipProvider>
   </QueryClientProvider>
+  </EmbeddedModeContext.Provider>
   );
 };
 
