@@ -37,6 +37,21 @@ func (s *Service) GetClusterParameter(ctx context.Context, query model.ClusterPa
 		return nil, fmt.Errorf("get cluster by service_id %s: %w", query.ServiceID, err)
 	}
 
+	if kbkit.ClusterType(cluster) == "clickhouse" {
+		parameters, err := s.clickhouseParameters(ctx, cluster)
+		if err != nil {
+			return nil, err
+		}
+		values := []model.Parameter{}
+		for _, p := range parameters {
+			if !p.IsImmutable {
+				values = append(values, p.Parameter)
+			}
+		}
+		values = filterParametersByKeyword(values, query.Keyword)
+		slices.SortFunc(values, func(a, b model.Parameter) int { return cmp.Compare(a.Name, b.Name) })
+		return &model.PaginatedResult[model.Parameter]{Items: kbkit.Paginate(values, query.Page, query.PageSize), Total: len(values)}, nil
+	}
 	var (
 		constraints      map[string]model.Parameter
 		parameterEntries []model.ParameterEntry
@@ -115,7 +130,24 @@ func (s *Service) ChangeClusterParameter(
 	if !kbkit.IsSupportParameter(kbkit.ClusterType(cluster)) {
 		return nil, fmt.Errorf("parameter changes are not supported for this engine")
 	}
-	constraints, err := s.getParameterConstraints(ctx, cluster)
+	var clickhouse map[string]clickhouseParameter
+	if kbkit.ClusterType(cluster) == "clickhouse" {
+		clickhouse, err = s.clickhouseParameters(ctx, cluster)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var constraints map[string]model.Parameter
+	if clickhouse == nil {
+		constraints, err = s.getParameterConstraints(ctx, cluster)
+	}
+	if clickhouse != nil {
+		constraints = make(map[string]model.Parameter)
+		for name, p := range clickhouse {
+			constraints[name] = p.Parameter
+		}
+		err = nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get parameter constraints: %w", err)
 	}
@@ -145,6 +177,14 @@ func (s *Service) ChangeClusterParameter(
 			continue
 		}
 
+		if clickhouse != nil {
+			p := clickhouse[parameterToChange.Name]
+			value, convertErr := typedClickhouseValue(p.Type, parameterToChange.Value)
+			if convertErr != nil || p.schema.Unify(p.schema.Context().Encode(value)).Err() != nil {
+				invalids = append(invalids, model.ParameterChangeError{Name: parameterToChange.Name, Code: "invalid_value"})
+				continue
+			}
+		}
 		// 验证成功
 		applied = append(applied, parameterToChange.Name)
 
@@ -152,6 +192,9 @@ func (s *Service) ChangeClusterParameter(
 		validParam := model.ParameterEntry{
 			Name:  parameterToChange.Name,
 			Value: validator.ConvertToStringValue(parameterToChange.Value),
+		}
+		if clickhouse != nil {
+			validParam.Name = "clickhouse." + validParam.Name
 		}
 		validParameters = append(validParameters, validParam)
 	}
@@ -301,6 +344,13 @@ func (s *Service) getParametersFromConfigmap(
 	cluster *kbappsv1.Cluster,
 ) (parameters []model.ParameterEntry, err error) {
 
+	if kbkit.ClusterType(cluster) == "clickhouse" {
+		files, _, err := s.clickhouseFiles(ctx, cluster)
+		if err != nil {
+			return nil, err
+		}
+		return registry.Cluster["clickhouse"].Coordinator.ParseParameters(files)
+	}
 	// 获取对应数据库类型的适配器
 	a, exists := registry.Cluster[kbkit.ClusterType(cluster)]
 	if !exists {

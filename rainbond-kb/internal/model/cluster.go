@@ -205,9 +205,10 @@ type ConnectInfo struct {
 
 // ClusterDetail Cluster 的详细信息
 type ClusterDetail struct {
-	Basic    BasicInfo             `json:"basic"`
-	Resource ClusterResourceStatus `json:"resource"`
-	Backup   BackupInfo            `json:"backup"`
+	RestorePhase string                `json:"restore_phase,omitempty"`
+	Basic        BasicInfo             `json:"basic"`
+	Resource     ClusterResourceStatus `json:"resource"`
+	Backup       BackupInfo            `json:"backup"`
 }
 
 // BasicInfo Cluster 的基本信息

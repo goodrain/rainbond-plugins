@@ -15,6 +15,7 @@ import (
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/service/registry"
 
 	kbappsv1 "github.com/apecloud/kubeblocks/apis/apps/v1"
+	ops "github.com/apecloud/kubeblocks/apis/operations/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -140,6 +141,20 @@ func (s *Service) GetClusterDetail(ctx context.Context, rbd model.RBDService) (*
 	detail := &model.ClusterDetail{
 		Basic:    basicInfo,
 		Resource: resourceInfo,
+	}
+	// Restore creates a destination Cluster before all restore actions finish.
+	// Its Cluster phase alone must not report connection synchronization as ready.
+	var restores ops.OpsRequestList
+	if err := s.client.List(ctx, &restores, client.InNamespace(cluster.Namespace)); err != nil {
+		return nil, fmt.Errorf("list restore operations: %w", err)
+	}
+	for _, operation := range restores.Items {
+		if operation.Spec.Type == ops.RestoreType && operation.Spec.ClusterName == cluster.Name {
+			detail.RestorePhase = string(operation.Status.Phase)
+			if detail.RestorePhase == "" {
+				detail.RestorePhase = "Pending"
+			}
+		}
 	}
 
 	if cluster.Spec.Backup == nil || (cluster.Spec.Backup.Enabled != nil && !*cluster.Spec.Backup.Enabled) {

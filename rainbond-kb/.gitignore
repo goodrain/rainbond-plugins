@@ -33,3 +33,5 @@ scripts/**
 
 # ...even if they are in subdirectories
 !*/
+
+!service/cluster/testdata/clickhouse-v1.0.1.json

@@ -57,3 +57,30 @@ controller/CRD compatibility, data migration, HA or backup recovery. The release
 operator must verify actual client reads/writes and the supported lifecycle,
 scaling and backup/restore workflows against the installed versions before
 claiming environment acceptance. This change does not install or upgrade Addons.
+
+## Restore synchronization and ClickHouse parameter files
+
+Restore responses distinguish accepted/waiting (HTTP 202), synchronized (HTTP
+200), and explicit terminal failure (HTTP 409). Console persists the source,
+backup, destination and synchronization steps. Repeating the same source/backup
+request resumes that record; destination detail polling also resumes it. Temporary
+connection failures never delete an accepted destination. Failed destinations
+are retained for inspection. An ambiguous submission is not automatically sent
+again: inspect its operation before manual intervention. No source endpoints or
+credentials are copied. Console must run its normal startup schema generation,
+repair and migration sequence to create console_kubeblocks_restore before use;
+the required-schema gate checks this table.
+
+The plugin exposes restore_phase separately from Cluster readiness: a Running
+Cluster can still have an unfinished or failed Restore OpsRequest. Update the
+plugin, Console and UI together to preserve these states in the user workflow.
+
+ClickHouse parameters are read from the installed ComponentDefinition config
+bindings and the ParamConfigRenderer file list, including the separate server
+and user ConfigMaps. The adapter checks each existing scalar path against the
+file's CUE ParametersDefinition (using the same CUE version as KubeBlocks 1.0.1).
+The UI keeps paths relative to the XML root, such as profiles.default.max_threads;
+OpsRequests target the clickhouse component with the canonical
+clickhouse.profiles.default.max_threads key. Unknown, immutable or ambiguous
+paths are rejected; missing bound files return an error rather than a partial
+editable list. Other engines keep their existing parameter behavior.
