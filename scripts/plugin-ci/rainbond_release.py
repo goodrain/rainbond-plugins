@@ -429,11 +429,16 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         log(f"snapshot {version} already exists (id {existing}); reusing it")
         return existing
 
+    description = f"{plugin} {version}: images {', '.join(item['image'] for item in plan)}"
+    # Older consoles store snapshot notes in a 255-character column. The
+    # frozen template already retains every component and downstream image.
+    if len(description) > 255:
+        description = f"{plugin} {version}"
     arguments = {
         **ctx,
         "version": version,
         "version_alias": f"{plugin} {version}",
-        "app_version_info": f"{plugin} {version}: images {', '.join(item['image'] for item in plan)}",
+        "app_version_info": description,
     }
     k8s_resources = snapshot_k8s_resources(client, ctx)
     if k8s_resources:
