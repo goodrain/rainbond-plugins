@@ -37,7 +37,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 - KubeBlocks 使用不含 Shell 的 distroless 镜像，启动依赖集群配置，目前不配置离线 `smoke_command`；Go 编译和测试、镜像构建不能替代测试环境中的运行验证。
 - 源码扫描的任务通过 `SCANNER_IMAGE` 使用第三方 Sonar Scanner 镜像，没有仓库内独立的扫描器构建目标。
 
-`PLUGIN_STAGING_TARGETS` 指定实际应用及组件。KubeBlocks 使用平台现有「数据库插件」应用中的 `rainblock` 单组件：清单 id 是 `rainbond-kb`，部署目标增加 `"platform_plugin_id": "rainbond-databases"`，用于等待正确的平台插件状态；快照和市场发布仍走同一应用流程。基础功能扩展、AI 助手和大模型组件暂不接入本次发版。
+`PLUGIN_STAGING_TARGETS`（amd64）和 `PLUGIN_ARM_STAGING_TARGETS`（arm64）分别指定实际应用及组件。KubeBlocks 使用平台现有「数据库插件」应用中的 `rainblock` 单组件：清单 id 是 `rainbond-kb`，部署目标增加 `"platform_plugin_id": "rainbond-databases"`，用于等待正确的平台插件状态；快照和市场发布仍走同一应用流程。基础功能扩展、AI 助手和大模型组件暂不接入本次发版。
 
 ## 企业版插件的授权
 
@@ -56,12 +56,13 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 **方式一：手动运行（推荐，不用自己查版本号）。** Actions → Plugin Release → Run workflow，分支选 main：
 
 - `action` 选 `release`；
+- `architecture` 选实际验证和发布的架构：`amd64`（默认）或 `arm64`；
 - `plugin` 填插件 id，比如 `rainbond-observability`；
 - `bump` 选升级幅度：修 bug 选 `patch`，新功能选 `minor`，不兼容的改动选 `major`。
 
-流水线会找到这个插件最新的 tag，算出下一个版本，在 main 的最新提交上创建 tag，然后在同一次运行里继续往下走。想指定版本号时，可以在 `tag` 里直接填完整 tag，这时会忽略 `plugin` 和 `bump`。新插件的第一个版本必须这样填。
+流水线会找到这个插件最新的 tag，算出下一个版本，在 main 的最新提交上创建 tag，然后在同一次运行里继续往下走。想指定版本号时，可以在 `tag` 里直接填完整 tag，这时会忽略 `plugin` 和 `bump`。新插件的第一个版本必须这样填。两种架构共用 `<插件>/v<版本>` tag 和多架构镜像；ARM 的 `release` 同样会创建下一个全局 tag，但只部署和发布所选架构。需要把同一版本补发到另一架构时，先用该 tag 执行 `staging`，验证成功后执行 `publish`。
 
-版本号必须高于应用市场里这个插件已有的所有版本，否则用户看不到升级。创建 tag 前和发布前都会查市场：例如市场最新是 3.2，第一个 tag 应该填 `v3.2.1` 或 `v3.3.0`，填 `v1.0.1` 会被拒绝。
+版本号必须高于应用市场里所选架构条目已有的所有版本，否则用户看不到升级。创建 tag 前和发布前都会查市场：例如市场最新是 3.2，第一个 tag 应该填 `v3.2.1` 或 `v3.3.0`，填 `v1.0.1` 会被拒绝。
 
 Multica 里的发版助理用的也是这种方式（skill `rainbond-plugin-release`）：在 Multica 建一个「发版 <插件>」任务，由它准备发版报告、在人确认后运行工作流。
 
@@ -74,7 +75,7 @@ git push origin rainbond-observability/v2.3.0
 
 发版按以下步骤进行：
 
-1. **resolve**：确定 tag（手动运行 `release` 时在这里创建）。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。手动运行 `release` 时，`PLUGIN_STAGING_TARGETS` 里没有这个插件会在打 tag 之前停下。
+1. **resolve**：确定 tag（手动运行 `release` 时在这里创建）。检查插件在清单里开启了 `release`，并且 tag 指向的提交在 main 上。所有动作都先核对所选架构的 URL、令牌和目标映射；目标中没有这个插件或 `arch` 不匹配时，在构建前停下，`release` 也不会创建 tag。创建 tag 前的市场版本检查使用相同架构的市场条目。
 2. **verify**：每个后端运行 `go vet`、`go test` 和 `go build`，与 PR 检查保持一致。只有前端的插件跳过这一步。
 3. **images**：每个组件一个并行任务，构建 amd64 和 arm64 两个架构的镜像，推到 `registry.cn-hangzhou.aliyuncs.com/rbd-plugins`：
    - 后端：`rbd-plugins/<image_name>:<版本>`，比如 `rainbond-observability-backend:2.3.0`、`rainbond-enterprise-pipeline-operator:3.1.0`。
@@ -82,22 +83,22 @@ git push origin rainbond-observability/v2.3.0
 
    后端镜像会同时读取 main 分支 PR 检查产生的 amd64、arm64 缓存；前端镜像和独立前端构建共用对应插件的缓存。不同 tag 的缓存受 GitHub 的分支访问规则限制，因此不能只依赖上一次 tag 的缓存。
 
-   第一次运行时，如果同名版本的镜像已经存在，发版会失败，不会覆盖已发布的版本。镜像推送后检查两个架构是否齐全，然后分别在 amd64 和 arm64 上启动容器做冒烟检查。arm64 用 QEMU 模拟运行，因为私有仓库不能免费使用 GitHub 的 arm64 机器。冒烟检查的内容：后端运行 `smoke_command`，前端检查 `/healthz` 和入口文件。
+   首次 `release` 时，如果同名版本的镜像已经存在，发版会失败。`staging` 或同一次运行的故障重跑会复用已存在的镜像，先核对两个架构齐全且各自的 OCI revision 与 tag 提交一致，再继续冒烟；只有镜像明确不存在时才构建，仓库认证或网络错误会直接失败。镜像推送后检查两个架构是否齐全，然后分别在 amd64 和 arm64 上启动容器做冒烟检查。arm64 用 QEMU 模拟运行，因为私有仓库不能免费使用 GitHub 的 arm64 机器。冒烟检查的内容：后端运行 `smoke_command`，前端检查 `/healthz` 和入口文件。
 
-   目前只有 amd64 版本会自动部署到测试环境并发布到市场。市场里的「监控中心-ARM64」是一个单独的应用，它的 redis、Grafana、kube-state-metrics、node-exporter 用的是只支持 amd64 的镜像，所以不能直接复用 amd64 的快照，ARM 版本暂时仍需人工发布。
+   `architecture` 决定之后的实际部署、快照和市场发布目标；镜像构建仍同时包含两个架构。ARM 使用独立测试环境、应用和市场条目，不能复用 amd64 应用的快照。第三方组件也必须提前确认支持 ARM；仅有自有组件的多架构镜像并不能保证整套应用能在 ARM 运行。
 4. **staging**：调用测试环境 Rainbond 控制台的 MCP 接口：
    1. 先把带 `env` 的镜像写进对应组件的环境变量，再把测试应用里每个组件换成新镜像并重新部署。只改了环境变量的组件也会重新部署。
    2. 等待这些组件都部署成功，并且平台插件状态变为 `RUNNING`。
    3. 给应用创建一个以版本号命名的快照。
 
-**一次 `action=release` 会自动继续以下步骤。** 只有测试环境组件部署成功、平台插件为 `RUNNING` 且快照创建成功时，才会进入市场发布。手动打 tag 也走相同流程；普通 main 提交仍只运行 PR 检查。
+**一次 `action=release` 会自动继续以下步骤。** 只有测试环境组件部署成功、平台插件为 `RUNNING` 且快照创建成功时，才会进入市场发布。手动打 tag 默认发布 amd64；普通 main 提交仍只运行 PR 检查。
 
 5. **publish**：在测试环境里找到以这个版本号命名的快照，把它作为已有市场应用（`store_app_id`）的新版本发布到应用市场。快照不存在时会拒绝发布，也就是说，没有在测试环境部署验证过的版本不能发布。
-6. 创建 GitHub Release，说明里附上镜像地址和这个插件目录的提交记录。
+6. 创建 GitHub Release，说明里附上实际验证发布的架构、镜像地址和这个插件目录的提交记录。同一 tag 补发另一架构时，在已有 Release 说明中追加该架构的验证结果。
 
-在 Run workflow 里把 `action` 选为 `staging`（同样可以只填 `plugin`，表示最新的 tag），会对已有 tag 重新构建并重新部署到测试环境，适合在测试环境出问题后重试。重试时，如果同名快照已经存在，会直接沿用。
+在 Run workflow 里把 `action` 选为 `staging`（同样可以只填 `plugin`，表示最新的 tag），会核验并复用已有 tag 的镜像（缺失时才构建），然后重新部署到所选测试环境，适合在测试环境出问题后重试。重试时，如果所选架构的测试应用中同名快照已经存在，会直接沿用；不会到另一架构环境查找快照。
 
-`action=staging` 只部署和创建快照。需要单独发布已有快照时，使用 `action=publish`，填写 `plugin` 或完整 tag；这个兼容入口会跳过构建和部署。
+`action=staging` 只部署和创建快照。需要单独发布已有快照时，使用 `action=publish`，填写 `plugin` 或完整 tag，并选择该快照所属的 `architecture`；这个入口会跳过构建和部署，但仍校验目标架构。
 
 KubeBlocks 等应用的快照包含 CRD 清单，请求可能达到数 MiB。CI 使用紧凑 UTF-8 JSON，记录快照请求字节数，并将该请求的默认超时设为 25 分钟；普通请求仍使用 150 秒超时。
 
@@ -129,15 +130,19 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 | 名称 | 类型 | 内容 |
 |---|---|---|
 | `ALIYUN_REGISTRY_USERNAME` / `ALIYUN_REGISTRY_PASSWORD` | Secret | 已有，前端镜像构建也在用 |
-| `STAGING_RAINBOND_TOKEN` | Secret | 在测试环境控制台「个人中心 → 访问令牌」里创建，账号需要有测试团队和企业管理权限 |
+| `STAGING_RAINBOND_TOKEN` | Secret | 由测试环境正式 MCP 授权流程签发的 MCP JWT，账号需要有测试团队和企业管理权限；个人中心的 API 访问令牌不能用于此接口 |
 | `STAGING_RAINBOND_URL` | Variable | 测试环境控制台地址，例如 `http://14.103.232.255:7071` |
-| `PLUGIN_STAGING_TARGETS` | Variable | 见下文 |
+| `PLUGIN_STAGING_TARGETS` | Variable | amd64 应用、组件和市场映射，见下文 |
+| `ARM_STAGING_RAINBOND_TOKEN` | Secret | 由 ARM 测试环境正式 MCP 授权流程签发的 MCP JWT，权限同上 |
+| `ARM_STAGING_RAINBOND_URL` | Variable | ARM 测试环境控制台地址：`http://8.137.212.43:7070` |
+| `PLUGIN_ARM_STAGING_TARGETS` | Variable | ARM 独立应用、组件和市场映射，每项及其 `market` 均必须声明 `"arch": "arm64"` |
 
-`PLUGIN_STAGING_TARGETS` 是一个 JSON 对象，按插件 id 指定测试环境里的应用、组件和市场信息：
+两份目标变量的 JSON 结构相同，按插件 id 指定对应测试环境里的应用、组件和市场信息。以下为 amd64 示例（旧条目未填写 `arch` 时也按 amd64 处理）：
 
 ```json
 {
   "rainbond-observability": {
+    "arch": "amd64",
     "team_name": "<测试环境团队英文名>",
     "region_name": "<集群名>",
     "app_id": 0,
@@ -146,6 +151,7 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
       "frontend": "<插件前端组件 service_id>"
     },
     "market": {
+      "arch": "amd64",
       "market_id": 0,
       "store_app_id": "f200468c0829430b951f3e6065a376a4",
       "app_name": "监控中心",
@@ -155,10 +161,11 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 }
 ```
 
+- `arch` 必须与运行时选择的 `architecture` 一致。ARM 映射及其 `market` 必须显式填写 `"arch": "arm64"`，使用 ARM 环境中实际查询到的 `app_id`、组件 ID 和 ARM 市场应用的 `store_app_id`。ARM 配置缺失时直接失败，不会回退使用 amd64 环境或令牌。ARM 部署前还会读取真实组件架构，创建或复用快照时验证冻结模板与每个组件的架构，并从市场返回的元数据核对目标应用确实是 ARM 条目；配置里的架构声明不能替代这些检查。
 - `components` 的键是组件名：标准插件是 `backend` 和 `frontend`，只有前端的插件只写 `frontend`，只有后端的插件只写 `backend`，多组件插件写清单 `backends` 里的 `component`（不写带 `env` 的那几个），再加上实际存在的 `frontend`。例如流水线：`{"api": "<service_id>", "operator": "<service_id>", "frontend": "<service_id>"}`。
 - `app_id` 和 `service_id` 在控制台的应用和组件页面 URL 里能看到，也可以用 rainbond MCP 的 `rainbond_get_team_apps` 和 `rainbond_query_components` 查到。
 - `market_id` 是**测试环境**里绑定的市场 ID，用 `rainbond_query_cloud_markets` 查询。这个市场需要有 Write 权限。
-- `store_app_id` 是市场里现有「监控中心」插件应用的 app_key（来自生产环境的只读查询）。新版本会挂在这个应用下。
+- `store_app_id` 是市场里所选架构对应插件应用的 app_key（来自市场只读查询）。例如流水线的 ARM64 条目与 amd64 条目分别配置，新版本只挂在本次所选条目下。
 
 ### 3. 测试环境的一次性准备
 
