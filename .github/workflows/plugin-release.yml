@@ -14,7 +14,7 @@ name: Plugin Release
 # remains available to publish an existing staging snapshot separately.
 # See docs/plugin-ci.md for the one-time settings (secrets and variables).
 
-run-name: Release ${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }} ${{ github.event.inputs.action }}
+run-name: Release ${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }} ${{ github.event.inputs.architecture || 'amd64' }} ${{ github.event.inputs.action }}
 
 on:
   push:
@@ -31,6 +31,14 @@ on:
           - release
           - staging
           - publish
+      architecture:
+        description: "Architecture of the staging app and market template; images are always built for both architectures"
+        required: true
+        type: choice
+        default: amd64
+        options:
+          - amd64
+          - arm64
       plugin:
         description: "Plugin id, e.g. rainbond-observability. With release it picks the next version; with staging/publish and no tag it uses the plugin's latest tag"
         required: false
@@ -62,6 +70,7 @@ jobs:
     permissions:
       contents: write   # action=release pushes the new tag
     outputs:
+      architecture: ${{ steps.r.outputs.architecture }}
       tag: ${{ steps.r.outputs.tag }}
       plugin: ${{ steps.r.outputs.plugin }}
       version: ${{ steps.r.outputs.version }}
@@ -70,10 +79,26 @@ jobs:
       backends: ${{ steps.r.outputs.backends }}
       has_backend: ${{ steps.r.outputs.has_backend }}
       registry_host: ${{ steps.r.outputs.registry_host }}
+    env:
+      RELEASE_ARCHITECTURE: ${{ github.event.inputs.architecture || 'amd64' }}
+      # Choose names, not values: an unset ARM secret must never fall back to x86.
+      PLUGIN_STAGING_TARGETS: ${{ vars[github.event.inputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] }}
+      RAINBOND_URL: ${{ vars[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] }}
+      RAINBOND_TOKEN: ${{ secrets[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Validate release environment
+        run: |
+          set -euo pipefail
+          case "${RELEASE_ARCHITECTURE}" in
+            amd64|arm64) ;;
+            *) echo "::error::unsupported release architecture"; exit 1 ;;
+          esac
+          [[ -n "${RAINBOND_URL}" && -n "${RAINBOND_TOKEN}" && -n "${PLUGIN_STAGING_TARGETS}" ]] \
+            || { echo "::error::${RELEASE_ARCHITECTURE} release environment is not configured; see docs/plugin-ci.md"; exit 1; }
 
       - name: Pick or create the tag
         if: github.event_name == 'workflow_dispatch'
@@ -82,9 +107,6 @@ jobs:
           PLUGIN: ${{ github.event.inputs.plugin }}
           BUMP: ${{ github.event.inputs.bump }}
           TAG: ${{ github.event.inputs.tag }}
-          PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
-          RAINBOND_URL: ${{ vars.STAGING_RAINBOND_URL }}
-          RAINBOND_TOKEN: ${{ secrets.STAGING_RAINBOND_TOKEN }}
         run: |
           set -euo pipefail
           git fetch -q --tags --force origin
@@ -109,11 +131,11 @@ jobs:
               echo "previous=${latest}" >> "${GITHUB_ENV}"
             fi
           fi
+          # Validate the selected app and architecture before creating a tag or
+          # spending time building images, including for staging/publish actions.
+          python3 scripts/plugin-ci/rainbond_release.py validate-target --plugin "${TAG%%/*}"
           if [[ "${ACTION}" == "release" ]]; then
             [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::run release from main"; exit 1; }
-            # Fail before creating a tag when the plugin has nowhere to be deployed.
-            jq -e --arg p "${TAG%%/*}" '.[$p].components | length > 0' <<<"${PLUGIN_STAGING_TARGETS:-null}" >/dev/null \
-              || { echo "::error::${TAG%%/*} has no entry in the PLUGIN_STAGING_TARGETS variable; see docs/plugin-ci.md"; exit 1; }
             git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
               && { echo "::error::${TAG} already exists; use action=staging to redeploy it"; exit 1; }
             # The version must be above every version already in the market,
@@ -131,6 +153,8 @@ jobs:
       - name: Use the pushed tag
         if: github.event_name == 'push'
         run: |
+          set -euo pipefail
+          python3 scripts/plugin-ci/rainbond_release.py validate-target --plugin "${GITHUB_REF_NAME%%/*}"
           git checkout -q "${GITHUB_REF}"
           echo "TAG=${GITHUB_REF_NAME}" >> "${GITHUB_ENV}"
 
@@ -150,6 +174,7 @@ jobs:
             || { echo "::error::${plugin} cannot be released; see build/plugin-catalog.json"; exit 1; }
           registry="$(jq -r '.registry' build/plugin-catalog.json)"
           {
+            echo "architecture=${RELEASE_ARCHITECTURE}"
             echo "tag=${TAG}"
             echo "plugin=${plugin}"
             echo "version=${version}"
@@ -162,6 +187,7 @@ jobs:
           {
             echo "## ${plugin} ${version}"
             echo
+            echo "- deployment and market architecture: ${RELEASE_ARCHITECTURE}"
             [[ -n "${previous:-}" ]] && echo "- previous: \`${previous}\`"
             echo "- commit: \`${sha}\`"
             jq -r '.components[] | "- \(.component) image: `\(.image)`" + (if .env then " (passed to \(.env.component) as \(.env.name))" else "" end)' <<<"${plan}"
@@ -229,17 +255,51 @@ jobs:
           username: ${{ secrets.ALIYUN_REGISTRY_USERNAME }}
           password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
 
-      - name: Refuse to overwrite a released version
-        if: github.run_attempt == '1' && (github.event_name == 'push' || github.event.inputs.action == 'release')
+      - name: Select new or existing image
+        id: image_state
+        env:
+          ACTION: ${{ github.event.inputs.action || 'release' }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          if docker buildx imagetools inspect "${IMAGE}" >/dev/null 2>&1; then
-            echo "::error::${IMAGE} already exists; bump the version instead of re-tagging"
-            exit 1
+          if docker buildx imagetools inspect --raw "${IMAGE}" \
+              > "${RUNNER_TEMP}/image-manifest.json" 2> "${RUNNER_TEMP}/image-inspect-error.txt"; then
+            if [[ "${ACTION}" == "release" && "${RUN_ATTEMPT}" == "1" ]]; then
+              echo "::error::${IMAGE} already exists; bump the version instead of re-tagging"
+              exit 1
+            fi
+            echo "reuse=true" >> "${GITHUB_OUTPUT}"
+            echo "Reusing ${IMAGE}; both architectures and source revision will be checked before deployment."
+          else
+            # Only an explicit image-not-found result permits a build. Registry
+            # authentication and network failures must not overwrite an image.
+            error="$(cat "${RUNNER_TEMP}/image-inspect-error.txt")"
+            if [[ "${error}" != "ERROR: ${IMAGE}: not found" && "${error}" != "${IMAGE}: not found" ]]; then
+              echo "::error::cannot determine whether ${IMAGE} exists; registry inspection failed"
+              exit 1
+            fi
+            echo "reuse=false" >> "${GITHUB_OUTPUT}"
           fi
 
+      - name: Verify existing image revision
+        if: steps.image_state.outputs.reuse == 'true'
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          platforms="$(jq -er '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",")' "${RUNNER_TEMP}/image-manifest.json")"
+          [[ "${platforms}" == "linux/amd64,linux/arm64" ]] \
+            || { echo "::error::${IMAGE} has platforms ${platforms}"; exit 1; }
+          for platform in linux/amd64 linux/arm64; do
+            config="$(docker buildx imagetools inspect --format "{{json (index .Image \"${platform}\")}}" "${IMAGE}")"
+            jq -e --arg platform "${platform}" --arg sha "${SHA}" \
+              '(.os + "/" + .architecture) == $platform and .config.Labels["org.opencontainers.image.revision"] == $sha' \
+              <<< "${config}" >/dev/null \
+              || { echo "::error::${IMAGE} ${platform} does not match release commit ${SHA}"; exit 1; }
+          done
+
       - name: Build and push backend image
-        if: matrix.kind == 'backend'
+        if: matrix.kind == 'backend' && steps.image_state.outputs.reuse == 'false'
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.directory }}
@@ -265,7 +325,7 @@ jobs:
             io.rainbond.plugin.component=${{ matrix.component }}
 
       - name: Build and package frontend
-        if: matrix.kind == 'frontend'
+        if: matrix.kind == 'frontend' && steps.image_state.outputs.reuse == 'false'
         env:
           PLUGIN: ${{ needs.resolve.outputs.plugin }}
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -279,7 +339,7 @@ jobs:
             --destination "${RUNNER_TEMP}/frontend-stage"
 
       - name: Build and push frontend image
-        if: matrix.kind == 'frontend'
+        if: matrix.kind == 'frontend' && steps.image_state.outputs.reuse == 'false'
         uses: docker/build-push-action@v6
         with:
           context: ${{ runner.temp }}/frontend-stage
@@ -335,9 +395,10 @@ jobs:
       - name: Deploy to staging Rainbond and snapshot
         id: deploy
         env:
-          RAINBOND_URL: ${{ vars.STAGING_RAINBOND_URL }}
-          RAINBOND_TOKEN: ${{ secrets.STAGING_RAINBOND_TOKEN }}
-          PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
+          RELEASE_ARCHITECTURE: ${{ needs.resolve.outputs.architecture }}
+          RAINBOND_URL: ${{ vars[needs.resolve.outputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] }}
+          RAINBOND_TOKEN: ${{ secrets[needs.resolve.outputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] }}
+          PLUGIN_STAGING_TARGETS: ${{ vars[needs.resolve.outputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] }}
           TAG: ${{ needs.resolve.outputs.tag }}
           PLUGIN: ${{ needs.resolve.outputs.plugin }}
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -350,7 +411,7 @@ jobs:
           {
             echo "- staging snapshot: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`"
             echo
-            echo "Staging checks passed. A release run automatically publishes this snapshot; a staging-only run stops here."
+            echo "${RELEASE_ARCHITECTURE} staging checks passed. A release run automatically publishes this snapshot; a staging-only run stops here."
           } >> "${GITHUB_STEP_SUMMARY}"
 
   publish:
@@ -372,9 +433,10 @@ jobs:
 
       - name: Publish snapshot to the app market
         env:
-          RAINBOND_URL: ${{ vars.STAGING_RAINBOND_URL }}
-          RAINBOND_TOKEN: ${{ secrets.STAGING_RAINBOND_TOKEN }}
-          PLUGIN_STAGING_TARGETS: ${{ vars.PLUGIN_STAGING_TARGETS }}
+          RELEASE_ARCHITECTURE: ${{ needs.resolve.outputs.architecture }}
+          RAINBOND_URL: ${{ vars[needs.resolve.outputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] }}
+          RAINBOND_TOKEN: ${{ secrets[needs.resolve.outputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] }}
+          PLUGIN_STAGING_TARGETS: ${{ vars[needs.resolve.outputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] }}
           PLUGIN: ${{ needs.resolve.outputs.plugin }}
           VERSION: ${{ needs.resolve.outputs.version }}
         run: |
@@ -384,6 +446,7 @@ jobs:
 
       - name: Create GitHub Release
         env:
+          RELEASE_ARCHITECTURE: ${{ needs.resolve.outputs.architecture }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           PLUGIN: ${{ needs.resolve.outputs.plugin }}
@@ -398,9 +461,23 @@ jobs:
             echo "## ${PLUGIN} ${VERSION}"
             echo
             jq -r '.[] | "- \(.component) 镜像：`\(.image)`"' <<<"${COMPONENTS}"
-            echo "- 已在测试环境安装验证，并发布到应用市场。"
+            echo "- 已验证并发布架构：${RELEASE_ARCHITECTURE}。"
             echo
             echo "### 变更"
             git log --no-merges --format='- %s (%h)' "${range}" -- "${PLUGIN}" build/plugin-catalog.json
           } > "${RUNNER_TEMP}/notes.md"
-          gh release create "${TAG}" --title "${PLUGIN} ${VERSION}" --notes-file "${RUNNER_TEMP}/notes.md" --verify-tag
+          # The same tag may be staged and published for the other architecture
+          # later. Keep its original notes and record only the newly verified arch.
+          if gh release view "${TAG}" --json body --jq .body > "${RUNNER_TEMP}/existing-notes.md"; then
+            verified="- 已验证并发布架构：${RELEASE_ARCHITECTURE}。"
+            if ! grep -Fqx -- "${verified}" "${RUNNER_TEMP}/existing-notes.md"; then
+              {
+                cat "${RUNNER_TEMP}/existing-notes.md"
+                echo
+                echo "${verified}"
+              } > "${RUNNER_TEMP}/updated-notes.md"
+              gh release edit "${TAG}" --notes-file "${RUNNER_TEMP}/updated-notes.md"
+            fi
+          else
+            gh release create "${TAG}" --title "${PLUGIN} ${VERSION}" --notes-file "${RUNNER_TEMP}/notes.md" --verify-tag
+          fi

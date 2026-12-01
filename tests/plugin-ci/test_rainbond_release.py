@@ -143,6 +143,205 @@ def happy_answers():
     }
 
 
+class ArchitectureTargetTest(unittest.TestCase):
+    def test_existing_targets_default_to_amd64(self):
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps(TARGETS)}, clear=True):
+            target = rainbond_release.load_target("rainbond-observability")
+        self.assertEqual(target["app_id"], 12)
+
+    def test_arm_requires_explicit_matching_architecture(self):
+        for declared in (None, "amd64", "aarch64", "", False):
+            with self.subTest(arch=declared):
+                target = {**TARGETS["rainbond-observability"]}
+                if declared is not None:
+                    target["arch"] = declared
+                with mock.patch.dict(os.environ, {
+                    "RELEASE_ARCHITECTURE": "arm64",
+                    "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+                }, clear=True):
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "architecture"):
+                        rainbond_release.load_target("rainbond-observability")
+
+    def test_amd64_does_not_accept_arm_target(self):
+        target = {**TARGETS["rainbond-observability"], "arch": "arm64",
+                  "market": {**TARGETS["rainbond-observability"]["market"], "arch": "arm64"}}
+        with mock.patch.dict(os.environ, {
+            "RELEASE_ARCHITECTURE": "amd64",
+            "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+        }, clear=True):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "architecture"):
+                rainbond_release.load_target("rainbond-observability")
+
+    def test_unsupported_architecture_refuses_before_remote_calls(self):
+        for architecture in ("", "ARM64", "aarch64", "all"):
+            with self.subTest(architecture=architecture):
+                with mock.patch.dict(os.environ, {
+                    "RELEASE_ARCHITECTURE": architecture,
+                    "PLUGIN_STAGING_TARGETS": json.dumps(TARGETS),
+                }, clear=True):
+                    client = mock.Mock()
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "architecture"):
+                        rainbond_release.deploy_staging(client, "rainbond-observability", "2.3.0", {})
+                    client.call.assert_not_called()
+
+    def test_validate_target_needs_no_token_or_network(self):
+        target = {**TARGETS["rainbond-observability"], "arch": "arm64",
+                  "market": {**TARGETS["rainbond-observability"]["market"], "arch": "arm64"}}
+        with mock.patch.dict(os.environ, {
+            "RELEASE_ARCHITECTURE": "arm64",
+            "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+        }, clear=True), mock.patch.object(rainbond_release, "McpClient") as client:
+            self.assertEqual(rainbond_release.main(["validate-target", "--plugin", "rainbond-observability"]), 0)
+            client.assert_not_called()
+
+    def test_arm_market_architecture_must_match_before_any_remote_calls(self):
+        for declared in (None, "amd64"):
+            with self.subTest(market_arch=declared):
+                market = dict(TARGETS["rainbond-observability"]["market"])
+                if declared is not None:
+                    market["arch"] = declared
+                target = {**TARGETS["rainbond-observability"], "arch": "arm64", "market": market}
+                with mock.patch.dict(os.environ, {
+                    "RELEASE_ARCHITECTURE": "arm64",
+                    "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+                }, clear=True):
+                    client = mock.Mock()
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "market.*architecture"):
+                        rainbond_release.check_version(client, "rainbond-observability", "2.3.0")
+                    client.call.assert_not_called()
+
+    def test_arm_deployment_refuses_actual_x86_component_before_mutation(self):
+        target = {**TARGETS["rainbond-observability"], "arch": "arm64", "market": {"arch": "arm64"}}
+        client = mock.Mock()
+        client.call.return_value = {"arch": "amd64"}
+        with mock.patch.dict(os.environ, {
+            "RELEASE_ARCHITECTURE": "arm64",
+            "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+        }, clear=True):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "component.*architecture"):
+                rainbond_release.deploy_staging(client, "rainbond-observability", "2.3.0", {"backend": "image"})
+        self.assertEqual([call.args[0] for call in client.call.call_args_list], ["rainbond_get_component_detail"])
+
+    def test_arm_refuses_wrong_or_unknown_cloud_sku_architecture(self):
+        market = {"store_app_id": "configured-as-arm", "app_name": "ARM plugin", "arch": "arm64"}
+        for result in ({"app_model": {"arch": "amd64"}, "items": [{"version": "2.0"}]},
+                       {"items": [{"version": "2.0", "arch": "amd64"}]},
+                       {"items": [{"version": "2.0"}]}):
+            with self.subTest(result=result):
+                server = FakeServer({"rainbond_query_enterprises": {"items": [{"enterprise_id": "ent"}]},
+                                     "rainbond_query_app_model_versions": result,
+                                     "rainbond_query_cloud_app_models": {"items": [], "total": 0}})
+                client = rainbond_release.McpClient("http://arm-staging", "unused", opener=server)
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "market.*architecture"):
+                    rainbond_release.market_versions(client, market, "market")
+
+    def test_legacy_nonplugin_arm_sku_uses_nested_model_versions(self):
+        market = {"store_app_id": "74a01c36beab4fa0aa45de4925587ae7", "app_name": "流水线-ARM64", "arch": "arm64"}
+        versions = {"items": [{"version": "2.0"}, {"version": "1.0"}],
+                    "app_model": {"app_id": market["store_app_id"], "versions": [
+                        {"app_key_id": market["store_app_id"], "app_version": "2.0", "arch": "arm64", "is_plugin": False},
+                        {"app_key_id": market["store_app_id"], "app_version": "1.0", "arch": "arm64", "is_plugin": False},
+                    ]}}
+        server = FakeServer({"rainbond_query_enterprises": {"items": [{"enterprise_id": "ent"}]},
+                             "rainbond_query_app_model_versions": versions})
+        client = rainbond_release.McpClient("http://arm-staging", "unused", opener=server)
+        self.assertEqual(rainbond_release.market_versions(client, market, "RainbondMarket"), ["2.0", "1.0"])
+        self.assertNotIn("rainbond_query_cloud_app_models", [name for name, _ in server.calls])
+        versions["app_model"]["versions"][0]["arch"] = "amd64"
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "market app architecture"):
+            rainbond_release.market_versions(client, market, "RainbondMarket")
+
+    def test_old_versions_dto_checks_architecture_in_exact_cloud_sku(self):
+        market = {"store_app_id": "arm-sku", "app_name": "pipeline", "arch": "arm64"}
+        catalog = {"items": [
+            {"app_id": "x86-sku", "app_name": "pipeline", "versions": [{"arch": "amd64"}]},
+            {"app_id": "arm-sku", "app_name": "pipeline", "versions": [{"arch": ["arm64"]}]},
+        ]}
+        server = FakeServer({"rainbond_query_enterprises": {"items": [{"enterprise_id": "ent"}]},
+                             "rainbond_query_app_model_versions": {"items": [{"version": "2.0"}]},
+                             "rainbond_query_cloud_app_models": catalog})
+        client = rainbond_release.McpClient("http://arm-staging", "unused", opener=server)
+        self.assertEqual(rainbond_release.market_versions(client, market, "RainbondMarket"), ["2.0"])
+        query = next(args for name, args in server.calls if name == "rainbond_query_cloud_app_models")
+        self.assertEqual(query["market_name"], "RainbondMarket")
+        catalog["items"] = catalog["items"][:1]
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify market app architecture"):
+            rainbond_release.market_versions(client, market, "RainbondMarket")
+
+    def test_arm_refuses_x86_or_missing_architecture_in_frozen_snapshot(self):
+        ctx = {"team_name": "arm-plugins", "region_name": "rainbond", "app_id": 81}
+        cases = [
+            ({"arch": "amd64", "version_id": 42}, None),
+            ({"arch": "arm64", "version_id": 42}, {"arch": "arm64", "apps": [{"arch": "amd64"}]}),
+            ({"arch": "arm64", "version_id": 42}, {"arch": "arm64", "apps": [{}]}),
+            ({"version_id": 42}, {"apps": [{"arch": "arm64"}]}),
+        ]
+        for snapshot, template in cases:
+            with self.subTest(snapshot=snapshot, template=template):
+                client = mock.Mock()
+                client.call.return_value = {"detail": {"template": template}}
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "snapshot.*architecture"):
+                    rainbond_release.verify_snapshot_architecture(client, ctx, snapshot, "arm64")
+                self.assertTrue(all(call.args[0] == "rainbond_get_app_version_snapshot_detail"
+                                    for call in client.call.call_args_list))
+
+    def test_invalid_mapping_fails_during_offline_preflight(self):
+        cases = [{"app_id": -1}, {"app_id": True}, {"app_id": "other"},
+                 {"components": ["svc-id"]}, {"components": {"frontend": None}},
+                 {"components": {"frontend": " "}}, {"team_name": ["plugins"]}]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                target = {**TARGETS["rainbond-observability"], **changes}
+                with mock.patch.dict(os.environ, {
+                    "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+                }, clear=True), mock.patch.object(rainbond_release, "McpClient") as client, \
+                        mock.patch("sys.stderr", new_callable=io.StringIO):
+                    self.assertEqual(rainbond_release.main(["validate-target", "--plugin", "rainbond-observability"]), 1)
+                    client.assert_not_called()
+
+    def test_arm_deployment_uses_its_own_app_components_and_snapshot(self):
+        target = {**TARGETS["rainbond-enterprise-pipeline"], "arch": "arm64",
+                  "team_name": "arm-plugins", "app_id": 81,
+                  "components": {"api": "arm-api", "operator": "arm-operator", "frontend": "arm-ui"},
+                  "market": {"arch": "arm64"}}
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = {"items": [
+            {"plugin_id": "rainbond-enterprise-pipeline", "installed": True, "status": "RUNNING"}]}
+        answers["rainbond_get_app_health_overview"] = health("arm-api", "arm-operator", "arm-ui")
+        answers["rainbond_get_component_detail"] = {"arch": "arm64"}
+        answers["rainbond_create_app_version_snapshot"]["snapshot"]["arch"] = "arm64"
+        answers["rainbond_get_app_version_snapshot_detail"] = {"detail": {"template": {
+            "arch": "arm64", "apps": [{"arch": "arm64"}]}}}
+        server = FakeServer(answers)
+        client = rainbond_release.McpClient("http://arm-staging:7070/", "unused", opener=server)
+        with mock.patch.dict(os.environ, {
+            "RELEASE_ARCHITECTURE": "arm64",
+            "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-enterprise-pipeline": target}),
+        }, clear=True):
+            version_id = rainbond_release.deploy_staging(
+                client, "rainbond-enterprise-pipeline", "3.1.0", PIPELINE_PLAN, sleep=lambda _: None)
+        self.assertEqual(version_id, 99)
+        changes = [args for name, args in server.calls if name == "rainbond_change_component_image"]
+        self.assertEqual({args["service_id"] for args in changes}, {"arm-api", "arm-operator", "arm-ui"})
+        executor = next(args for name, args in server.calls if name == "rainbond_manage_component_envs")
+        self.assertEqual(executor["service_id"], "arm-operator")
+        self.assertEqual(executor["attr_value"], "reg/rbd-pipeline-executor:3.1.0")
+        snapshots = [args for name, args in server.calls if name == "rainbond_list_app_version_snapshots"]
+        self.assertEqual(snapshots, [{"team_name": "arm-plugins", "region_name": "rainbond", "app_id": 81}])
+
+    def test_architecture_mismatch_blocks_version_check_and_publish(self):
+        with mock.patch.dict(os.environ, {
+            "RELEASE_ARCHITECTURE": "arm64", "PLUGIN_STAGING_TARGETS": json.dumps(TARGETS),
+        }, clear=True):
+            for action in (rainbond_release.check_version, rainbond_release.publish):
+                with self.subTest(action=action.__name__):
+                    client = mock.Mock()
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "architecture"):
+                        action(client, "rainbond-observability", "2.3.0")
+                    client.call.assert_not_called()
+
+
 @mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps(TARGETS)})
 class DeployStagingTest(unittest.TestCase):
     def client(self, server):
@@ -550,6 +749,36 @@ class DeployStagingTest(unittest.TestCase):
         started = [a for n, a in server.calls if n == "rainbond_start_app_share_event"]
         self.assertEqual([a["event_id"] for a in started], [501])
         self.assertIs(self.call(server, "rainbond_complete_app_share")["is_plugin"], True)
+
+    def test_arm_publish_uses_arm_app_snapshot_and_market_entry(self):
+        target = {**TARGETS["rainbond-observability"], "arch": "arm64", "app_id": 81,
+                  "team_name": "arm-plugins", "components": {"backend": "arm-backend", "frontend": "arm-ui"},
+                  "market": {"market_id": 4, "store_app_id": "arm-store-app", "app_name": "监控中心-ARM64",
+                             "arch": "arm64"}}
+        answers = self.publish_answers()
+        answers["rainbond_list_app_version_snapshots"]["items"][0]["app_model_id"] = "arm-template"
+        installed = answers["rainbond_list_platform_plugins"]["items"][0]
+        installed.update({"app_id": 81, "app_key": "arm-store-app"})
+        answers["rainbond_get_app_version_snapshot_detail"] = {"detail": {"template": {
+            "arch": "arm64", "apps": [{"arch": "arm64"}]}}}
+        answers["rainbond_query_app_model_versions"]["app_model"] = {"arch": "arm64"}
+        server = FakeServer(answers)
+        client = rainbond_release.McpClient("http://arm-staging:7070/", "unused", opener=server)
+        with mock.patch.dict(os.environ, {
+            "RELEASE_ARCHITECTURE": "arm64",
+            "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target}),
+        }):
+            rainbond_release.publish(client, "rainbond-observability", "2.3.0", sleep=lambda _: None)
+        snapshot = self.call(server, "rainbond_list_app_version_snapshots")
+        self.assertEqual(snapshot, {"team_name": "arm-plugins", "region_name": "rainbond", "app_id": 81})
+        self.assertEqual(self.call(server, "rainbond_query_app_model_versions")["app_model_id"], "arm-store-app")
+        record = self.call(server, "rainbond_create_app_share_record")
+        self.assertEqual(record["snapshot_app_id"], "arm-template")
+        self.assertEqual(record["app_id"], 81)
+        info = self.call(server, "rainbond_submit_app_share_info")
+        self.assertEqual(info["team_name"], "arm-plugins")
+        self.assertEqual(info["app_version_info"]["app_model_id"], "arm-store-app")
+        self.assertTrue(info["app_version_info"]["is_platform_plugin"])
 
     def test_publish_by_snapshot_id(self):
         server = FakeServer(self.publish_answers())
