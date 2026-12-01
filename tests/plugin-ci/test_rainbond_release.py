@@ -629,6 +629,36 @@ class DeployStagingTest(unittest.TestCase):
         snapshot = next(a for n, a in server.calls if n == "rainbond_create_app_version_snapshot")
         self.assertIn("reg/rbd-pipeline-executor:3.1.0", snapshot["app_version_info"])
 
+    def test_pipeline_snapshot_fits_legacy_column_with_four_long_image_urls(self):
+        plan = [{**item, "image": "registry.cn-hangzhou.aliyuncs.com/rbd-plugins/" +
+                 item["image"].removeprefix("reg/").replace("3.1.0", "3.0.2")} for item in PIPELINE_PLAN]
+        long_description = "rainbond-enterprise-pipeline 3.0.2: images " + ", ".join(item["image"] for item in plan)
+        self.assertGreater(len(long_description), 255)
+        answers = happy_answers()
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_get_app_health_overview"] = health("svc-api", "svc-operator", "svc-ui")
+        answers["rainbond_list_platform_plugins"] = {"items": [
+            {"plugin_id": "rainbond-enterprise-pipeline", "installed": True, "status": "RUNNING"}]}
+        server = FakeServer(answers)
+
+        def legacy_console(request, timeout=None):
+            params = json.loads(request.data)["params"]
+            if params["name"] == "rainbond_create_app_version_snapshot":
+                if len(params["arguments"]["app_version_info"]) > 255:
+                    raise rainbond_release.RainbondError("1406 Data too long for column app_version_info")
+            return server(request, timeout=timeout)
+
+        client = rainbond_release.McpClient("http://staging", "unused", opener=legacy_console)
+        version_id = rainbond_release.deploy_staging(
+            client, "rainbond-enterprise-pipeline", "3.0.2", plan, sleep=lambda _: None)
+        self.assertEqual(version_id, 99)
+        snapshot = next(args for name, args in server.calls if name == "rainbond_create_app_version_snapshot")
+        self.assertEqual(snapshot["app_version_info"], "rainbond-enterprise-pipeline 3.0.2")
+        self.assertEqual([args["image"] for name, args in server.calls if name == "rainbond_change_component_image"],
+                         [item["image"] for item in plan if not item.get("env")])
+        executor = next(args for name, args in server.calls if name == "rainbond_manage_component_envs")
+        self.assertEqual(executor["attr_value"], plan[2]["image"])
+
     def test_env_only_change_redeploys_the_owner(self):
         answers = happy_answers()
         answers["rainbond_build_component"] = [{"event_id": "ev-ui"}, {"event_id": "ev-op"}]
