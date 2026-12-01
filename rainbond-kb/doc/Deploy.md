@@ -91,7 +91,7 @@ kubeblocks-dataprotection-95fbc79cc-b544l        1/1     Running   0            
 
 如果你没有在安装 KubeBlocks 时跳过 Addon 的自动安装的话，KubeBlocks 会自动安装一部分 Addon
 
-**注意**：在 Rainbond 上能够使用的数据库类型取决于你安装的 KubeBlocks Addon 和 Block Mechanica 的支持，目前支持 MySQL semisync、PostgreSQL、Redis replication、RabbitMQ
+**注意**：在 Rainbond 上能够使用的数据库类型取决于你安装的 KubeBlocks Addon 和 Block Mechanica 的支持，目前支持 MySQL semisync、PostgreSQL、Redis replication、RabbitMQ，以及 MongoDB replicaset、Kafka combined、Elasticsearch mdit、MinIO 四副本和 ClickHouse standalone；可选版本以已安装的 Addon 定义与版本交集为准
 
 ### 配置 [BackupRepo](https://kubeblocks.io/docs/release-1_0_1/user_docs/concepts/backup-and-restore/backup/backup-repo)
 
@@ -173,3 +173,9 @@ Block Mechanica 需要部署在 rbd-plugins namespace 中，为了简化安装, 
 ## 在 Rainbond 中使用 KubeBlocks
 
 接下来只需要像使用 Rainbond 一样使用通过 KubeBlocks 创建的数据库即可，具体参见[使用文档](Use_KubeBlocks_in_Rainbond.md)
+
+### Elasticsearch 组合拓扑
+
+Elasticsearch mdit 使用 `elasticsearch-7` 或 `elasticsearch-8` 的组合角色定义；仅安装专用 master/data 定义时不会显示该版本。Adapter 通过 Addon 的 `es-cm` 配置变量提供 master、seed hosts 和角色，集群名称在运行时解析，使恢复出的新集群使用自己的地址。
+
+固定版本 Addon 在未启用 TLS 时关闭 Elasticsearch 认证，连接信息相应返回 `auth_type=none`；Kafka combined 同样不生成密码变量。直接管理已启用 TLS 的 Elasticsearch 集群时，连接信息返回 HTTPS 及其账户信息，客户端需自行配置信任的 CA。

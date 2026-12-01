@@ -2,12 +2,14 @@ package builder
 
 import (
 	"fmt"
+	"strings"
 
 	kbappsv1 "github.com/apecloud/kubeblocks/apis/apps/v1"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/engine"
 	"github.com/furutachiKurea/kb-adapter-rbdplugin/internal/model"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 )
 
 // Engine builds one of the explicitly supported additional engine layouts.
@@ -63,6 +65,30 @@ func (b *Engine) BuildCluster(input model.ClusterInput) (*kbappsv1.Cluster, erro
 			PasswordConfig: &kbappsv1.PasswordConfig{
 				Length:    16,
 				NumDigits: 8,
+			},
+		}}
+	}
+	if b.Type == "elasticsearch" {
+		definition, err := engine.ElasticsearchComponentDef(input.Version)
+		if err != nil {
+			return nil, err
+		}
+		c.ComponentDef = definition
+		// The pinned Addon's multi-node template looks for a master: group,
+		// including when the actual combined component is named mdit.
+		// Runtime references also work when a backup creates a new Cluster.
+		nodes, hosts := make([]string, input.Replicas), make([]string, input.Replicas)
+		for i := range nodes {
+			nodes[i] = fmt.Sprintf("${CLUSTER_NAME}-%s-%d", p.Component, i)
+			hosts[i] = fmt.Sprintf("%s.${CLUSTER_NAME}-%s-headless.${CLUSTER_NAMESPACE}.svc", nodes[i], p.Component)
+		}
+		c.Configs = []kbappsv1.ClusterComponentConfig{{
+			Name: ptr.To("es-cm"),
+			Variables: map[string]string{
+				"roles":                "master,data,ingest,transform",
+				"version":              input.Version,
+				"ALL_CMP_REPLICA_LIST": "master:" + strings.Join(nodes, ","),
+				"ALL_CMP_REPLICA_FQDN": "master:" + strings.Join(hosts, ","),
 			},
 		}}
 	}

@@ -25,6 +25,9 @@ func TestAdditionalEngineAccountsAndClientServices(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			cluster := &kb.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "team", Labels: map[string]string{engine.TypeLabel: tc.kind, index.ServiceIDLabel: "svc"}}}
+			if tc.kind == "elasticsearch" {
+				cluster.Spec.ComponentSpecs = []kb.ClusterComponentSpec{{Name: "mdit", TLS: true}}
+			}
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tc.secret, Namespace: "team"}, Data: map[string][]byte{"username": []byte("account"), "password": []byte("$DB_PASSWORD")}}
 			service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "client", Namespace: "team", Labels: map[string]string{"app.kubernetes.io/instance": "db", "apps.kubeblocks.io/component-name": tc.component}}, Spec: corev1.ServiceSpec{ClusterIP: "10.0.0.10", Ports: []corev1.ServicePort{{Port: tc.port}}}}
 			info, err := NewService(testutil.NewFakeClient(cluster, secret, service)).GetConnectInfo(context.Background(), model.RBDService{ServiceID: "svc"})

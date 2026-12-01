@@ -41,8 +41,16 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 	info := model.ConnectInfo{}
 	if p, additional := engine.Profiles[dbType]; additional {
 		info.Host = fmt.Sprintf("%s-%s-headless.%s.svc", cluster.Name, p.Component, cluster.Namespace)
-		info.Ports = p.Ports
+		info.Ports = append([]engine.Port(nil), p.Ports...)
 		info.AuthType = "password"
+		if dbType == "elasticsearch" {
+			// The pinned Addon enables HTTP authentication together with TLS.
+			if len(cluster.Spec.ComponentSpecs) == 0 || !cluster.Spec.ComponentSpecs[0].TLS {
+				info.AuthType = "none"
+			} else {
+				info.Ports[0].Protocol = "https"
+			}
+		}
 		if dbType == "mongodb" {
 			info.Options = map[string]string{"authSource": "admin"}
 		}
@@ -65,6 +73,9 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 					break
 				}
 			}
+		}
+		if info.AuthType == "none" {
+			return []model.ConnectInfo{info}, nil
 		}
 	}
 

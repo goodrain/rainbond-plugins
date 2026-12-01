@@ -1,7 +1,10 @@
 // Package engine defines the layouts and operations implemented by this adapter.
 package engine
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const TypeLabel = "rainbond.io/database-type"
 
@@ -62,4 +65,14 @@ func (p Profile) ValidateReplicas(replicas int32) error {
 		}
 	}
 	return fmt.Errorf("%s topology %s requires replicas in %v", p.Type, p.Topology, p.AllowedReplicas)
+}
+
+// ElasticsearchComponentDef selects the combined-role definition, excluding
+// the dedicated master/data definitions matched by the upstream topology.
+func ElasticsearchComponentDef(version string) (string, error) {
+	major, _, ok := strings.Cut(version, ".")
+	if !ok || (major != "7" && major != "8") {
+		return "", fmt.Errorf("unsupported Elasticsearch version: %s", version)
+	}
+	return "elasticsearch-" + major, nil
 }

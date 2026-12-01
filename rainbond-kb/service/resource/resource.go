@@ -158,6 +158,12 @@ func layoutAvailable(p engine.Profile, cv kbappsv1.ComponentVersion, release str
 			if def.Status.Phase == kbappsv1.UnavailablePhase || !matchesDefinition(pattern, def.Name) {
 				continue
 			}
+			if p.Type == "elasticsearch" {
+				combined, err := engine.ElasticsearchComponentDef(release)
+				if err != nil || (def.Name != combined && !strings.HasPrefix(def.Name, combined+"-")) {
+					continue
+				}
+			}
 			for _, allowed := range rule.CompDefs {
 				if matchesDefinition(allowed, def.Name) {
 					return true
