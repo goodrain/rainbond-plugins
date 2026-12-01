@@ -8,8 +8,16 @@ Environment:
   RAINBOND_URL            staging console base URL, e.g. http://host:7071
   RAINBOND_TOKEN          access token created in that console (GitHub secret)
   PLUGIN_STAGING_TARGETS  JSON object keyed by plugin id, see docs/plugin-ci.md
+  RELEASE_ARCHITECTURE   amd64 (default) or arm64; must match the target's arch
+
+The workflow selects the URL, token and targets for one architecture together.
+ARM targets must explicitly declare arch=arm64; older targets without arch are
+treated as amd64. Snapshots and market app IDs stay local to that target.
 
 Commands:
+  validate-target --plugin P
+      Validate the selected architecture's target without contacting Rainbond.
+
   deploy-staging  --plugin P --version V --components-json JSON
   deploy-staging  --plugin P --version V --backend-image IMG --frontend-image IMG
       Switch the staging app's components to the new images, deploy them, wait
@@ -119,6 +127,9 @@ class McpClient:
 
 
 def load_target(plugin):
+    architecture = os.environ.get("RELEASE_ARCHITECTURE", "amd64")
+    if architecture not in {"amd64", "arm64"}:
+        raise RainbondError(f"unsupported release architecture: {architecture!r}; choose amd64 or arm64")
     raw = os.environ.get("PLUGIN_STAGING_TARGETS", "").strip()
     if not raw:
         raise RainbondError("PLUGIN_STAGING_TARGETS is not set (repository variable)")
@@ -126,13 +137,37 @@ def load_target(plugin):
         targets = json.loads(raw)
     except ValueError as exc:
         raise RainbondError(f"PLUGIN_STAGING_TARGETS is not valid JSON: {exc}") from None
+    if not isinstance(targets, dict):
+        raise RainbondError("PLUGIN_STAGING_TARGETS must be a JSON object keyed by plugin id")
     target = targets.get(plugin)
     if not target:
         raise RainbondError(f"PLUGIN_STAGING_TARGETS has no entry for {plugin}")
+    if not isinstance(target, dict):
+        raise RainbondError(f"staging target for {plugin} must be a JSON object")
+    target_architecture = target.get("arch", "amd64")
+    if target_architecture != architecture:
+        raise RainbondError(
+            f"staging target for {plugin} has architecture {target_architecture!r}, "
+            f"but the release selected {architecture}; configure a separate {architecture} target with matching arch"
+        )
+    market = target.get("market") or {}
+    if not isinstance(market, dict) or market.get("arch", "amd64") != architecture:
+        raise RainbondError(f"staging target for {plugin} needs market architecture {architecture!r}")
     required = ["team_name", "region_name", "app_id", "components"]
     missing = [key for key in required if not target.get(key)]
     if missing:
         raise RainbondError(f"staging target for {plugin} is missing: {', '.join(missing)}")
+    if any(not isinstance(target[key], str) or not target[key].strip() for key in ("team_name", "region_name")):
+        raise RainbondError(f"staging target for {plugin} needs nonempty team_name and region_name strings")
+    app_id = target["app_id"]
+    if isinstance(app_id, bool) or not isinstance(app_id, (int, str)) or not str(app_id).isdigit() or int(app_id) < 1:
+        raise RainbondError(f"staging target for {plugin} needs a positive app_id")
+    components = target["components"]
+    if not isinstance(components, dict) or any(
+        not isinstance(role, str) or not role.strip() or not isinstance(service_id, str) or not service_id.strip()
+        for role, service_id in components.items()
+    ):
+        raise RainbondError(f"staging target for {plugin} needs a components object mapping roles to service IDs")
     return target
 
 
@@ -225,9 +260,51 @@ def staging_context(target):
     }
 
 
-def find_snapshot(client, ctx, version):
+def require_architecture(value, architecture, description):
+    if isinstance(value, str):
+        values = set(re.split(r"[,&]", value))
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        values = set(value)
+    else:
+        values = set()
+    if values != {architecture}:
+        raise RainbondError(f"{description} architecture does not match {architecture}")
+
+
+def verify_component_architectures(client, ctx, target):
+    # Keep legacy amd64 environments compatible; ARM is explicitly opt-in and
+    # must prove its live components are ARM before any image/env mutation.
+    if target.get("arch", "amd64") != "arm64":
+        return
+    for role, service_id in target["components"].items():
+        detail = client.call("rainbond_get_component_detail", {**ctx, "service_id": service_id})
+        require_architecture(detail.get("arch"), "arm64", f"component {role}")
+
+
+def verify_snapshot_architecture(client, ctx, snapshot, architecture):
+    if "arch" in snapshot:
+        require_architecture(snapshot["arch"], architecture, "snapshot")
+    if architecture != "arm64":
+        return
+    detail = client.call("rainbond_get_app_version_snapshot_detail", {
+        **ctx, "version_id": int(snapshot["version_id"]),
+    }).get("detail") or {}
+    template = detail.get("template") or {}
+    require_architecture(template.get("arch"), architecture, "snapshot template")
+    components = template.get("apps") or []
+    if not isinstance(components, list) or not components:
+        raise RainbondError("snapshot has no components to verify architecture")
+    for component in components:
+        # Console derives the market architecture from each frozen service and
+        # defaults a missing service.arch to amd64. Never silently accept that.
+        require_architecture(component.get("arch"), architecture, "snapshot component")
+
+
+def find_snapshot(client, ctx, version, architecture="amd64"):
     items = client.call("rainbond_list_app_version_snapshots", ctx).get("items") or []
     match = next((i for i in items if i.get("version") == version), None)
+    if match:
+        verify_snapshot_architecture(client, ctx, match, architecture)
     return match and match.get("version_id")
 
 
@@ -294,6 +371,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     components = target["components"]
     deadline = time.monotonic() + timeout
     plan = normalize_components(images)
+    verify_component_architectures(client, ctx, target)
 
     switch = []        # (role, service_id, image)
     redeploy = []      # roles whose image is unchanged but whose env changed
@@ -344,7 +422,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
 
     wait_for_components(client, ctx, {role: service_id for role, service_id, _ in events}, deadline, sleep=sleep)
 
-    existing = find_snapshot(client, ctx, version)
+    existing = find_snapshot(client, ctx, version, target.get("arch", "amd64"))
     if existing:
         # Re-run of the same tag: images are versioned, so the snapshot taken
         # the first time already describes this release.
@@ -366,6 +444,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     version_id = snapshot.get("version_id")
     if not version_id:
         raise RainbondError(f"snapshot was not created: {snapshot}")
+    verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
     if snapshot.get("created") is False:
         log("warning: template is unchanged since the previous snapshot; reusing it")
     return version_id
@@ -415,8 +494,43 @@ def market_versions(client, market, market_name):
             "app_model_id": market["store_app_id"],
             "query_all": True,
         })
+        verify_market_architecture(client, enterprise["enterprise_id"], market, market_name, result)
         return [item.get("version") for item in result.get("items") or [] if item.get("version")]
     raise RainbondError("staging has no enterprise to query the market with")
+
+
+def verify_market_architecture(client, enterprise_id, market, market_name, versions):
+    architecture = market.get("arch", "amd64")
+    model = versions.get("app_model") or {}
+    model_versions = model.get("versions") or model.get("versions_info") or []
+    claims = [item.get("arch") for item in [model, *model_versions, *(versions.get("items") or [])]
+              if item.get("arch")]
+    if not claims and architecture == "arm64":
+        # Older versions DTOs flatten items down to version strings. Prefer
+        # app_model.versions above: legacy ARM SKUs may not be plugin-classified
+        # yet and therefore absent from the plugin-filtered cloud catalog.
+        page = 1
+        while True:
+            result = client.call("rainbond_query_cloud_app_models", {
+                "enterprise_id": enterprise_id, "market_name": market_name,
+                "query": market["app_name"], "query_all": True, "is_plugin": True,
+                "page": page, "page_size": 100,
+            })
+            items = result.get("items") or []
+            match = next((item for item in items if market["store_app_id"] in
+                          {item.get("app_id"), item.get("app_key"), item.get("appKeyID")}), None)
+            if match:
+                children = match.get("versions") or match.get("versions_info") or []
+                claims = [item.get("arch") for item in [match, *children] if item.get("arch")]
+                break
+            total = result.get("total") or len(items)
+            if not items or page * 100 >= total:
+                break
+            page += 1
+        if not claims:
+            raise RainbondError("cannot verify market app architecture from cloud catalog")
+    for claim in claims:
+        require_architecture(claim, architecture, "market app")
 
 
 def check_version(client, plugin, version):
@@ -553,6 +667,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             f"no staging snapshot named {version}; run the release for this tag first "
             "so it is deployed and verified on staging"
         )
+    verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
     market = target.get("market") or {}
     missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
     if missing:
@@ -635,6 +750,8 @@ def write_output(name, value):
 def main(argv=None):
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
+    val = sub.add_parser("validate-target")
+    val.add_argument("--plugin", required=True)
     dep = sub.add_parser("deploy-staging")
     dep.add_argument("--plugin", required=True)
     dep.add_argument("--version", required=True)
@@ -655,6 +772,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "validate-target":
+            target = load_target(args.plugin)
+            print(f"{args.plugin}: {target.get('arch', 'amd64')} target is configured")
+            return 0
         client = McpClient(os.environ.get("RAINBOND_URL", ""), os.environ.get("RAINBOND_TOKEN", ""))
         if args.command == "deploy-staging":
             if args.components_json:
