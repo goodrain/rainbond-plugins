@@ -2,11 +2,11 @@
 """Deploy a plugin release to the staging Rainbond and publish its template.
 
 Talks to the Rainbond console MCP endpoint (POST <url>/console/mcp/query,
-JSON-RPC "tools/call") with a personal access token. Standard library only.
+JSON-RPC "tools/call") with an MCP-scoped JWT. Standard library only.
 
 Environment:
   RAINBOND_URL            staging console base URL, e.g. http://host:7071
-  RAINBOND_TOKEN          access token created in that console (GitHub secret)
+  RAINBOND_TOKEN          MCP-scoped JWT issued by that console (GitHub secret)
   PLUGIN_STAGING_TARGETS  JSON object keyed by plugin id, see docs/plugin-ci.md
   RELEASE_ARCHITECTURE   amd64 (default) or arm64; must match the target's arch
 

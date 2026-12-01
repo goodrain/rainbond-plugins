@@ -130,10 +130,10 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 | 名称 | 类型 | 内容 |
 |---|---|---|
 | `ALIYUN_REGISTRY_USERNAME` / `ALIYUN_REGISTRY_PASSWORD` | Secret | 已有，前端镜像构建也在用 |
-| `STAGING_RAINBOND_TOKEN` | Secret | 在测试环境控制台「个人中心 → 访问令牌」里创建，账号需要有测试团队和企业管理权限 |
+| `STAGING_RAINBOND_TOKEN` | Secret | 由测试环境正式 MCP 授权流程签发的 MCP JWT，账号需要有测试团队和企业管理权限；个人中心的 API 访问令牌不能用于此接口 |
 | `STAGING_RAINBOND_URL` | Variable | 测试环境控制台地址，例如 `http://14.103.232.255:7071` |
 | `PLUGIN_STAGING_TARGETS` | Variable | amd64 应用、组件和市场映射，见下文 |
-| `ARM_STAGING_RAINBOND_TOKEN` | Secret | ARM 测试环境创建的访问令牌，权限同上 |
+| `ARM_STAGING_RAINBOND_TOKEN` | Secret | 由 ARM 测试环境正式 MCP 授权流程签发的 MCP JWT，权限同上 |
 | `ARM_STAGING_RAINBOND_URL` | Variable | ARM 测试环境控制台地址：`http://8.137.212.43:7070` |
 | `PLUGIN_ARM_STAGING_TARGETS` | Variable | ARM 独立应用、组件和市场映射，每项及其 `market` 均必须声明 `"arch": "arm64"` |
 
