@@ -18,7 +18,7 @@ type SchedulerService struct {
 	templateRepo     *repository.WorkflowTemplateRepository
 	executionService *WorkflowExecutionService
 	cron             *cron.Cron
-	jobs             map[uint]cron.EntryID // 记录每个模板的 cron 任务 ID
+	jobs             map[uint][]cron.EntryID // 记录每个模板的 cron 任务 ID
 	mu               sync.RWMutex
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -32,13 +32,13 @@ func NewSchedulerService(
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// 创建 cron 调度器，支持秒级精度
-	c := cron.New(cron.WithSeconds())
+	c := cron.New(cron.WithParser(workflowCronParser))
 
 	return &SchedulerService{
 		templateRepo:     templateRepo,
 		executionService: executionService,
 		cron:             c,
-		jobs:             make(map[uint]cron.EntryID),
+		jobs:             make(map[uint][]cron.EntryID),
 		ctx:              ctx,
 		cancel:           cancel,
 	}
@@ -83,10 +83,12 @@ func (s *SchedulerService) LoadSchedules() error {
 	defer s.mu.Unlock()
 
 	// 清除现有的所有任务
-	for _, entryID := range s.jobs {
-		s.cron.Remove(entryID)
+	for _, entryIDs := range s.jobs {
+		for _, entryID := range entryIDs {
+			s.cron.Remove(entryID)
+		}
 	}
-	s.jobs = make(map[uint]cron.EntryID)
+	s.jobs = make(map[uint][]cron.EntryID)
 
 	// 获取所有模板
 	templates, err := s.templateRepo.GetAll(s.ctx)
@@ -154,7 +156,7 @@ func (s *SchedulerService) addScheduleJob(template model.WorkflowTemplate, cronE
 	}
 
 	// 记录任务 ID
-	s.jobs[template.ID] = entryID
+	s.jobs[template.ID] = append(s.jobs[template.ID], entryID)
 
 	return nil
 }
@@ -195,7 +197,7 @@ func (s *SchedulerService) GetScheduleStatus() map[string]interface{} {
 
 	return map[string]interface{}{
 		"running":        s.cron != nil,
-		"schedule_count": len(s.jobs),
+		"schedule_count": len(entries),
 		"schedules":      schedules,
 	}
 }

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -36,6 +37,9 @@ func CreateWorkflowTemplate(c echo.Context) error {
 
 	template, err := GlobalHandler.TemplateService.CreateTemplate(c.Request().Context(), &req)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidTemplate) {
+			return utils.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		}
 		utils.Logger.Errorf("Failed to create template: %v", err)
 		return utils.ErrorResponse(c, http.StatusInternalServerError, err.Error())
 	}
@@ -107,6 +111,9 @@ func UpdateWorkflowTemplate(c echo.Context) error {
 	}
 
 	if err := GlobalHandler.TemplateService.UpdateTemplate(c.Request().Context(), uuid, &req); err != nil {
+		if errors.Is(err, service.ErrInvalidTemplate) {
+			return utils.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		}
 		utils.Logger.Errorf("Failed to update template: %v", err)
 		return utils.ErrorResponse(c, http.StatusInternalServerError, err.Error())
 	}
@@ -193,6 +200,9 @@ func ExecuteWorkflow(c echo.Context) error {
 	// 直接执行，不需要任何参数
 	result, err := GlobalHandler.ExecutionService.ExecuteWorkflow(c.Request().Context(), uuid)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidTemplate) {
+			return utils.ErrorResponse(c, http.StatusBadRequest, err.Error())
+		}
 		utils.Logger.Errorf("Failed to execute workflow (UUID: %s): %v", uuid, err)
 		return utils.ErrorResponse(c, http.StatusInternalServerError, err.Error())
 	}

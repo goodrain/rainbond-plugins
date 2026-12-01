@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -12,68 +12,80 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { yamlToWorkflow } from '@/lib/workflow-yaml';
-import type { Workflow } from '@/types/workflow';
+import { isOperationOutcomeUnknown } from '@/lib/plugin-request';
 
 interface CreateWorkflowDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (data: { name: string; description: string }) => void;
-  onSubmitYaml: (data: Omit<Workflow, 'id' | 'status' | 'executionCount' | 'lastExecutedAt' | 'createdAt'>) => void;
+  onSubmit: (data: { name: string; description: string }) => Promise<void> | void;
+  onSubmitYaml: (yaml: string) => Promise<void> | void;
+  onVerifyUnknown?: () => void;
 }
 
-export function CreateWorkflowDialog({ open, onOpenChange, onSubmit, onSubmitYaml }: CreateWorkflowDialogProps) {
+export function CreateWorkflowDialog({ open, onOpenChange, onSubmit, onSubmitYaml, onVerifyUnknown }: CreateWorkflowDialogProps) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [yamlContent, setYamlContent] = useState('');
-  const [yamlError, setYamlError] = useState('');
   const [activeTab, setActiveTab] = useState('form');
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const [submitError, setSubmitError] = useState('');
+  const [outcomeUnknown, setOutcomeUnknown] = useState(false);
+  const outcomeUnknownRef = useRef(false);
+
+  const submit = async (action: () => Promise<void> | void) => {
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    setSubmitError('');
+    try {
+      await action();
+      resetForm();
+      onOpenChange(false);
+    } catch (cause) {
+      if (isOperationOutcomeUnknown(cause)) {
+        outcomeUnknownRef.current = true;
+        setOutcomeUnknown(true);
+        setSubmitError('请求已发出，但结果尚未确认。请先核对服务端列表，请勿重复创建或导入。');
+      } else {
+        setSubmitError(cause instanceof Error ? cause.message : '创建失败，请重试');
+      }
+    } finally {
+      if (!outcomeUnknownRef.current) pendingRef.current = false;
+      setPending(false);
+    }
+  };
 
   const handleFormSubmit = () => {
     if (!name.trim()) return;
-    onSubmit({ name, description });
-    resetForm();
-    onOpenChange(false);
+    void submit(() => onSubmit({ name: name.trim(), description }));
   };
 
   const handleYamlSubmit = () => {
     if (!yamlContent.trim()) return;
-    
-    try {
-      const workflowData = yamlToWorkflow(yamlContent);
-      onSubmitYaml(workflowData);
-      resetForm();
-      onOpenChange(false);
-    } catch (error) {
-      setYamlError(error instanceof Error ? error.message : '无效的 YAML 格式');
-    }
+    void submit(() => onSubmitYaml(yamlContent));
   };
 
   const resetForm = () => {
     setName('');
     setDescription('');
     setYamlContent('');
-    setYamlError('');
+    setSubmitError('');
     setActiveTab('form');
   };
 
   const handleOpenChange = (isOpen: boolean) => {
-    if (!isOpen) {
+    if (pendingRef.current && !outcomeUnknownRef.current) return;
+    if (!isOpen && !outcomeUnknownRef.current) {
       resetForm();
     }
     onOpenChange(isOpen);
   };
 
-  const exampleYaml = `name: 示例流水线
-description: 这是一个示例流水线
-triggers:
-  - type: schedule
-    name: 每日定时
-stages:
-  - name: 构建阶段
-    tasks:
-      - - type: deploy
-          name: 部署服务`;
+  const exampleYaml = `name: 新建流水线
+description: 请在编辑器中添加阶段和任务
+triggers: []
+stages: []`;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -85,6 +97,9 @@ stages:
           </DialogDescription>
         </DialogHeader>
 
+        {submitError && <p role="alert" className="text-sm text-destructive">{submitError}</p>}
+        {outcomeUnknown && <Button variant="outline" onClick={() => { onOpenChange(false); onVerifyUnknown?.(); }}>查看服务端列表</Button>}
+        <fieldset disabled={pending || outcomeUnknown} className="contents">
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="form">表单创建</TabsTrigger>
@@ -99,6 +114,7 @@ stages:
                 </Label>
                 <Input
                   id="name"
+                  maxLength={255}
                   placeholder="输入流水线名称"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -121,8 +137,8 @@ stages:
               <Button variant="outline" onClick={() => handleOpenChange(false)}>
                 取消
               </Button>
-              <Button onClick={handleFormSubmit} disabled={!name.trim()}>
-                创建
+              <Button onClick={handleFormSubmit} disabled={pending || outcomeUnknown || !name.trim()}>
+                {pending ? '创建中…' : '创建'}
               </Button>
             </DialogFooter>
           </TabsContent>
@@ -149,14 +165,10 @@ stages:
                   value={yamlContent}
                   onChange={(e) => {
                     setYamlContent(e.target.value);
-                    setYamlError('');
                   }}
                   rows={12}
                   className="font-mono text-sm"
                 />
-                {yamlError && (
-                  <p className="text-sm text-destructive">{yamlError}</p>
-                )}
               </div>
             </div>
 
@@ -164,12 +176,13 @@ stages:
               <Button variant="outline" onClick={() => handleOpenChange(false)}>
                 取消
               </Button>
-              <Button onClick={handleYamlSubmit} disabled={!yamlContent.trim()}>
-                创建
+              <Button onClick={handleYamlSubmit} disabled={pending || outcomeUnknown || !yamlContent.trim()}>
+                {pending ? '创建中…' : '创建'}
               </Button>
             </DialogFooter>
           </TabsContent>
         </Tabs>
+        </fieldset>
       </DialogContent>
     </Dialog>
   );
