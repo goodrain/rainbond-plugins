@@ -72,6 +72,7 @@ class PublicationGateTest(unittest.TestCase):
             ("workflow_dispatch", "publish", "false", "skipped", True),
             ("workflow_dispatch", "staging", "true", "success", False),
             ("workflow_dispatch", "release", "true", "failure", False),
+            ("workflow_dispatch", "build-only", "true", "success", False),
         ]
         for event, action, auto_publish, staging, expected in cases:
             with self.subTest(event=event, action=action, auto_publish=auto_publish, staging=staging):
@@ -86,6 +87,17 @@ class PublicationGateTest(unittest.TestCase):
                     expression = expression.replace(key, repr(value))
                 expression = " ".join(expression.replace("!cancelled()", "True").replace("&&", "and").replace("||", "or").split())
                 self.assertEqual(eval(expression, {"__builtins__": {}}), expected)
+
+    def test_build_only_cannot_enter_staging_even_after_successful_images(self):
+        resolve = WORKFLOW.read_text().split("  resolve:\n", 1)[1].split("  verify:\n", 1)[0]
+        self.assertIn("ACTION: ${{ github.event.inputs.action || 'release' }}", resolve)
+        condition = re.search(r"^  staging:.*?    if: (.*?)\n", WORKFLOW.read_text(), re.M | re.S).group(1)
+        for action, expected in (("build-only", False), ("staging", True), ("release", True)):
+            expression = condition.removeprefix("${{").removesuffix("}}")
+            expression = expression.replace("github.event.inputs.action", repr(action))
+            expression = expression.replace("needs.images.result", repr("success"))
+            expression = expression.replace("!cancelled()", "True").replace("&&", "and")
+            self.assertEqual(eval(expression.strip(), {"__builtins__": {}}), expected)
 
 
 @unittest.skipUnless(all(shutil.which(cmd) for cmd in ("bash", "git", "jq")),
@@ -186,6 +198,33 @@ class LegacyTagPlanningTest(unittest.TestCase):
                 self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.tooling_sha)
                 self.assertEqual(self.git("rev-parse", self.tag).strip(), self.source_sha)
 
+    def test_build_only_uses_exact_workflow_source_without_creating_a_tag(self):
+        self.catalog_path.write_text(json.dumps(self.catalog))
+        self.commit("test: build-only source")
+        sha = self.git("rev-parse", "HEAD").strip()
+        self.environment.update(TAG=self.plugin + "/v1.0.1-build.20261203", GITHUB_SHA=sha,
+                                GITHUB_REF="refs/heads/build-only", GITHUB_EVENT_NAME="workflow_dispatch")
+        tags = self.git("tag", "--list")
+        selected = self.run_step("Select build-only source", "build-only")
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        resolved = self.run_step("Resolve release", "build-only")
+        self.assertEqual(resolved.returncode, 0, resolved.stdout + resolved.stderr)
+        outputs = dict(line.split("=", 1) for line in Path(self.environment["GITHUB_OUTPUT"]).read_text().splitlines())
+        self.assertEqual(outputs["sha"], sha)
+        self.assertEqual([item["component"] for item in json.loads(outputs["components"])], ["backend"])
+        self.assertEqual(self.git("tag", "--list"), tags)
+        previous_env = Path(self.environment["GITHUB_ENV"]).read_bytes()
+        for invalid in ("", "invalid\nUNTRUSTED=value", self.tag):
+            denied = subprocess.run(
+                ["bash", "-c", workflow_script("Select build-only source")], cwd=self.repo,
+                env={**self.environment, "ACTION": "build-only", "TAG": invalid}, capture_output=True, text=True)
+            self.assertNotEqual(denied.returncode, 0)
+            self.assertEqual(Path(self.environment["GITHUB_ENV"]).read_bytes(), previous_env)
+        denied = subprocess.run(
+            ["bash", "-c", workflow_script("Select build-only source")], cwd=self.repo,
+            env={**self.environment, "ACTION": "build-only", "GITHUB_SHA": "b" * 40}, capture_output=True, text=True)
+        self.assertNotEqual(denied.returncode, 0)
+
 
 FAKE_DOCKER = r'''
 import json
@@ -281,6 +320,22 @@ class ReleasedImageReuseTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stdout)
         self.assertEqual(self.output.read_text(), "")
+
+    def test_build_only_never_reuses_an_existing_image_tag(self):
+        for attempt in ("1", "2"):
+            result = self.run_step("Select new or existing image", ACTION="build-only", RUN_ATTEMPT=attempt)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("already exists", result.stdout)
+            self.assertEqual(self.output.read_text(), "")
+
+    def test_build_only_artifact_records_the_actual_image_digest_and_source(self):
+        digest = "sha256:" + "c" * 64
+        result = self.run_step("Record build-only image", DIGEST=digest, COMPONENT="backend")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        artifact = json.loads((self.root / "build-only-image.json").read_text())
+        self.assertEqual(artifact, {"image": IMAGE, "digest": digest, "source_commit": SHA,
+                                  "component": "backend", "platforms": ["linux/amd64", "linux/arm64"]})
+        self.assertNotEqual(self.run_step("Record build-only image", DIGEST="", COMPONENT="backend").returncode, 0)
 
     def test_fixed_runtime_reuses_matching_context_across_unrelated_app_commits(self):
         runtime = {"KIND": "runtime", "FIXED_VERSION": "0.71.1-r1", "CONTEXT_DIGEST": "d" * 64}

@@ -14,6 +14,8 @@ name: Plugin Release
 # to false to verify business operations first, then use action=publish.
 # action=publish
 # remains available to publish an existing staging snapshot separately.
+# action=build-only builds backends at the exact workflow commit with an explicit image
+# version, without creating a Git tag or changing any Rainbond installation.
 # See docs/plugin-ci.md for the one-time settings (secrets and variables).
 
 run-name: Release ${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }} ${{ github.event.inputs.architecture || 'amd64' }} ${{ github.event.inputs.action }}
@@ -25,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "release = build/deploy/publish; staging = deploy an existing tag; publish = publish a snapshot; audit = read target versions/images/health"
+        description: "release = build/deploy/publish; staging = deploy an existing tag; publish = publish a snapshot; audit = read target versions/images/health; build-only = build backends without deployment or a Git tag"
         required: true
         type: choice
         default: release
@@ -34,6 +36,7 @@ on:
           - staging
           - publish
           - audit
+          - build-only
       architecture:
         description: "Architecture of the staging app and market template; images are always built for both architectures"
         required: true
@@ -131,17 +134,19 @@ jobs:
       has_backend: ${{ steps.r.outputs.has_backend }}
       registry_host: ${{ steps.r.outputs.registry_host }}
     env:
+      ACTION: ${{ github.event.inputs.action || 'release' }}
       RELEASE_ARCHITECTURE: ${{ github.event.inputs.architecture || 'amd64' }}
       # Choose names, not values: an unset ARM secret must never fall back to x86.
-      PLUGIN_STAGING_TARGETS: ${{ vars[github.event.inputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] }}
-      RAINBOND_URL: ${{ vars[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] }}
-      RAINBOND_TOKEN: ${{ secrets[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] }}
+      PLUGIN_STAGING_TARGETS: ${{ github.event.inputs.action != 'build-only' && vars[github.event.inputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] || '' }}
+      RAINBOND_URL: ${{ github.event.inputs.action != 'build-only' && vars[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] || '' }}
+      RAINBOND_TOKEN: ${{ github.event.inputs.action != 'build-only' && secrets[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - name: Validate release environment
+        if: github.event.inputs.action != 'build-only'
         run: |
           set -euo pipefail
           case "${RELEASE_ARCHITECTURE}" in
@@ -152,7 +157,7 @@ jobs:
             || { echo "::error::${RELEASE_ARCHITECTURE} release environment is not configured; see docs/plugin-ci.md"; exit 1; }
 
       - name: Pick or create the tag
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.action != 'build-only'
         env:
           ACTION: ${{ github.event.inputs.action }}
           PLUGIN: ${{ github.event.inputs.plugin }}
@@ -202,6 +207,24 @@ jobs:
           # Resolve reads the tagged catalog; verify/images check out its SHA.
           echo "TAG=${TAG}" >> "${GITHUB_ENV}"
 
+      - name: Select build-only source
+        if: github.event.inputs.action == 'build-only'
+        env:
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${TAG}" ]] \
+            || { echo "::error::build-only requires an explicit image version"; exit 1; }
+          [[ "${TAG}" =~ ^rainbond-[a-z0-9-]+/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+            || { echo "::error::invalid build-only image version"; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "${GITHUB_SHA}" ]] \
+            || { echo "::error::build-only source differs from the workflow commit"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::${TAG} already exists; select a unique build-only version"
+            exit 1
+          fi
+          echo "TAG=${TAG}" >> "${GITHUB_ENV}"
+
       - name: Use the pushed tag
         if: github.event_name == 'push'
         run: |
@@ -217,14 +240,24 @@ jobs:
             || { echo "::error::tag must look like rainbond-<plugin>/v<major>.<minor>.<patch>: ${TAG}"; exit 1; }
           plugin="${BASH_REMATCH[1]}"
           version="${BASH_REMATCH[2]}"
-          sha="$(git rev-list -n1 "refs/tags/${TAG}")"
-          git merge-base --is-ancestor "${sha}" origin/main \
-            || { echo "::error::${TAG} points at ${sha}, which is not on main"; exit 1; }
+          if [[ "${ACTION:-}" == "build-only" ]]; then
+            sha="$(git rev-parse HEAD)"
+            [[ "${sha}" == "${GITHUB_SHA}" ]] || { echo "::error::build-only source changed"; exit 1; }
+          else
+            sha="$(git rev-list -n1 "refs/tags/${TAG}")"
+            git merge-base --is-ancestor "${sha}" origin/main \
+              || { echo "::error::${TAG} points at ${sha}, which is not on main"; exit 1; }
+          fi
 
           release_catalog="${RUNNER_TEMP}/release-catalog.json"
           git show "${sha}:build/plugin-catalog.json" > "${release_catalog}"
           plan="$(python3 scripts/plugin-ci/changed_plugins.py --release-plan "${plugin}" --version "${version}" --catalog "${release_catalog}")" \
             || { echo "::error::${plugin} cannot be released; see build/plugin-catalog.json"; exit 1; }
+          if [[ "${ACTION:-}" == "build-only" ]]; then
+            plan="$(jq '.components |= map(select(.kind == "backend"))' <<<"${plan}")"
+            jq -e '.components | length > 0' <<<"${plan}" >/dev/null \
+              || { echo "::error::${plugin} has no backend image to build"; exit 1; }
+          fi
           registry="$(jq -er '.registry' "${release_catalog}")"
           {
             echo "architecture=${RELEASE_ARCHITECTURE}"
@@ -334,8 +367,8 @@ jobs:
           set -euo pipefail
           if docker buildx imagetools inspect --raw "${IMAGE}" \
               > "${RUNNER_TEMP}/image-manifest.json" 2> "${RUNNER_TEMP}/image-inspect-error.txt"; then
-            if [[ "${ACTION}" == "release" && "${RUN_ATTEMPT}" == "1" \
-                && !( "${KIND:-}" == "runtime" && -n "${FIXED_VERSION:-}" ) ]]; then
+            if [[ "${ACTION}" == "build-only" || ( "${ACTION}" == "release" && "${RUN_ATTEMPT}" == "1" \
+                && !( "${KIND:-}" == "runtime" && -n "${FIXED_VERSION:-}" ) ) ]]; then
               echo "::error::${IMAGE} already exists; bump the version instead of re-tagging"
               exit 1
             fi
@@ -384,6 +417,7 @@ jobs:
           done
 
       - name: Build and push backend image
+        id: backend_build
         if: matrix.kind == 'backend' && steps.image_state.outputs.reuse == 'false'
         uses: docker/build-push-action@v6
         with:
@@ -485,9 +519,30 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Record build-only image
+        if: github.event.inputs.action == 'build-only'
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          COMPONENT: ${{ matrix.component }}
+          DIGEST: ${{ steps.backend_build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::image digest is missing"; exit 1; }
+          jq -n --arg image "${IMAGE}" --arg digest "${DIGEST}" --arg source "${SHA}" --arg component "${COMPONENT}" \
+            '{image:$image,digest:$digest,source_commit:$source,component:$component,platforms:["linux/amd64","linux/arm64"]}' \
+            > "${RUNNER_TEMP}/build-only-image.json"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event.inputs.action == 'build-only'
+        with:
+          name: plugin-build-only-${{ needs.resolve.outputs.plugin }}-${{ matrix.component }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/build-only-image.json
+          if-no-files-found: error
+          retention-days: 7
+
   staging:
     needs: [resolve, images]
-    if: ${{ !cancelled() && needs.images.result == 'success' }}
+    if: ${{ github.event.inputs.action != 'build-only' && !cancelled() && needs.images.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -526,7 +581,7 @@ jobs:
   publish:
     needs: [resolve, staging]
     if: >-
-      !cancelled() && needs.resolve.result == 'success'
+      github.event.inputs.action != 'build-only' && !cancelled() && needs.resolve.result == 'success'
       && ((needs.staging.result == 'success'
            && (github.event_name == 'push' || (github.event.inputs.action == 'release'
                 && github.event.inputs.auto_publish != 'false')))

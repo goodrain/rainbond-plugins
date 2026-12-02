@@ -265,7 +265,7 @@ func TestEnsureCDICreatesBaseResource(t *testing.T) {
 	assertCDIPodResourceRequirements(t, obj)
 }
 
-func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
+func TestEnsureCDIMergesRegistryWithoutOverridingAdministratorResources(t *testing.T) {
 	ctx := context.Background()
 	existing := &unstructured.Unstructured{
 		Object: map[string]any{
@@ -297,6 +297,10 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 
 	client := newFakeDynamicClient(existing, rainbondCluster("registry.internal:5000", []string{"192.168.109.24"}, nil))
 	p := New(client)
+	wantResources, _, err := unstructured.NestedMap(existing.Object, "spec", "config", "podResourceRequirements")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if err := p.EnsureCDI(ctx); err != nil {
 		t.Fatalf("ensure cdi: %v", err)
@@ -315,7 +319,99 @@ func TestEnsureCDIMergesManagedDefaultsIntoExistingResource(t *testing.T) {
 		t.Fatalf("expected cdi insecure registries %#v, got %#v", expected, insecureRegistries)
 	}
 
+	gotResources, _, err := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
+	if err != nil || !reflect.DeepEqual(gotResources, wantResources) {
+		t.Fatalf("administrator resources changed: got %#v, want %#v, err=%v", gotResources, wantResources, err)
+	}
+}
+
+func TestEnsureCDIInitializesMissingResourcesAndPreservesLaterAdminChange(t *testing.T) {
+	ctx := context.Background()
+	existing := baseCDI("registry.internal:5000")
+	unstructured.RemoveNestedField(existing.Object, "spec", "config", "podResourceRequirements")
+	client := newFakeDynamicClient(existing, rainbondCluster("registry.internal:5000", []string{"192.168.109.24"}, nil))
+	p := New(client)
+	if err := p.EnsureCDI(ctx); err != nil {
+		t.Fatal(err)
+	}
+	resource := client.Resource(config.CDIGVR)
+	obj, err := resource.Get(ctx, config.CDIName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertCDIPodResourceRequirements(t, obj)
+	if err := unstructured.SetNestedField(obj.Object, "2Gi", "spec", "config", "podResourceRequirements", "requests", "memory"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resource.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want, _, _ := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
+	client.ClearActions()
+	for range 2 {
+		if err := p.EnsureCDI(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := resource.Get(ctx, config.CDIName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, _, err := unstructured.NestedMap(got.Object, "spec", "config", "podResourceRequirements")
+	if err != nil || !reflect.DeepEqual(actual, want) {
+		t.Fatalf("reconciliation overwrote admin's 2Gi request or 4Gi limits: got %#v, want %#v, err=%v", actual, want, err)
+	}
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "update" && action.GetResource() == config.CDIGVR {
+			t.Fatal("repeated reconciliation must not update an already configured CDI")
+		}
+	}
+}
+
+func TestEnsureCDIPreservesExplicitEmptyAndPartialResourceConfiguration(t *testing.T) {
+	for name, resources := range map[string]map[string]any{
+		"empty":               {},
+		"memory request only": {"requests": map[string]any{"memory": "2Gi"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			existing := baseCDI("registry.internal:5000")
+			if err := unstructured.SetNestedMap(existing.Object, resources, "spec", "config", "podResourceRequirements"); err != nil {
+				t.Fatal(err)
+			}
+			client := newFakeDynamicClient(existing, rainbondCluster("registry.internal:5000", []string{"192.168.109.24"}, nil))
+			if err := New(client).EnsureCDI(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			obj, err := client.Resource(config.CDIGVR).Get(context.Background(), config.CDIName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
+			if err != nil || !found || !reflect.DeepEqual(got, resources) {
+				t.Fatalf("explicit resource configuration changed: got %#v, want %#v, err=%v", got, resources, err)
+			}
+		})
+	}
+}
+
+func TestEnsureCDIRejectsMalformedConfigurationWithoutUpdate(t *testing.T) {
+	for _, field := range []string{"podResourceRequirements", "insecureRegistries"} {
+		t.Run(field, func(t *testing.T) {
+			existing := baseCDI("registry.internal:5000")
+			if err := unstructured.SetNestedField(existing.Object, "unexpected type", "spec", "config", field); err != nil {
+				t.Fatal(err)
+			}
+			client := newFakeDynamicClient(existing, rainbondCluster("registry.internal:5000", []string{"192.168.109.24"}, nil))
+			if err := New(client).EnsureCDI(context.Background()); err == nil {
+				t.Fatal("malformed existing configuration must return an error")
+			}
+			for _, action := range client.Actions() {
+				if action.GetVerb() == "update" && action.GetResource() == config.CDIGVR {
+					t.Fatal("malformed existing configuration must not be overwritten")
+				}
+			}
+		})
+	}
 }
 
 // capability_id: rainbond-vm.registry-dns.gateway-opt-in
@@ -521,8 +617,8 @@ func rainbondClusterWithAnnotations(domain string, gatewayIngressIPs []string, g
 			"apiVersion": "rainbond.io/v1alpha1",
 			"kind":       "RainbondCluster",
 			"metadata": map[string]any{
-				"name":      config.RainbondClusterName,
-				"namespace": config.RainbondSystemNamespace,
+				"name":        config.RainbondClusterName,
+				"namespace":   config.RainbondSystemNamespace,
 				"annotations": stringMapToAny(annotations),
 			},
 			"spec": map[string]any{
