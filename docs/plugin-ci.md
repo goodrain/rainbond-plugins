@@ -169,6 +169,7 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 
 - `arch` 必须与运行时选择的 `architecture` 一致。ARM 映射及其 `market` 必须显式填写 `"arch": "arm64"`，使用 ARM 环境中实际查询到的 `app_id`、组件 ID 和 ARM 市场应用的 `store_app_id`。ARM 配置缺失时直接失败，不会回退使用 amd64 环境或令牌。ARM 部署前还会读取真实组件架构，创建或复用快照时验证冻结模板与每个组件的架构，并从市场返回的元数据核对目标应用确实是 ARM 条目；配置里的架构声明不能替代这些检查。
 - `components` 的键是组件名：标准插件是 `backend` 和 `frontend`，只有前端的插件只写 `frontend`，只有后端的插件只写 `backend`，多组件插件写清单 `backends` 里的 `component`（不写带 `env` 的那几个），再加上实际存在的 `frontend`。例如流水线：`{"api": "<service_id>", "operator": "<service_id>", "frontend": "<service_id>"}`。
+- 可选 `plugin_views` 显式覆盖发布时的注入位置；不填则沿用已安装插件。它必须是无重复的数组，成员仅限 `Platform`、`Team`、`Application`、`Component`。非空数组要求配置 `components.frontend`；无页面的后端插件使用 `[]` 并省略 `frontend`，发布时会清除旧页面入口。前后端合并在一个组件时，可显式让 `frontend` 与 `backend` 指向同一 `service_id`。
 - `app_id` 和 `service_id` 在控制台的应用和组件页面 URL 里能看到，也可以用 rainbond MCP 的 `rainbond_get_team_apps` 和 `rainbond_query_components` 查到。
 - `market_id` 是**测试环境**里绑定的市场 ID，用 `rainbond_query_cloud_markets` 查询。这个市场需要有 Write 权限。
 - `store_app_id` 是市场里所选架构对应插件应用的 app_key（来自市场只读查询）。例如流水线的 ARM64 条目与 amd64 条目分别配置，新版本只挂在本次所选条目下。

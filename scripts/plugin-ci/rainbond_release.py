@@ -168,6 +168,14 @@ def load_target(plugin):
         for role, service_id in components.items()
     ):
         raise RainbondError(f"staging target for {plugin} needs a components object mapping roles to service IDs")
+    if "plugin_views" in target:
+        views = target["plugin_views"]
+        if (not isinstance(views, list) or
+                any(not isinstance(view, str) or view not in {"Platform", "Team", "Application", "Component"}
+                    for view in views) or len(set(views)) != len(views)):
+            raise RainbondError(f"staging target for {plugin} needs a unique valid plugin_views list")
+        if views and not components.get("frontend"):
+            raise RainbondError(f"staging target for {plugin} needs a frontend component for nonempty plugin_views")
     return target
 
 
@@ -606,22 +614,25 @@ def wait_for_share_events(client, ctx, share_id, deadline, sleep=time.sleep):
 
 
 def platform_plugin_config(client, plugin, target, ctx):
-    """Preserve the installed plugin's views and bind its actual frontend name."""
+    """Use configured views when provided and bind the actual frontend name."""
     plugin_id = target.get("platform_plugin_id") or plugin
     items = client.call("rainbond_list_platform_plugins", {"region_name": ctx["region_name"]}).get("items") or []
     installed = next((item for item in items if item.get("plugin_id") == plugin_id
                       and item.get("installed") and item.get("app_id") == ctx["app_id"]), None)
     if not installed:
         raise RainbondError(f"cannot resolve installed platform plugin {plugin_id} for app {ctx['app_id']}")
-    views = installed.get("plugin_views") or []
-    if not isinstance(views, list) or any(v not in {"Platform", "Team", "Application", "Component"} for v in views):
+    views = target["plugin_views"] if "plugin_views" in target else installed.get("plugin_views")
+    frontend_id = target["components"].get("frontend")
+    if views is None and "plugin_views" not in target:
+        if frontend_id:
+            raise RainbondError(f"cannot resolve injection positions for platform plugin {plugin_id}")
+        views = []
+    if not isinstance(views, list) or any(not isinstance(v, str) or v not in {"Platform", "Team", "Application", "Component"}
+                                          for v in views):
         raise RainbondError(f"invalid injection positions for platform plugin {plugin_id}")
     name = target["market"]["app_name"]
-    frontend_id = target["components"].get("frontend")
     frontend_name = ""
     if frontend_id:
-        if installed.get("plugin_views") is None:
-            raise RainbondError(f"cannot resolve injection positions for platform plugin {plugin_id}")
         frontend_name = client.call("rainbond_get_component_detail", {
             **ctx, "service_id": frontend_id,
         }).get("service_cname") or ""
@@ -638,10 +649,10 @@ def platform_plugin_config(client, plugin, target, ctx):
         "plugin_name": installed.get("plugin_name") if installed.get("plugin_name") not in (None, "", plugin_id) else name,
         "plugin_type": plugin_type,
         "frontend_component": frontend_name,
-        "entry_path": installed.get("entry_path") or ("/static/main.js" if frontend_id else ""),
-        "inject_position": views,
-        "menu_title": installed.get("menu_title") or (name if views else ""),
-        "route_path": installed.get("route_path") or (f"/plugins/{plugin_id}" if views else ""),
+        "entry_path": (installed.get("entry_path") or "/static/main.js") if frontend_id else "",
+        "inject_position": list(views),
+        "menu_title": (installed.get("menu_title") or (name if views else "")) if frontend_id else "",
+        "route_path": (installed.get("route_path") or (f"/plugins/{plugin_id}" if views else "")) if frontend_id else "",
     }
 
 
