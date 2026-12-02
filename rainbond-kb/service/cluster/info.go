@@ -39,6 +39,8 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 	}
 	secretName := clusterAdapter.Coordinator.GetSecretName(cluster.Name)
 	info := model.ConnectInfo{}
+	timeoutCtx, cancel := context.WithTimeout(ctx, 80*time.Second)
+	defer cancel()
 	if p, additional := engine.Profiles[dbType]; additional {
 		info.Host = fmt.Sprintf("%s-%s-headless.%s.svc", cluster.Name, p.Component, cluster.Namespace)
 		info.Ports = append([]engine.Port(nil), p.Ports...)
@@ -59,20 +61,38 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 			return []model.ConnectInfo{info}, nil
 		}
 		// Prefer an actual client Service; service names differ across Addons.
-		var services corev1.ServiceList
-		if err := s.client.List(ctx, &services, client.InNamespace(cluster.Namespace), client.MatchingLabels{"app.kubernetes.io/instance": cluster.Name, "apps.kubeblocks.io/component-name": p.Component}); err != nil {
-			return nil, fmt.Errorf("list connection services: %w", err)
-		}
-		for _, svc := range services.Items {
-			if svc.Spec.ClusterIP == corev1.ClusterIPNone || strings.Contains(svc.Name, "readonly") || strings.HasSuffix(svc.Name, "-ro") {
-				continue
+		selectService := func(ctx context.Context) (bool, error) {
+			var services corev1.ServiceList
+			if err := s.client.List(ctx, &services, client.InNamespace(cluster.Namespace), client.MatchingLabels{"app.kubernetes.io/instance": cluster.Name, "apps.kubeblocks.io/component-name": p.Component}); err != nil {
+				return false, fmt.Errorf("list connection services: %w", err)
 			}
-			for _, port := range svc.Spec.Ports {
-				if int(port.Port) == p.Ports[0].Port {
-					info.Host = fmt.Sprintf("%s.%s.svc", svc.Name, cluster.Namespace)
-					break
+			for _, svc := range services.Items {
+				if svc.Spec.ClusterIP == corev1.ClusterIPNone || strings.Contains(svc.Name, "readonly") || strings.HasSuffix(svc.Name, "-ro") {
+					continue
+				}
+				// MongoDB's default Service selects all replica-set members.
+				// Wait for its writable Service before exporting a connection host.
+				if dbType == "mongodb" && svc.Spec.Selector["kubeblocks.io/role"] != "primary" {
+					continue
+				}
+				for _, port := range svc.Spec.Ports {
+					if int(port.Port) == p.Ports[0].Port {
+						info.Host = fmt.Sprintf("%s.%s.svc", svc.Name, cluster.Namespace)
+						if dbType == "mongodb" {
+							return true, nil
+						}
+						break
+					}
 				}
 			}
+			return dbType != "mongodb", nil
+		}
+		if dbType == "mongodb" {
+			if err := wait.PollUntilContextCancel(timeoutCtx, 2*time.Second, true, selectService); err != nil {
+				return nil, fmt.Errorf("wait for writable MongoDB service: %w", err)
+			}
+		} else if _, err := selectService(ctx); err != nil {
+			return nil, err
 		}
 		if info.AuthType == "none" {
 			return []model.ConnectInfo{info}, nil
@@ -80,8 +100,6 @@ func (s *Service) GetConnectInfo(ctx context.Context, rbd model.RBDService) ([]m
 	}
 
 	secret := &corev1.Secret{}
-	timeoutCtx, cancel := context.WithTimeout(ctx, 80*time.Second)
-	defer cancel()
 	err = wait.PollUntilContextCancel(timeoutCtx, 2*time.Second, true, func(ctx context.Context) (bool, error) {
 		err := s.client.Get(ctx, client.ObjectKey{
 			Name:      secretName,
