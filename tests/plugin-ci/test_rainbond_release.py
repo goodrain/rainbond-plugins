@@ -235,6 +235,19 @@ class ArchitectureTargetTest(unittest.TestCase):
                 with self.assertRaisesRegex(rainbond_release.RainbondError, "market.*architecture"):
                     rainbond_release.market_versions(client, market, "market")
 
+    def test_new_arm_sku_ignores_empty_csv_architecture_entries(self):
+        market = {"store_app_id": "new-arm-sku", "app_name": "ARM plugin", "arch": "arm64"}
+        for declared in (",arm64", "arm64,", ", arm64, "):
+            with self.subTest(declared=declared):
+                versions = {"app_model": {"arch": declared}, "items": [{"version": "1.1.0"}]}
+                server = FakeServer({"rainbond_query_enterprises": {"items": [{"enterprise_id": "ent"}]},
+                                     "rainbond_query_app_model_versions": versions})
+                client = rainbond_release.McpClient("http://arm-staging", "unused", opener=server)
+                self.assertEqual(rainbond_release.market_versions(client, market, "market"), ["1.1.0"])
+                versions["app_model"]["arch"] = ",amd64,arm64,"
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "market app architecture"):
+                    rainbond_release.market_versions(client, market, "market")
+
     def test_legacy_nonplugin_arm_sku_uses_nested_model_versions(self):
         market = {"store_app_id": "74a01c36beab4fa0aa45de4925587ae7", "app_name": "流水线-ARM64", "arch": "arm64"}
         versions = {"items": [{"version": "2.0"}, {"version": "1.0"}],

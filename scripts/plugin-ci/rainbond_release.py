@@ -262,7 +262,8 @@ def staging_context(target):
 
 def require_architecture(value, architecture, description):
     if isinstance(value, str):
-        values = set(re.split(r"[,&]", value))
+        # The market can prepend a comma when adding an app's first architecture.
+        values = {item.strip() for item in re.split(r"[,&]", value) if item.strip()}
     elif isinstance(value, list) and all(isinstance(item, str) for item in value):
         values = set(value)
     else:
