@@ -1,8 +1,21 @@
 interface PluginRuntime {
   regionName?: string;
+  enterpriseId?: string;
 }
 
 let regionName = '';
+let enterpriseId = '';
+
+export function getPluginRuntime() {
+  return { regionName, enterpriseId };
+}
+
+export interface ConsoleEnvelope<T = Record<string, unknown>> {
+  code: number;
+  msg?: string;
+  msg_show?: string;
+  data: T;
+}
 
 export class OperationOutcomeUnknownError extends Error {
   readonly outcomeUnknown = true;
@@ -28,6 +41,9 @@ export function configurePluginRuntime(runtime: PluginRuntime) {
     throw new Error('插件集群信息无效');
   }
   regionName = region;
+  const enterprise = runtime.enterpriseId || '';
+  if (enterprise && !/^[A-Za-z0-9_-]{1,64}$/.test(enterprise)) throw new Error('插件企业信息无效');
+  enterpriseId = enterprise;
 }
 
 function requestUrl(path: string) {
@@ -48,8 +64,8 @@ function statusError(status: number) {
   return new Error(`流水线服务请求失败（HTTP ${status}）`);
 }
 
-async function request<T>(path: string, init: RequestInit, consume: (response: Response) => Promise<T>): Promise<T> {
-  const url = requestUrl(path);
+async function request<T>(url: string, init: RequestInit, consume: (response: Response) => Promise<T>, readOnly = false): Promise<T> {
+  const writeOperation = !readOnly && isWrite(init);
   const headers = new Headers(init.headers);
   headers.delete('Authorization');
   headers.set('Accept', 'application/json, text/yaml');
@@ -66,7 +82,7 @@ async function request<T>(path: string, init: RequestInit, consume: (response: R
     // sufficient. Host props and tokens are never copied into the iframe.
     const response = await fetch(url, { ...init, headers, credentials: 'same-origin', signal: controller.signal });
     if (!response.ok) {
-      if (isWrite(init) && response.status >= 500) throw new OperationOutcomeUnknownError();
+      if (writeOperation && response.status >= 500) throw new OperationOutcomeUnknownError();
       if (response.status === 400 || response.status === 422) {
         const validation = await response.json().catch(() => null);
         if (typeof validation?.message === 'string') throw new Error(validation.message);
@@ -79,7 +95,7 @@ async function request<T>(path: string, init: RequestInit, consume: (response: R
     return await consume(response);
   } catch (error) {
     if (error instanceof OperationOutcomeUnknownError) throw error;
-    if (isWrite(init) && (controller.signal.aborted || error instanceof TypeError || error instanceof InvalidResponseError)) {
+    if (writeOperation && (controller.signal.aborted || error instanceof TypeError || error instanceof InvalidResponseError)) {
       throw new OperationOutcomeUnknownError();
     }
     if (controller.signal.aborted && !init.signal?.aborted) throw new Error('流水线请求超时，请稍后重试');
@@ -92,7 +108,7 @@ async function request<T>(path: string, init: RequestInit, consume: (response: R
 }
 
 export async function pluginRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  return request(path, init || {}, async response => {
+  return request(requestUrl(path), init || {}, async response => {
     let payload: { code?: number; message?: string; data?: T };
     try { payload = await response.json(); } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -113,5 +129,49 @@ export async function pluginRequest<T>(path: string, init?: RequestInit): Promis
 }
 
 export async function pluginRequestText(path: string, init?: RequestInit): Promise<string> {
-  return request(path, init || {}, response => response.text());
+  return request(requestUrl(path), init || {}, response => response.text());
+}
+
+export async function consoleRequest<T = Record<string, unknown>>(
+  path: string, options: { signal?: AbortSignal } = {},
+): Promise<ConsoleEnvelope<T>> {
+  if (!enterpriseId) throw new Error('未获取到当前企业，无法加载选择列表');
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { throw new Error('选择列表请求路径无效'); }
+  if (decoded.includes('\\') || decoded.includes('//') || decoded.split(/[/?#]/).some(value => value === '.' || value === '..')) {
+    throw new Error('选择列表请求路径无效');
+  }
+  const pathname = path.split('?')[0];
+  const enterprisePrefix = `/console/enterprise/${encodeURIComponent(enterpriseId)}/`;
+  const enterpriseRead = pathname.startsWith(enterprisePrefix) &&
+    /^(teams|regions|apps|app-models|app-model\/[A-Za-z0-9_-]+|cloud\/markets(?:\/[^/]+\/app-models(?:\/[A-Za-z0-9_-]+\/versions)?)?|team\/[A-Za-z0-9_-]+\/app\/\d+\/domain)$/.test(pathname.slice(enterprisePrefix.length));
+  const teamRead = /^\/console\/teams\/[A-Za-z0-9_-]+\/(arch|region\/query|overview\/groups|groups(?:\/\d+\/gateway)?|regions\/[A-Za-z0-9_-]+\/apps)$/.test(pathname);
+  const gatewayRead = /^\/console\/api-gateway\/v1\/[A-Za-z0-9_-]+\/routes\/http$/.test(pathname);
+  if (!enterpriseRead && !teamRead && !gatewayRead) throw new Error('选择列表请求路径不属于当前企业的只读范围');
+  return request(path, { signal: options.signal, method: 'GET', headers: { 'X-Region-Name': regionName } }, async response => {
+    let payload: ConsoleEnvelope<T>;
+    try { payload = await response.json(); } catch { throw new Error('选择列表响应格式无效'); }
+    if (!payload || payload.code !== 200 || !('data' in payload)) {
+      throw new Error(payload?.msg_show || '无法加载选择列表');
+    }
+    return payload;
+  });
+}
+
+// These two existing endpoints use POST to query the configured directory.
+// Limit the exception to exact read endpoints; arbitrary plugin writes still
+// use pluginRequest and retain its unknown-outcome protection.
+export async function pluginLookupRequest<T>(path: string, body: unknown, options: { signal?: AbortSignal } = {}): Promise<T> {
+  if (!['/api/v1/lark/departments', '/api/v1/lark/departments/employees'].includes(path)) {
+    throw new Error('通讯录查询路径无效');
+  }
+  return request(requestUrl(path), {
+    signal: options.signal, method: 'POST', body: JSON.stringify(body),
+  }, async response => {
+    const payload = await response.json();
+    if (!payload || ![0, 200].includes(payload.code) || !('data' in payload)) {
+      throw new Error('无法加载飞书通讯录，请检查集成配置');
+    }
+    return payload.data as T;
+  }, true);
 }

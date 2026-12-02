@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -36,9 +37,10 @@ type DeployConfig struct {
 	RegionName string `json:"region_name"` // 集群名称
 
 	// 请求参数
-	AppName          string `json:"app_name"`           // 应用 ID
-	TemplateID       string `json:"template_id"`        // 模板 ID
-	InstallFromCloud bool   `json:"install_from_cloud"` // 是否从云端市场安装
+	AppName          string `json:"app_name"`              // 应用 ID
+	TemplateID       string `json:"template_id"`           // 模板 ID
+	InstallFromCloud bool   `json:"install_from_cloud"`    // 是否从云端市场安装
+	MarketName       string `json:"market_name,omitempty"` // 云端市场名称
 
 	// 从环境变量读取（由 Operator 传递给 Job）
 	apiBaseURL string // 内部使用，从 RAINBOND_API_URL 环境变量读取
@@ -50,6 +52,7 @@ type SmartDeployRequest struct {
 	AppName          string `json:"app_name"`
 	TemplateID       string `json:"template_id"`
 	InstallFromCloud bool   `json:"install_from_cloud"`
+	MarketName       string `json:"market_name,omitempty"`
 }
 
 // SmartDeployResponse Rainbond 智能部署响应
@@ -106,6 +109,7 @@ func (e *DeployExecutor) parseConfig(config map[string]interface{}) (*DeployConf
 	if err := json.Unmarshal(configJSON, &deployConfig); err != nil {
 		return nil, err
 	}
+	deployConfig.MarketName = strings.TrimSpace(deployConfig.MarketName)
 
 	// 从环境变量读取 API 配置
 	deployConfig.apiBaseURL = os.Getenv("RAINBOND_API_URL")
@@ -137,6 +141,15 @@ func (e *DeployExecutor) validateConfig(config *DeployConfig) error {
 	if config.TemplateID == "" {
 		return fmt.Errorf("template_id is required")
 	}
+	// Console chooses local/cloud templates by market_name. Never let an
+	// incomplete cloud task fall back to a same-ID local template, or let a
+	// stale market name turn an explicitly local task into a cloud request.
+	if config.InstallFromCloud && config.MarketName == "" {
+		return fmt.Errorf("market_name is required when install_from_cloud is true")
+	}
+	if !config.InstallFromCloud && config.MarketName != "" {
+		return fmt.Errorf("market_name must be empty when install_from_cloud is false")
+	}
 
 	return nil
 }
@@ -156,6 +169,7 @@ func (e *DeployExecutor) smartDeploy(ctx context.Context, config *DeployConfig) 
 		TemplateID: config.TemplateID,
 
 		InstallFromCloud: config.InstallFromCloud,
+		MarketName:       config.MarketName,
 	}
 
 	reqData, err := json.Marshal(reqBody)

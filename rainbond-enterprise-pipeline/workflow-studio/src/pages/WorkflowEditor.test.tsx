@@ -7,6 +7,11 @@ import WorkflowEditor from './WorkflowEditor';
 
 const api = vi.hoisted(() => ({ getWorkflow: vi.fn(), saveWorkflow: vi.fn(), executeWorkflow: vi.fn() }));
 vi.mock('@/lib/pipeline-api', () => api);
+vi.mock('@/lib/pipeline-metadata', () => ({
+  loadTeams: vi.fn(async () => []),
+  loadTemplates: vi.fn(async () => [{ id: 'existing-template', key: 'local:existing-template', name: '已有应用模版', defaultAppName: '已有应用', installFromCloud: false, versions: ['1.0'] }]),
+  loadApplications: vi.fn(async () => []), loadDomains: vi.fn(async () => []), loadApprovers: vi.fn(async () => []),
+}));
 vi.mock('@/components/layout/AppLayout', () => ({ AppLayout: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
 vi.mock('@/components/workflow/editor/FlowCanvas', () => ({ FlowCanvas: ({ onTaskSelect }: { onTaskSelect: (stageId: string, taskId: string) => void }) => <div>画布<button onClick={() => onTaskSelect('s1', 'task-actual')}>选择任务</button></div> }));
 
@@ -172,11 +177,11 @@ describe('real workflow editor', () => {
     await screen.findByDisplayValue('真实流水线');
     fireEvent.click(screen.getByRole('button', { name: '选择任务' }));
     expect(screen.getByLabelText('任务名称')).toHaveValue('真正的任务名称');
-    fireEvent.change(screen.getByLabelText('团队 ID'), { target: { value: 'updated-team' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '应用名称' }), { target: { value: 'updated-app' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(api.saveWorkflow).toHaveBeenCalledTimes(1));
     expect(api.saveWorkflow.mock.calls[0][0].stages[0].tasks[0]).toMatchObject({
-      name: '真正的任务名称', config: { taskName: '旧额外字段', team_id: 'updated-team', template_id: 'actual-template' },
+      name: '真正的任务名称', config: { taskName: '旧额外字段', team_id: 'actual-team', template_id: 'actual-template', app_name: 'updated-app' },
     });
     await waitFor(() => expect(screen.queryByLabelText('任务名称')).not.toBeInTheDocument());
   });

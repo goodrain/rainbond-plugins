@@ -11,6 +11,14 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { PartialTemplateCatalogError, loadTemplates, type TemplateOption } from '@/lib/pipeline-metadata';
 import type { WorkflowConfig, WorkflowTrigger, TriggerType } from '@/types/workflow';
 
 interface TriggerConfigDialogProps {
@@ -36,37 +44,44 @@ export function TriggerConfigDialog({
   onSave,
 }: TriggerConfigDialogProps) {
   const [config, setConfig] = useState<WorkflowConfig>({});
-  const [enabled, setEnabled] = useState(true);
+  const [templates, setTemplates] = useState<TemplateOption[]>([]);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [templateError, setTemplateError] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (trigger) {
       setConfig(trigger.config || {});
-      setEnabled(trigger.enabled);
       setError('');
     }
   }, [trigger]);
 
+  useEffect(() => {
+    if (!open || trigger?.type !== 'template_version') return;
+    const controller = new AbortController();
+    setLoadingTemplates(true); setTemplateError('');
+    void loadTemplates({ signal: controller.signal }).then(value => { if (!controller.signal.aborted) setTemplates(value); })
+      .catch(reason => {
+        if (controller.signal.aborted) return;
+        if (reason instanceof PartialTemplateCatalogError) setTemplates(reason.availableTemplates);
+        setTemplateError(reason instanceof Error ? reason.message : '无法加载应用模版');
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoadingTemplates(false); });
+    return () => controller.abort();
+  }, [open, trigger?.type]);
+
   if (!trigger) return null;
+  const selectedTemplate = templates.find(item => item.id === config.templateId && (!config.market_name || item.marketName === config.market_name));
 
   const handleSave = () => {
-    if (enabled && trigger.type === 'schedule' && (typeof config.cron !== 'string' || ![5, 6].includes(config.cron.trim().split(/\s+/).length))) {
-      setError('请输入五段或包含秒的六段 Cron 表达式');
-      return;
-    }
-    if (enabled && trigger.type === 'template_version' && (typeof config.templateId !== 'string' || !config.templateId.trim())) {
-      setError('请输入真实的应用模板 ID');
-      return;
-    }
+    if (trigger.enabled && trigger.type === 'schedule' && (typeof config.cron !== 'string' || ![5, 6].includes(config.cron.trim().split(/\s+/).length))) { setError('请输入五段或包含秒的六段 Cron 表达式'); return; }
+    if (trigger.enabled && trigger.type === 'template_version' && (typeof config.templateId !== 'string' || !config.templateId.trim())) { setError('请选择要监听的应用模版'); return; }
     onSave({
       ...trigger,
-      enabled,
       config,
     });
     onOpenChange(false);
   };
-
-  const cronValue = typeof config.cron === 'string' ? config.cron : '';
 
   const renderScheduleConfig = () => (
     <div className="space-y-4">
@@ -91,7 +106,7 @@ export function TriggerConfigDialog({
         <Input
           id="cron"
           placeholder="0 0 * * *"
-          value={cronValue}
+          value={typeof config.cron === 'string' ? config.cron : ''}
           onChange={(e) => setConfig({ ...config, cron: e.target.value })}
           className="font-mono"
         />
@@ -100,11 +115,11 @@ export function TriggerConfigDialog({
         </p>
       </div>
 
-      {cronValue && (
+      {typeof config.cron === 'string' && config.cron && (
         <div className="p-3 bg-muted/50 rounded-lg">
           <p className="text-sm text-muted-foreground">
             <span className="font-medium text-foreground">当前设置: </span>
-            {describeCron(cronValue)}
+            {describeCron(config.cron)}
           </p>
         </div>
       )}
@@ -114,19 +129,48 @@ export function TriggerConfigDialog({
   const renderTemplateVersionConfig = () => (
     <div className="space-y-4">
       <div className="space-y-2">
-        <Label htmlFor="template">应用模板 ID</Label>
-        <Input
-          id="template"
-          value={typeof config.templateId === 'string' ? config.templateId : ''}
-          onChange={(event) => setConfig({ ...config, templateId: event.target.value })}
-          placeholder="填写要监听的真实应用模板 ID"
-        />
+        <Label htmlFor="template">选择模版</Label>
+        <Select
+          value={selectedTemplate?.key || config.templateId || ''}
+          onValueChange={(value) => {
+            const template = templates.find((item) => item.key === value);
+            if (!template) return;
+            setConfig({
+              ...config,
+              templateId: template.id,
+              market_name: template.marketName || '',
+              install_from_cloud: template.installFromCloud,
+              templateName: template?.name || '',
+            });
+          }}
+        >
+          <SelectTrigger aria-label="选择模版" disabled={loadingTemplates}>
+            <SelectValue placeholder="选择要监听的模版" />
+          </SelectTrigger>
+          <SelectContent>
+            {config.templateId && !selectedTemplate && <SelectItem value={config.templateId}>{config.templateName || '已保存的应用模版'}</SelectItem>}
+            {!templates.length && <p className="px-2 py-2 text-sm text-muted-foreground">{loadingTemplates ? '正在加载应用模版…' : templateError || '暂无可用的应用模版'}</p>}
+            {templates.map((template) => (
+              <SelectItem key={template.key} value={template.key}>
+                {template.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <p className="text-xs text-muted-foreground">
           当选择的模版发布新版本时，将自动触发此流水线
         </p>
       </div>
 
-
+      {templateError && <p role="alert" className="text-sm text-destructive">{templateError}</p>}
+      {config.templateId && (
+        <div className="p-3 bg-muted/50 rounded-lg">
+          <p className="text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">已选择: </span>
+            {config.templateName}
+          </p>
+        </div>
+      )}
     </div>
   );
 
@@ -182,13 +226,12 @@ export function TriggerConfigDialog({
           </div>
         </DialogHeader>
 
-        <div className="py-4 space-y-4">
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />启用触发器</label>
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <div className="py-4">
           {trigger.type === 'schedule' && renderScheduleConfig()}
           {trigger.type === 'template_version' && renderTemplateVersionConfig()}
         </div>
 
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             取消

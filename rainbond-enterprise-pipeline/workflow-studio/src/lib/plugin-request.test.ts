@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configurePluginRuntime, pluginRequest, pluginRequestText, OperationOutcomeUnknownError } from './plugin-request';
+import { configurePluginRuntime, getPluginRuntime, consoleRequest, pluginLookupRequest, pluginRequest, pluginRequestText, OperationOutcomeUnknownError } from './plugin-request';
 
 const fetchMock = vi.fn();
 const response = (body: unknown, status = 200) => ({
@@ -16,6 +16,63 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe('plugin requests through the Console', () => {
+  it('reads selector data from the current enterprise without copying credentials', async () => {
+    configurePluginRuntime({ regionName: 'arm-test', enterpriseId: 'current-enterprise' });
+    fetchMock.mockResolvedValue(response({ code: 200, data: { list: [{ team_id: 'team-1', team_alias: '真实团队' }] } }));
+    const result = await consoleRequest<{ list: unknown[] }>('/console/enterprise/current-enterprise/teams');
+    expect(result.data.list).toHaveLength(1);
+    expect(getPluginRuntime()).toEqual({ regionName: 'arm-test', enterpriseId: 'current-enterprise' });
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toBe('/console/enterprise/current-enterprise/teams');
+    expect(options.method).toBe('GET');
+    expect(options.credentials).toBe('same-origin');
+    expect(new Headers(options.headers).has('Authorization')).toBe(false);
+  });
+
+  it.each([
+    '/console/enterprise/another-enterprise/teams',
+    '/console/enterprise/current-enterprise/settings',
+    '/console/enterprise/current-enterprise/../users',
+    'https://example.com/console/enterprise/current-enterprise/teams',
+  ])('rejects selector request outside the read scope: %s', async path => {
+    configurePluginRuntime({ regionName: 'arm-test', enterpriseId: 'current-enterprise' });
+    await expect(consoleRequest(path)).rejects.toThrow(/路径|企业/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('never invents an enterprise for an older host', async () => {
+    configurePluginRuntime({ regionName: 'arm-test' });
+    await expect(consoleRequest('/console/enterprise/current-enterprise/teams')).rejects.toThrow(/企业/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a selector permission error instead of generating sample choices', async () => {
+    configurePluginRuntime({ regionName: 'arm-test', enterpriseId: 'current-enterprise' });
+    fetchMock.mockResolvedValue(response({ code: 403, msg_show: '无权访问目标团队' }));
+    await expect(consoleRequest('/console/enterprise/current-enterprise/teams')).rejects.toThrow('无权访问目标团队');
+  });
+
+  it('reads the existing directory endpoints with their real code-zero envelope', async () => {
+    fetchMock.mockResolvedValue(response({ code: 0, data: { employees: [{ user_id: 'person-1' }] } }));
+    await expect(pluginLookupRequest('/api/v1/lark/departments/employees', { department_id: 'dept-1' }))
+      .resolves.toEqual({ employees: [{ user_id: 'person-1' }] });
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ department_id: 'dept-1' });
+  });
+
+  it('cannot use the directory lookup to bypass write handling', async () => {
+    await expect(pluginLookupRequest('/api/v1/workflows/templates/id/execute', {})).rejects.toThrow(/路径/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('treats a failed directory query as a read error and keeps real writes guarded', async () => {
+    fetchMock.mockResolvedValue(response({}, 500));
+    try { await pluginLookupRequest('/api/v1/lark/departments', {}); } catch (error) {
+      expect(error).not.toBeInstanceOf(OperationOutcomeUnknownError);
+      expect((error as Error).message).toContain('500');
+    }
+  });
+
   it('uses the selected region and existing session without forwarding a token', async () => {
     fetchMock.mockResolvedValue(response({ code: 200, data: { items: [] } }));
     await expect(pluginRequest('/api/v1/workflows/templates')).resolves.toEqual({ items: [] });
