@@ -1,9 +1,20 @@
+import { Children, isValidElement, type ReactNode } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TriggerConfigDialog } from './TriggerConfigDialog';
 import type { WorkflowTrigger } from '@/types/workflow';
 
-afterEach(cleanup);
+const { loadTemplates, PartialTemplateCatalogError } = vi.hoisted(() => ({ loadTemplates: vi.fn(), PartialTemplateCatalogError: class extends Error { constructor(message: string, public availableTemplates: unknown[]) { super(message); } } }));
+vi.mock('@/lib/pipeline-metadata', () => ({ loadTemplates, PartialTemplateCatalogError }));
+vi.mock('@/components/ui/select', () => ({
+  Select: ({ children, value, onValueChange }: { children: ReactNode; value: string; onValueChange: (value: string) => void }) => {
+    const parts = Children.toArray(children).filter(isValidElement) as React.ReactElement<{ 'aria-label'?: string; children?: ReactNode }>[];
+    const trigger = parts.find(part => part.props['aria-label']);
+    const options = parts.flatMap(part => Children.toArray(part.props.children)).filter(isValidElement) as React.ReactElement<{ value?: string; children?: ReactNode }>[];
+    return <select aria-label={trigger?.props['aria-label']} value={value} onChange={event => onValueChange(event.target.value)}><option value="">请选择</option>{options.filter(part => part.props.value).map(part => <option key={part.props.value} value={part.props.value}>{part.props.children}</option>)}</select>;
+  }, SelectTrigger: () => null, SelectValue: () => null, SelectContent: () => null, SelectItem: () => null,
+}));
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const trigger = (cron: string, enabled = true): WorkflowTrigger => ({ id: 'schedule-real', type: 'schedule', name: '定时', enabled, config: { cron } });
 
 describe('schedule trigger format compatibility', () => {
@@ -13,6 +24,28 @@ describe('schedule trigger format compatibility', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ config: { cron } }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+
+  it('restores the original template selector with real source identity and retains unknown trigger fields', async () => {
+    loadTemplates.mockResolvedValue([{ id: 'real-template', key: 'cloud:enterprise:real-template', name: '真实模版', defaultAppName: '实际应用', installFromCloud: true, marketName: 'enterprise', versions: [] }]);
+    const save = vi.fn();
+    render(<TriggerConfigDialog open trigger={{ id: 'version-trigger', type: 'template_version', enabled: true, name: '模版版本', config: { untouched: true } }} onOpenChange={vi.fn()} onSave={save} />);
+    await screen.findByRole('option', { name: '真实模版' });
+    expect(screen.queryByLabelText('应用模板 ID')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '选择模版' }), { target: { value: 'cloud:enterprise:real-template' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ config: { untouched: true, templateId: 'real-template', templateName: '真实模版', market_name: 'enterprise', install_from_cloud: true } }));
+  });
+
+  it('retains saved template choice when the catalog read fails', async () => {
+    loadTemplates.mockRejectedValue(new Error('模版列表暂时不可用'));
+    const save = vi.fn();
+    render(<TriggerConfigDialog open trigger={{ id: 'version-trigger', type: 'template_version', enabled: true, name: '模版版本', config: { templateId: 'saved-id', templateName: '已有模版' } }} onOpenChange={vi.fn()} onSave={save} />);
+    await screen.findByRole('alert');
+    expect(screen.getByRole('option', { name: '已有模版' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ config: { templateId: 'saved-id', templateName: '已有模版' } }));
   });
 
   it('blocks clearly incomplete enabled schedules but allows an empty disabled draft', () => {

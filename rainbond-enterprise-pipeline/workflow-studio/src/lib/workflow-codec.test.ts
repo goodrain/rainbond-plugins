@@ -48,6 +48,46 @@ describe('workflow API codec', () => {
     expect(() => encodeWorkflow(workflow)).toThrow(/任务名称/);
   });
 
+  it('keeps the original gray-task reference selector working after save and reordering', () => {
+    const workflow = decodeWorkflow(template);
+    const first = workflow.stages[0].tasks[0];
+    const follow = { id: 'temporary-follow', name: '后续灰度', type: 'canary' as const,
+      config: { referenceTaskId: first.id, referenceTaskName: first.name, taskType: 'subsequent' as const, extension: 'keep' } };
+    workflow.stages[0].tasks = [follow, ...workflow.stages[0].tasks];
+    const payload = encodeWorkflow(workflow);
+    expect(payload.stages[0].tasks[0].config).toMatchObject({ referenceTaskId: 'task-0-1', referenceTaskName: first.name, extension: 'keep' });
+    const saved = decodeWorkflow({ ...template, stages: payload.stages });
+    expect(saved.stages[0].tasks[0].config.referenceTaskId).toBe(saved.stages[0].tasks[1].id);
+  });
+
+  it('does not guess which same-name task a legacy gray reference means', () => {
+    const workflow = decodeWorkflow(template);
+    const first = workflow.stages[0].tasks[0];
+    workflow.stages.push({ id: 'other-stage', name: '另一个阶段', taskLayout: 'serial', tasks: [{ ...first, id: 'duplicate-first' }] });
+    workflow.stages[0].tasks.push({ id: 'follow', name: '后续', type: 'canary', config: { referenceTaskName: first.name } });
+    expect(() => encodeWorkflow(workflow)).toThrow(/引用/);
+  });
+
+  it('does not let a stale reference change an explicitly selected first gray task', () => {
+    const workflow = decodeWorkflow(template);
+    const source = workflow.stages[0].tasks[0];
+    workflow.stages[0].tasks.push({ id: 'new-first', name: '新的首次灰度', type: 'canary',
+      config: { taskType: 'first', canaryType: 'first', team_id: 'new-team', app_id: 20,
+        referenceTaskId: source.id, referenceTaskName: source.name } });
+    const config = encodeWorkflow(workflow).stages[0].tasks[2].config;
+    expect(config).toMatchObject({ taskType: 'first', team_id: 'new-team', app_id: 20 });
+    expect(config.referenceTaskId).toBeUndefined();
+  });
+
+  it('prefers the executor task type when a legacy display alias is stale', () => {
+    const workflow = decodeWorkflow(template);
+    const source = workflow.stages[0].tasks[0];
+    workflow.stages[0].tasks.push({ id: 'follow', name: '后续灰度', type: 'canary',
+      config: { taskType: 'subsequent', canaryType: 'first', referenceTaskId: source.id } });
+    const config = encodeWorkflow(workflow).stages[0].tasks[2].config;
+    expect(config).toMatchObject({ taskType: 'subsequent', team_id: 'team-id', app_id: 8 });
+  });
+
   it('maps live execution status onto the frozen workflow and stable task IDs', () => {
     const execution = decodeExecution({ workflowCrName: 'wf-real-123', phase: 'Running', triggerType: 'schedule',
       triggeredBy: 'scheduler', createdAt: '2026-12-01T09:00:00Z', startedAt: '2026-12-01T09:00:02Z',

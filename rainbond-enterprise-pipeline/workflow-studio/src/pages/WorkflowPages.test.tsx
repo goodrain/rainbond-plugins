@@ -255,24 +255,92 @@ describe('live monitor', () => {
     expect(await screen.findByText('实际执行阶段')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
-  it('downloads the actual returned logs', async () => {
+  it('prepares the complete log contents and filename on a mounted download link', async () => {
+    const logs = '服务器执行日志\n第二行：实际任务已结束\n';
+    vi.mocked(api.getWorkflowLogs).mockResolvedValue(logs);
     const create = vi.fn((_blob: Blob) => 'blob:test-logs');
     const revoke = vi.fn();
-    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
-    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revoke });
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: create, revokeObjectURL: revoke }));
+    const clickedLinks: HTMLAnchorElement[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      clickedLinks.push(this);
+      expect(this.isConnected).toBe(true);
+      expect(this.hidden).toBe(true);
+      expect(this.href).toBe('blob:test-logs');
+      expect(this.download).toBe('workflow-server-run.log');
+    });
+    const page = mount(<WorkflowMonitor />, '/workflows/server-uuid/monitor?execution=workflow-server-run', '/workflows/:id/monitor');
     try {
-      mount(<WorkflowMonitor />, '/workflows/server-uuid/monitor?execution=workflow-server-run', '/workflows/:id/monitor');
-      await screen.findByText('服务器执行日志');
+      await screen.findByText(/第二行：实际任务已结束/);
       fireEvent.click(screen.getByRole('button', { name: '下载日志' }));
-      expect(create).toHaveBeenCalledWith(expect.any(Blob));
-      expect(create.mock.calls[0][0].size).toBeGreaterThan(0);
+      expect(create).toHaveBeenCalledTimes(1);
+      const blob = create.mock.calls[0][0];
+      expect(blob).toBeInstanceOf(Blob);
+      expect(blob.type).toBe('text/plain;charset=utf-8');
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+      expect(text).toBe(logs);
       expect(click).toHaveBeenCalledTimes(1);
-      expect(revoke).toHaveBeenCalledWith('blob:test-logs');
+      expect(clickedLinks[0]?.isConnected).toBe(false);
+      expect(revoke).not.toHaveBeenCalled();
+      page.unmount();
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:test-logs');
     } finally {
+      page.unmount();
       click.mockRestore();
-      Reflect.deleteProperty(URL, 'createObjectURL');
-      Reflect.deleteProperty(URL, 'revokeObjectURL');
+      vi.unstubAllGlobals();
+    }
+  });
+  it('defers releasing a log URL and does not release it twice after expiry', async () => {
+    vi.useFakeTimers();
+    const create = vi.fn((_blob: Blob) => 'blob:deferred-log');
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: create, revokeObjectURL: revoke }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const page = mount(<WorkflowMonitor />, '/workflows/server-uuid/monitor?execution=workflow-server-run', '/workflows/:id/monitor');
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      fireEvent.click(screen.getByRole('button', { name: '下载日志' }));
+      expect(revoke).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+      expect(revoke).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:deferred-log');
+      page.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(revoke).toHaveBeenCalledTimes(1);
+    } finally {
+      page.unmount();
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+  it('releases every pending log URL and its cleanup timer when leaving the page', async () => {
+    vi.useFakeTimers();
+    const create = vi.fn((_blob: Blob) => 'blob:first-log').mockReturnValueOnce('blob:first-log').mockReturnValueOnce('blob:second-log');
+    const revoke = vi.fn();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: create, revokeObjectURL: revoke }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    const page = mount(<WorkflowMonitor />, '/workflows/server-uuid/monitor?execution=workflow-server-run', '/workflows/:id/monitor');
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      fireEvent.click(screen.getByRole('button', { name: '下载日志' }));
+      fireEvent.click(screen.getByRole('button', { name: '下载日志' }));
+      expect(click).toHaveBeenCalledTimes(2);
+      expect(revoke).not.toHaveBeenCalled();
+      page.unmount();
+      expect(revoke.mock.calls).toEqual([['blob:first-log'], ['blob:second-log']]);
+      expect(vi.getTimerCount()).toBe(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(revoke).toHaveBeenCalledTimes(2);
+    } finally {
+      page.unmount();
+      click.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
   it('aborts an old cancellation and resets controls when selecting another run', async () => {

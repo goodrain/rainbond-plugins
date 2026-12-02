@@ -136,6 +136,35 @@ export function decodeWorkflowInput(value: unknown): Required<WorkflowInput> {
 export function encodeWorkflow(workflow: WorkflowInput) {
   const name = requiredString(workflow.name, '流水线名称');
   if (name.length > 255) throw new Error('流水线名称不能超过 255 个字符');
+  const indexedTasks = (workflow.stages || []).flatMap((stage, stageIndex) => stage.tasks.map((task, taskIndex) => ({
+    task, storedId: `task-${stageIndex}-${taskIndex}`,
+  })));
+  const targetKeys = ['team_id', 'region_name', 'app_id', 'template_id', 'market_name', 'install_from_cloud', 'domain_name'];
+  const taskConfig = (task: typeof indexedTasks[number]['task'], seen = new Set<string>()): WorkflowConfig => {
+    const config = configValue(task.config);
+    if (task.type === 'canary' && (config.taskType === 'first' || (!config.taskType && config.canaryType === 'first'))) {
+      delete config.referenceTaskId;
+      delete config.referenceTaskName;
+      return config;
+    }
+    if (!['canary', 'canary-rollback'].includes(task.type) || (!config.referenceTaskId && !config.referenceTaskName)) return config;
+    if (seen.has(task.id)) throw new Error('灰度任务引用不能形成循环');
+    const byId = indexedTasks.filter(candidate => candidate.task.id === config.referenceTaskId);
+    const matches = byId.length ? byId : indexedTasks.filter(candidate => candidate.task.name === config.referenceTaskName);
+    if (matches.length !== 1 || matches[0].task.type !== 'canary' || matches[0].task.id === task.id) {
+      throw new Error('无法唯一确定引用的灰度任务，请重新选择');
+    }
+    const target = matches[0];
+    const inherited = taskConfig(target.task, new Set([...seen, task.id]));
+    for (const key of targetKeys) {
+      delete config[key];
+      if (key in inherited) config[key] = inherited[key];
+    }
+    config.referenceTaskId = target.storedId;
+    config.referenceTaskName = target.task.name;
+    if (task.type === 'canary') config.taskType = 'subsequent';
+    return config;
+  };
   return {
     name, description: workflow.description,
     stages: (workflow.stages || []).map(stage => {
@@ -147,7 +176,7 @@ export function encodeWorkflow(workflow: WorkflowInput) {
           const taskName = requiredString(task.name, '任务名称');
           if (names.has(taskName)) throw new Error('同一阶段的任务名称不能重复');
           names.add(taskName);
-          return { name: taskName, type: encodeTaskType(task.type), config: configValue(task.config) };
+          return { name: taskName, type: encodeTaskType(task.type), config: taskConfig(task) };
         }),
       };
     }),

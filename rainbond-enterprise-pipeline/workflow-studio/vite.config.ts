@@ -21,7 +21,9 @@ function rainbondPluginEntry(): Plugin {
         + 'var routeQuery=typeof location!=="undefined"?(location.hash.indexOf("?")>=0?location.hash.slice(location.hash.indexOf("?")+1):location.search):"";'
         + 'var routeRegion=typeof URLSearchParams!=="undefined"?new URLSearchParams(routeQuery).get("regionName")||"":"";'
         + 'var region=base.region_name||props.regionName||routeRegion||(props.globalUtile&&typeof props.globalUtile.getCurrRegionName==="function"?props.globalUtile.getCurrRegionName():"");'
-        + 'return React.createElement("iframe",{title:"流水线",key:region,"data-region-name":region,srcDoc:'
+        + 'var routeEnterprise=typeof location!=="undefined"?(location.hash.match(/\\/enterprise\\/([A-Za-z0-9_-]+)/)||[])[1]||"":"";'
+        + 'var enterprise=base.enterprise_id||(base.currentUser&&base.currentUser.enterprise_id)||routeEnterprise;'
+        + 'return React.createElement("iframe",{title:"流水线",key:enterprise+":"+region,"data-region-name":region,"data-enterprise-id":enterprise,srcDoc:'
         + JSON.stringify(html)
         + ',style:{width:"100%",height:"calc(100vh - 120px)",border:0}});}'
         + 'var plugin=new host.RainbondRootPagePlugin().setRootPage(PipelinePage).addOtherPage(PipelinePage);'

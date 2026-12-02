@@ -34,6 +34,18 @@ export default function WorkflowMonitor() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [logSearch, setLogSearch] = useState('');
   const cancelRequest = useRef<AbortController | null>(null);
+  const logDownloads = useRef(new Map<string, number>());
+
+  useEffect(() => {
+    const downloads = logDownloads.current;
+    return () => {
+      downloads.forEach((timer, url) => {
+        window.clearTimeout(timer);
+        URL.revokeObjectURL(url);
+      });
+      downloads.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -117,8 +129,20 @@ export default function WorkflowMonitor() {
     const link = document.createElement('a');
     link.href = url;
     link.download = `${executionId.replace(/[^a-zA-Z0-9._-]/g, '_')}.log`;
-    link.click();
-    URL.revokeObjectURL(url);
+    link.hidden = true;
+    // Browsers may consume the URL after click() returns. Keep it available
+    // briefly, then release it, or release it when this page is unmounted.
+    const timer = window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+      logDownloads.current.delete(url);
+    }, 60_000);
+    logDownloads.current.set(url, timer);
+    document.body.appendChild(link);
+    try {
+      link.click();
+    } finally {
+      link.remove();
+    }
   }
 
   return (
