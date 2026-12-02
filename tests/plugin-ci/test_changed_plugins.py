@@ -201,6 +201,31 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertFalse(components[1]["deploy"])
         self.assertEqual(components[1]["smoke_command"], "trivy --version")
 
+    def test_vm_builds_and_maps_its_standalone_virtvnc_runtime(self):
+        components = self.plan("rainbond-vm", version="1.0.4")["components"]
+        self.assertEqual([c["component"] for c in components], ["backend", "virtvnc", "frontend"])
+        runtime = components[1]
+        self.assertEqual(runtime["kind"], "runtime")
+        self.assertEqual(runtime["directory"], "rainbond-vm/runtime/virtvnc")
+        self.assertEqual(runtime["image"], f"{self.REGISTRY}/rainbond-vm-virtvnc:1.0.4")
+        self.assertEqual(runtime["smoke_command"], "kubectl version --client=true --short=true")
+        self.assertTrue(runtime["deploy"])
+        self.assertIsNone(runtime["env"])
+        self.assertEqual(runtime["fixed_version"], "")
+        matrix = changed_plugins.build_matrix(["rainbond-vm/runtime/virtvnc/Dockerfile"], CATALOG)
+        self.assertEqual([c["component"] for c in matrix["runtime"]], ["virtvnc"])
+        self.assertEqual(len(matrix["backend"]), 1)
+        self.assertEqual(len(matrix["frontend"]), 1)
+        self.assertNotIn("go_files", matrix["runtime"][0])
+
+    def test_standalone_runtime_deployment_is_explicit(self):
+        from copy import deepcopy
+        catalog = deepcopy(RUNTIMES)
+        catalog["rainbond-runtime"]["runtime_images"][0].update({"env": None, "deploy": True})
+        runtime = self.plan("rainbond-runtime", catalog=catalog)["components"][1]
+        self.assertTrue(runtime["deploy"])
+        self.assertIsNone(runtime["env"])
+
     def test_runtime_images_have_docker_checks_without_extra_go_backends(self):
         matrix = changed_plugins.build_matrix([], RUNTIMES, extra_plugins=RUNTIMES)
         self.assertEqual([c["component"] for c in matrix["backend"]], ["backend"])
@@ -218,7 +243,8 @@ class ReleasePlanTest(unittest.TestCase):
 
     def test_runtime_images_need_an_environment_target_or_explicit_build_only_mode(self):
         from copy import deepcopy
-        for updates in ({"env": None}, {"deploy": False}, {"env": {"component": "missing", "name": "SCANNER_IMAGE"}}):
+        for updates in ({"env": None}, {"deploy": False}, {"env": {"component": "missing", "name": "SCANNER_IMAGE"}},
+                        {"env": None, "deploy": None}, {"env": None, "deploy": "true"}, {"env": None, "deploy": 1}):
             catalog = deepcopy(RUNTIMES)
             catalog["rainbond-runtime"]["runtime_images"][0].update(updates)
             with self.subTest(updates=updates), self.assertRaises(ValueError):

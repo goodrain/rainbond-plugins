@@ -26,8 +26,9 @@ name, which is the key of that component in PLUGIN_STAGING_TARGETS. A backend
 with "env": {"component": C, "name": N} is not a Rainbond component of its
 own: its image is passed to component C as environment variable N (for
 example the pipeline executor image, which the operator starts as jobs).
-Docker-only task images use runtime_images and do not add Go backend checks.
-They either specify env to inject an image, or deploy=false to build only.
+Docker-only images use runtime_images and do not add Go backend checks.
+They specify env to inject an image, deploy=true for a standalone component,
+or deploy=false to build only.
 An optional version fixes the runtime tag independently of the plugin version.
 
 --release-plan prints {"plugin", "version", "components": [...]} where each
@@ -93,7 +94,7 @@ def cache_key(key, component):
 
 
 def runtime_entries(key, entry):
-    """Docker-only task images; each is injected into a backend or built only."""
+    """Docker-only images: injected, explicitly standalone, or built only."""
     backends = {item["component"] for item in backend_entries(key, entry)}
     names = backends | {"frontend"}
     result = []
@@ -122,11 +123,11 @@ def runtime_entries(key, entry):
                     not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env.get("name", "")) or
                     image.get("deploy") is False):
                 raise ValueError(f"{key}/{component} has an invalid runtime environment target")
-        elif image.get("deploy") is not False:
-            raise ValueError(f"{key}/{component} needs an environment target or deploy=false")
+        elif image.get("deploy") is not False and image.get("deploy") is not True:
+            raise ValueError(f"{key}/{component} needs an environment target or an explicit deploy boolean")
         result.append({"component": component, "directory": directory, "dockerfile": dockerfile,
                        "image_name": image["image_name"], "smoke_command": image["smoke_command"],
-                       "fixed_version": fixed_version, "env": env, "deploy": bool(env)})
+                       "fixed_version": fixed_version, "env": env, "deploy": bool(env) or image.get("deploy") is True})
     return result
 
 

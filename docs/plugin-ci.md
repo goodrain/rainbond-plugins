@@ -30,14 +30,14 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 | 下游任务镜像 | 额外的 `runtime_images` | Docker runtime，不增加 Go 后端 | 源码扫描 scanner、安全中心 Trivy wrapper |
 
 - 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
-- `runtime_images` 用于仓库内有 Docker 构建上下文的下游镜像。每项填写 `component`、`directory`、`image_name` 和 `smoke_command`；通过 `env` 引用的镜像在部署时写入宿主后端环境变量。只需构建的镜像必须明确填写 `deploy: false`，不会创建或查找虚构的 Rainbond 组件。
+- `runtime_images` 用于仓库内有 Docker 构建上下文的运行镜像。每项填写 `component`、`directory`、`image_name` 和 `smoke_command`；通过 `env` 引用的镜像在部署时写入宿主后端环境变量。VM 的 `virtvnc` 是已有独立组件，必须显式填写 `deploy: true`，并在目标 `components.virtvnc` 中映射实际组件 ID；无 `env` 又未显式声明 `deploy` 时会拒绝发版。只需构建的镜像必须明确填写 `deploy: false`，不会创建或查找虚构的 Rainbond 组件。
 - runtime 镜像默认跟随应用版本。独立固定版本通过 `version` 声明；例如安全中心 Trivy wrapper 为 `0.71.1-r1`。已有固定版本只在双架构齐全、构建上下文摘要与版本一致且 OCI 来源提交记录存在时复用；应用其他目录的提交不会使它重建或改写。上下文摘要由所选 tag 内该目录的 Git tree 和 Dockerfile 路径计算，上游来源与校验值应固定在 Dockerfile 中；上下文改变需要提升独立版本。首次构建的实际源码提交保留在 OCI revision 中，不伪装为后续应用版本的提交。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。
 - 有的镜像不是一个独立组件，而是由另一个组件引用。例如流水线的 executor 镜像由 operator 按环境变量 `EXECUTOR_IMAGE` 启动成任务。这种后端写 `"env": {"component": "operator", "name": "EXECUTOR_IMAGE"}`：测试环境部署时把新镜像写进 operator 的这个环境变量，再部署 operator。
-- 这类下游镜像仍然构建、冒烟检查并推送到统一镜像仓库，但不需要 `service_id`。快照保存宿主组件中的固定版本引用；下游镜像不会仅因为写进环境变量就被市场自动复制，安装环境需要能拉取这个统一仓库。
+- 这类通过 `env` 引用的下游镜像仍然构建、冒烟检查并推送到统一镜像仓库，但不需要 `service_id`。快照保存宿主组件中的固定版本引用；下游镜像不会仅因为写进环境变量就被市场自动复制，安装环境需要能拉取这个统一仓库。
 - 流水线前端生产构建生成单个 AMD `main.js`，命名导出 `plugin`，由现有授权镜像提供 `/static/main.js`。其中的 React 18 应用在内嵌文档中运行，使用内存路由，适配 Console 的 React 16 宿主。`npm run build:standalone` 用于原来的独立页面构建；CI 额外运行 `test:plugin` 检查单文件及导出契约。
 - 发版至少要有一个可构建组件。只有后端的插件不会生成前端镜像。
-- `smoke_command` 会以镜像的 entrypoint 运行。程序不支持 `-h` 这类立即退出的参数时，用 `test -x <二进制路径>` 检查文件存在。
+- `smoke_command` 必须填写完整可执行命令及参数，例如 `kubectl version --client=true --short=true`：CI 用第一词覆盖镜像原 `ENTRYPOINT`，其余词作为参数，不能仅填参数。`test -x <二进制路径>` 仅适用于镜像中确实包含 `test` 时；distroless 镜像应使用真实 CLI 支持的离线版本或帮助命令，不能假设存在 shell 或 `test`。
 - KubeBlocks 使用不含 Shell 的 distroless 镜像，启动依赖集群配置，目前不配置离线 `smoke_command`；Go 编译和测试、镜像构建不能替代测试环境中的运行验证。
 - 源码扫描的 `scanner` runtime 构建固定上游版本的扫描器镜像，通过 `backend.SCANNER_IMAGE` 注入；安全中心 `trivy-wrapper` runtime 仅构建，消费它的关联 ConfigMap 随应用模板冻结。新登记的 runtime 只对包含该登记的 tag 生效，补发旧 tag 不会强加新组件。
 

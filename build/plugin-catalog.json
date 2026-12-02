@@ -316,6 +316,16 @@
         "image_name": "rainbond-vm-backend",
         "smoke_command": "/bin/plugin -h"
       },
+      "runtime_images": [
+        {
+          "component": "virtvnc",
+          "directory": "rainbond-vm/runtime/virtvnc",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-vm-virtvnc",
+          "smoke_command": "kubectl version --client=true --short=true",
+          "deploy": true
+        }
+      ],
       "release": {
         "enabled": true
       }
