@@ -639,13 +639,13 @@ func reconcileCDIDefaults(obj *unstructured.Unstructured, registryDomain string)
 		changed = true
 	}
 
-	podResourceRequirements := cdiPodResourceRequirements()
-	existingPodResourceRequirements, found, err := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
+	_, found, err := unstructured.NestedMap(obj.Object, "spec", "config", "podResourceRequirements")
 	if err != nil {
 		return false, err
 	}
-	if !found || !reflect.DeepEqual(existingPodResourceRequirements, podResourceRequirements) {
-		if err := unstructured.SetNestedMap(obj.Object, podResourceRequirements, "spec", "config", "podResourceRequirements"); err != nil {
+	// Bootstrap missing resources without taking ownership of administrator tuning.
+	if !found {
+		if err := unstructured.SetNestedMap(obj.Object, cdiPodResourceRequirements(), "spec", "config", "podResourceRequirements"); err != nil {
 			return false, err
 		}
 		changed = true
