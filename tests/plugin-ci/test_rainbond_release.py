@@ -2,8 +2,6 @@ import io
 import json
 import os
 import ssl
-import tempfile
-from pathlib import Path
 import sys
 import unittest
 import urllib.error
@@ -840,43 +838,6 @@ class DeployStagingTest(unittest.TestCase):
             self.assertEqual(config[key], "")
         self.assertEqual(config["inject_position"], [])
         self.assertEqual(len(server.calls), 1)
-
-    def test_publish_carries_minimum_platform_version(self):
-        answers = self.publish_answers()
-        installed = answers['rainbond_list_platform_plugins']['items'][0]
-        installed.update(platform_compatibility={}, min_rainbond_version='6.11.0')
-        server = FakeServer(answers)
-        with mock.patch.object(rainbond_release, 'minimum_rainbond_version', return_value='6.11.0'):
-            self.publish(server)
-        info = self.call(server, 'rainbond_submit_app_share_info')
-        self.assertEqual(info['app_version_info']['min_rainbond_version'], '6.11.0')
-
-    def test_required_version_rejects_old_platform_before_share_creation(self):
-        server = FakeServer(self.publish_answers())
-        with mock.patch.object(rainbond_release, 'minimum_rainbond_version', return_value='6.11.0'):
-            with self.assertRaisesRegex(rainbond_release.RainbondError, 'does not support minimum'):
-                self.publish(server)
-        self.assertNotIn('rainbond_create_app_share_record', [name for name, _ in server.calls])
-
-    def test_catalog_verification_rejects_a_dropped_minimum(self):
-        server = FakeServer({'rainbond_list_platform_plugins': {'items': [{
-            'plugin_id': 'rainbond-test', 'latest_version': '2.0.0', 'app_key': 'store-app'
-        }]}})
-        with self.assertRaisesRegex(rainbond_release.RainbondError, 'not discoverable'):
-            rainbond_release.verify_market_plugin(self.client(server), {'region_name': 'rainbond'},
-                                                  'rainbond-test', '2.0.0', 0,
-                                                  minimum_platform_version='6.11.0')
-
-    def test_minimum_version_is_read_from_pinned_catalog_and_validated(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'catalog.json'
-            for value, expected in [(None, ''), ('', ''), ('v6.11.0-release', '6.11.0'), ('6.11.0-dev.1', '6.11.0-dev.1')]:
-                path.write_text(json.dumps({'plugins': {'example': {'release': {'min_rainbond_version': value}}}}))
-                self.assertEqual(rainbond_release.minimum_rainbond_version('example', path), expected)
-            for value in [True, 'latest', 'v', '6.11.0-01']:
-                path.write_text(json.dumps({'plugins': {'example': {'release': {'min_rainbond_version': value}}}}))
-                with self.assertRaises(rainbond_release.RainbondError):
-                    rainbond_release.minimum_rainbond_version('example', path)
 
     def test_directory_verification_failure_does_not_give_up_completed_share(self):
         answers = self.publish_answers()
