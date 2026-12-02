@@ -868,6 +868,67 @@ class DeployStagingTest(unittest.TestCase):
         self.assertEqual(config["inject_position"], [])
         self.assertEqual(len(server.calls), 1)
 
+    def test_explicit_target_views_can_align_an_older_architecture_registration(self):
+        target = {**TARGETS["rainbond-observability"], "plugin_views": ["Platform", "Component"]}
+        answers = self.publish_answers()
+        installed = answers["rainbond_list_platform_plugins"]["items"][0]
+        installed["plugin_views"] = ["Platform"]
+        server = FakeServer(answers)
+        config = rainbond_release.platform_plugin_config(
+            self.client(server), "rainbond-observability", target, rainbond_release.staging_context(target))
+        self.assertEqual(config["inject_position"], ["Platform", "Component"])
+        self.assertEqual(installed["plugin_views"], ["Platform"])
+        self.assertEqual(config["frontend_component"], "监控插件")
+
+    def test_backend_only_metadata_does_not_keep_a_legacy_page_entry(self):
+        target = {**TARGETS["rainbond-observability"], "platform_plugin_id": "rainbond-databases",
+                  "plugin_views": [], "components": {"backend": "svc-backend"}}
+        server = FakeServer({"rainbond_list_platform_plugins": {"items": [{
+            "plugin_id": "rainbond-databases", "installed": True, "app_id": 12,
+            "plugin_type": "Iframe", "plugin_views": None, "entry_path": "/static/main.js",
+            "route_path": "/plugins/legacy", "menu_title": "legacy",
+        }]}})
+        config = rainbond_release.platform_plugin_config(
+            self.client(server), "rainbond-kb", target, rainbond_release.staging_context(target))
+        for key in ("frontend_component", "entry_path", "menu_title", "route_path"):
+            self.assertEqual(config[key], "")
+        self.assertEqual(config["inject_position"], [])
+
+    def test_invalid_target_views_are_rejected_before_deployment(self):
+        for views in (None, "Platform", ["Unknown"], ["Platform", "Platform"], [1], [{}]):
+            target = {**TARGETS["rainbond-observability"], "plugin_views": views}
+            with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}):
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "plugin_views"):
+                    rainbond_release.load_target("rainbond-observability")
+
+    def test_backend_only_views_fail_before_any_deployment_call(self):
+        target = {**TARGETS["rainbond-observability"], "plugin_views": ["Platform"],
+                  "components": {"backend": "svc-backend"}}
+        server = FakeServer({})
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "plugin_views"):
+                rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0", {"backend": "b"})
+        self.assertEqual(server.calls, [])
+
+    def test_explicit_views_preserve_a_frontend_embedded_in_the_backend(self):
+        target = {**TARGETS["rainbond-observability"], "plugin_views": ["Team"],
+                  "components": {"backend": "svc-backend", "frontend": "svc-backend"}}
+        answers = self.publish_answers()
+        installed = answers["rainbond_list_platform_plugins"]["items"][0]
+        installed.update({"plugin_views": None, "entry_path": "/ui/main.js",
+                          "menu_title": "Embedded plugin", "route_path": "/plugins/embedded"})
+        server = FakeServer(answers)
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}):
+            loaded = rainbond_release.load_target("rainbond-observability")
+        config = rainbond_release.platform_plugin_config(
+            self.client(server), "rainbond-observability", loaded, rainbond_release.staging_context(loaded))
+        self.assertEqual(config["inject_position"], ["Team"])
+        self.assertEqual(config["frontend_component"], "监控插件")
+        self.assertEqual(config["entry_path"], "/ui/main.js")
+        self.assertEqual(config["menu_title"], "Embedded plugin")
+        self.assertEqual(config["route_path"], "/plugins/embedded")
+        self.assertEqual(server.calls[-1][1]["service_id"], "svc-backend")
+
     def test_directory_verification_failure_does_not_give_up_completed_share(self):
         answers = self.publish_answers()
         installed = answers["rainbond_list_platform_plugins"]["items"][0]
