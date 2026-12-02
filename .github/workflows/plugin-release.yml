@@ -154,7 +154,8 @@ jobs:
             echo "Created ${TAG} at $(git rev-parse --short origin/main)"
           fi
           git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || { echo "::error::tag ${TAG} not found"; exit 1; }
-          git checkout -q "refs/tags/${TAG}"
+          # Keep the workflow's tooling: older tags predate --release-plan.
+          # Resolve reads the tagged catalog; verify/images check out its SHA.
           echo "TAG=${TAG}" >> "${GITHUB_ENV}"
 
       - name: Use the pushed tag
@@ -162,7 +163,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/plugin-ci/rainbond_release.py validate-target --plugin "${GITHUB_REF_NAME%%/*}"
-          git checkout -q "${GITHUB_REF}"
           echo "TAG=${GITHUB_REF_NAME}" >> "${GITHUB_ENV}"
 
       - name: Resolve release
@@ -177,9 +177,11 @@ jobs:
           git merge-base --is-ancestor "${sha}" origin/main \
             || { echo "::error::${TAG} points at ${sha}, which is not on main"; exit 1; }
 
-          plan="$(python3 scripts/plugin-ci/changed_plugins.py --release-plan "${plugin}" --version "${version}")" \
+          release_catalog="${RUNNER_TEMP}/release-catalog.json"
+          git show "${sha}:build/plugin-catalog.json" > "${release_catalog}"
+          plan="$(python3 scripts/plugin-ci/changed_plugins.py --release-plan "${plugin}" --version "${version}" --catalog "${release_catalog}")" \
             || { echo "::error::${plugin} cannot be released; see build/plugin-catalog.json"; exit 1; }
-          registry="$(jq -r '.registry' build/plugin-catalog.json)"
+          registry="$(jq -er '.registry' "${release_catalog}")"
           {
             echo "architecture=${RELEASE_ARCHITECTURE}"
             echo "tag=${TAG}"

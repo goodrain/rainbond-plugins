@@ -67,6 +67,105 @@ class PublicationGateTest(unittest.TestCase):
                 self.assertEqual(eval(expression, {"__builtins__": {}}), expected)
 
 
+@unittest.skipUnless(all(shutil.which(cmd) for cmd in ("bash", "git", "jq")),
+                     "bash, git and jq are required")
+class LegacyTagPlanningTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="plugin-legacy-release-")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.repo = self.root / "repository"
+        self.repo.mkdir()
+        self.runner = self.root / "runner"
+        self.runner.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Release Test")
+        self.git("config", "user.email", "release@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.hooksPath", "/dev/null")
+        self.plugin = "rainbond-legacy"
+        self.tag = self.plugin + "/v1.0.0"
+        self.catalog = {
+            "schema_version": 1,
+            "registry": "registry.example/legacy",
+            "plugins": {self.plugin: {
+                "release": {"enabled": True},
+                "backend": {"enabled": True, "directory": "legacy/backend",
+                            "image_name": "legacy-backend", "smoke_command": "/plugin -h"},
+                "frontend": {"enabled": True, "type": "plugin-js", "directory": "legacy/ui",
+                             "package_manager": "yarn", "node_version": "22"},
+            }},
+        }
+        (self.repo / "build").mkdir()
+        self.catalog_path = self.repo / "build/plugin-catalog.json"
+        self.catalog_path.write_text(json.dumps(self.catalog))
+        scripts = self.repo / "scripts/plugin-ci"
+        scripts.mkdir(parents=True)
+        self.planner = scripts / "changed_plugins.py"
+        # Reproduce the parser in standard plugin tags made before multi-component
+        # releases. Running this tagged tool with --release-plan must fail.
+        self.planner.write_text("import argparse\np = argparse.ArgumentParser()\n"
+                                "p.add_argument('--all', action='store_true')\np.parse_args()\n")
+        (scripts / "rainbond_release.py").write_text("raise SystemExit('tagged release tool executed')\n")
+        self.commit("test: tagged plugin source")
+        self.source_sha = self.git("rev-parse", "HEAD").strip()
+        self.git("tag", self.tag)
+        self.planner.write_text((ROOT / "scripts/plugin-ci/changed_plugins.py").read_text())
+        (scripts / "rainbond_release.py").write_text("print('current target validated')\n")
+        current = json.loads(json.dumps(self.catalog))
+        current["registry"] = "registry.example/current"
+        current["plugins"][self.plugin]["release"]["enabled"] = False
+        current["plugins"][self.plugin]["backend"]["directory"] = "current/backend"
+        self.catalog_path.write_text(json.dumps(current))
+        self.commit("test: current release tooling")
+        self.tooling_sha = self.git("rev-parse", "HEAD").strip()
+        self.git("remote", "add", "origin", str(self.repo))
+        self.git("fetch", "-q", "origin", "main")
+        self.environment = {
+            **os.environ, "PLUGIN": self.plugin, "TAG": self.tag, "BUMP": "patch",
+            "GITHUB_REF": "refs/heads/main", "RELEASE_ARCHITECTURE": "arm64",
+            "RUNNER_TEMP": str(self.runner),
+            "GITHUB_ENV": str(self.runner / "environment"),
+            "GITHUB_OUTPUT": str(self.runner / "outputs"),
+            "GITHUB_STEP_SUMMARY": str(self.runner / "summary"),
+        }
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout
+
+    def commit(self, message):
+        self.git("add", ".")
+        self.git("commit", "-qm", message)
+
+    def run_step(self, name, action):
+        return subprocess.run(["bash", "-c", workflow_script(name)], cwd=self.repo,
+                              env={**self.environment, "ACTION": action},
+                              capture_output=True, text=True)
+
+    def test_staging_and_publish_use_current_tooling_with_the_tagged_catalog(self):
+        for action in ("staging", "publish"):
+            with self.subTest(action=action):
+                self.git("checkout", "-q", "main")
+                Path(self.environment["GITHUB_OUTPUT"]).write_text("")
+                picked = self.run_step("Pick or create the tag", action)
+                self.assertEqual(picked.returncode, 0, picked.stdout + picked.stderr)
+                resolved = self.run_step("Resolve release", action)
+                self.assertEqual(resolved.returncode, 0, resolved.stdout + resolved.stderr)
+                outputs = dict(line.split("=", 1) for line in
+                               Path(self.environment["GITHUB_OUTPUT"]).read_text().splitlines())
+                self.assertEqual(outputs["sha"], self.source_sha)
+                self.assertEqual(outputs["architecture"], "arm64")
+                components = json.loads(outputs["components"])
+                self.assertEqual([item["component"] for item in components], ["backend", "frontend"])
+                self.assertEqual(components[0]["directory"], "legacy/backend")
+                self.assertEqual(components[0]["image"], "registry.example/legacy/legacy-backend:1.0.0")
+                self.assertEqual(components[1]["directory"], "legacy/ui")
+                self.assertEqual(components[1]["entry_path"], "/static/main.js")
+                self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.tooling_sha)
+                self.assertEqual(self.git("rev-parse", self.tag).strip(), self.source_sha)
+
+
 FAKE_DOCKER = r'''
 import json
 import os
