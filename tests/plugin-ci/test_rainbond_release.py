@@ -376,6 +376,35 @@ class DeployStagingTest(unittest.TestCase):
         self.assertEqual([item["service_id"] for item in images], ["svc-backend", "svc-frontend"])
         self.assertEqual(server.calls[-1][0], "rainbond_create_app_version_snapshot")
 
+    def test_standalone_runtime_deploys_the_existing_mapped_component(self):
+        target = {**TARGETS["rainbond-observability"],
+                  "components": {**TARGETS["rainbond-observability"]["components"], "virtvnc": "svc-virtvnc"}}
+        answers = happy_answers()
+        answers["rainbond_get_app_health_overview"] = health("svc-backend", "svc-frontend", "svc-virtvnc")
+        server = FakeServer(answers)
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "1.0.4", [
+                {"component": "backend", "image": "reg/backend:1.0.4"},
+                {"component": "virtvnc", "kind": "runtime", "image": "reg/virtvnc:1.0.4", "deploy": True},
+                {"component": "frontend", "image": "reg/frontend:1.0.4"},
+            ], sleep=lambda _: None)
+        images = [args for name, args in server.calls if name == "rainbond_change_component_image"]
+        self.assertEqual([(item["service_id"], item["image"]) for item in images], [
+            ("svc-backend", "reg/backend:1.0.4"), ("svc-virtvnc", "reg/virtvnc:1.0.4"),
+            ("svc-frontend", "reg/frontend:1.0.4"),
+        ])
+        self.assertFalse(any(name == "rainbond_manage_component_envs" for name, _ in server.calls))
+        self.assertEqual(server.calls[-1][0], "rainbond_create_app_version_snapshot")
+
+    def test_standalone_runtime_requires_a_component_mapping_before_writes(self):
+        server = FakeServer(happy_answers())
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "virtvnc"):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "1.0.4", [
+                {"component": "backend", "image": "reg/backend:1.0.4"},
+                {"component": "virtvnc", "kind": "runtime", "image": "reg/virtvnc:1.0.4", "deploy": True},
+            ], sleep=lambda _: None)
+        self.assertEqual(server.calls, [])
+
     def test_backend_only_plugin_deploys_and_snapshots(self):
         target = {**TARGETS["rainbond-observability"], "components": {"backend": "svc-backend"}}
         target["platform_plugin_id"] = "rainbond-databases"
