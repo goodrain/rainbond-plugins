@@ -288,7 +288,7 @@
           "directory": "rainbond-sourcescan/scanner",
           "dockerfile": "Dockerfile",
           "image_name": "rainbond-sourcescan-scanner",
-          "smoke_command": "sonar-scanner --version && test \"$(node --version)\" = v22.19.0 && git --version && test -w \"$SONAR_USER_HOME\"",
+          "smoke_command": "sonar-scanner --version",
           "env": {
             "component": "backend",
             "name": "SCANNER_IMAGE"

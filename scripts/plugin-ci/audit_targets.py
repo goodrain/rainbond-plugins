@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PLATFORM_FIELDS = (
     "installed", "status", "installed_version", "latest_version", "selected_arch",
     "installed_arch", "plugin_type", "plugin_views", "frontend_component", "entry_path",
-    "catalog_available", "app_id", "team_name",
+    "catalog_available", "app_id", "team_name", "app_level",
 )
 
 

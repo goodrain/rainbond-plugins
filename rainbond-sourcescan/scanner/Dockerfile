@@ -56,5 +56,11 @@ RUN set -eux; \
 USER scanner-cli
 WORKDIR /usr/src
 
+RUN set -eux; \
+    test "$(node --version)" = v22.19.0; \
+    git --version; \
+    test -w "${SONAR_USER_HOME}"; \
+    sonar-scanner --version
+
 # The existing scan Job overrides this with /bin/sh -c and supplies its own args.
 CMD ["sonar-scanner"]
