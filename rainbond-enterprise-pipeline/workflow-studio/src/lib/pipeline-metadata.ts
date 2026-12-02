@@ -167,7 +167,7 @@ export async function loadTemplates(options: MetadataOptions & { teamName?: stri
   // and filter their authoritative version architectures below.
   try {
     const local = await readPages(`/console/enterprise/${current.enterpriseId}/app-models`, {
-      scope: '', is_complete: 'true', need_install: 'true',
+      scope: '', is_complete: '1', need_install: 'true',
       ...(options.teamName ? { tenant_name: identifier(options.teamName) } : {}),
     }, requestOptions);
     const verified: (TemplateOption | undefined)[] = [];

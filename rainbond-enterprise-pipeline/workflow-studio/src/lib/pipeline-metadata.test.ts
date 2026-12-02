@@ -47,6 +47,8 @@ describe('original task selector metadata', () => {
     ]);
     expect(JSON.stringify(result)).not.toContain('synthetic-must-not-retain');
     expect(consoleMock.mock.calls.find(([path]) => path.includes('/app-models?'))?.[0]).toContain('tenant_name=dev-team');
+    expect(consoleMock.mock.calls.find(([path]) => path.includes('/app-models?') && !path.includes('/cloud/'))?.[0]).toContain('is_complete=1');
+    expect(consoleMock.mock.calls.find(([path]) => path.includes('/app-models?') && !path.includes('/cloud/'))?.[0]).toContain('need_install=true');
     expect(consoleMock.mock.calls.find(([path]) => path.includes('/cloud/markets/'))?.[0]).toContain('arch=arm64');
     expect(consoleMock.mock.calls.find(([path]) => path.includes('/cloud/markets/') && path.includes('/app-models?'))?.[0]).toContain('query_all=false');
   });
