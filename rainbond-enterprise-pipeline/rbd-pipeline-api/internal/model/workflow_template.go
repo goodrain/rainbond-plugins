@@ -10,24 +10,24 @@ import (
 
 // Stage 阶段定义
 type Stage struct {
-	Name       string `json:"name"`
-	TaskLayout string `json:"taskLayout"` // serial, parallel
-	Tasks      []Task `json:"tasks"`
+	Name       string `json:"name" yaml:"name"`
+	TaskLayout string `json:"taskLayout" yaml:"taskLayout"` // serial, parallel
+	Tasks      []Task `json:"tasks" yaml:"tasks"`
 }
 
 // Task 任务定义
 type Task struct {
-	Type   string                 `json:"type"`
-	Name   string                 `json:"name"`
-	Config map[string]interface{} `json:"config"`
+	Type   string                 `json:"type" yaml:"type"`
+	Name   string                 `json:"name" yaml:"name"`
+	Config map[string]interface{} `json:"config" yaml:"config"`
 }
 
 // Trigger 触发器配置
 type Trigger struct {
-	Type    string                 `json:"type"`    // schedule, template_version, webhook
-	Name    string                 `json:"name"`    // 触发器名称
-	Enabled bool                   `json:"enabled"` // 是否启用
-	Config  map[string]interface{} `json:"config"`  // 触发器配置
+	Type    string                 `json:"type" yaml:"type"`       // schedule, template_version, webhook
+	Name    string                 `json:"name" yaml:"name"`       // 触发器名称
+	Enabled bool                   `json:"enabled" yaml:"enabled"` // 是否启用
+	Config  map[string]interface{} `json:"config" yaml:"config"`   // 触发器配置
 }
 
 // WorkflowTemplate 流水线模板（画板配置）

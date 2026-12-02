@@ -40,6 +40,33 @@ def manifest(*architectures):
                           for arch in architectures]}
 
 
+class PublicationGateTest(unittest.TestCase):
+    def test_business_validation_can_hold_publication_without_changing_default_releases(self):
+        condition = re.search(r"^  publish:.*?    if: >-\n(.*?)    runs-on:", WORKFLOW.read_text(), re.M | re.S).group(1)
+        cases = [
+            ("workflow_dispatch", "release", "false", "success", False),
+            ("workflow_dispatch", "release", "true", "success", True),
+            ("workflow_dispatch", "release", "", "success", True),
+            ("push", "", "", "success", True),
+            ("workflow_dispatch", "publish", "false", "skipped", True),
+            ("workflow_dispatch", "staging", "true", "success", False),
+            ("workflow_dispatch", "release", "true", "failure", False),
+        ]
+        for event, action, auto_publish, staging, expected in cases:
+            with self.subTest(event=event, action=action, auto_publish=auto_publish, staging=staging):
+                expression = condition
+                for key, value in {
+                    "github.event_name": event,
+                    "github.event.inputs.action": action,
+                    "github.event.inputs.auto_publish": auto_publish,
+                    "needs.resolve.result": "success",
+                    "needs.staging.result": staging,
+                }.items():
+                    expression = expression.replace(key, repr(value))
+                expression = " ".join(expression.replace("!cancelled()", "True").replace("&&", "and").replace("||", "or").split())
+                self.assertEqual(eval(expression, {"__builtins__": {}}), expected)
+
+
 FAKE_DOCKER = r'''
 import json
 import os

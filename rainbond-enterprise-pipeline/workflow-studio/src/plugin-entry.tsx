@@ -1,6 +1,9 @@
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import css from './index.css?inline';
+import { configurePluginRuntime } from './lib/plugin-request';
+
+configurePluginRuntime({ regionName: window.frameElement?.getAttribute('data-region-name') || undefined });
 
 const style = document.createElement('style');
 style.textContent = css;

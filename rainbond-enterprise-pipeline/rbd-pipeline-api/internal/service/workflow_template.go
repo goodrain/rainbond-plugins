@@ -36,10 +36,10 @@ func NewWorkflowTemplateService(
 // CreateTemplateRequest 创建模板请求（画板配置）
 // 前端画板提交的完整配置，包含流水线主体和触发器配置
 type CreateTemplateRequest struct {
-	Name        string          `json:"name" binding:"required"`   // 模板名称
-	Description string          `json:"description"`               // 模板描述
-	Stages      []model.Stage   `json:"stages" binding:"required"` // 阶段配置
-	Triggers    []model.Trigger `json:"triggers"`                  // 触发器配置（直接存储在模板中）
+	Name        string          `json:"name" yaml:"name" binding:"required"`     // 模板名称
+	Description string          `json:"description" yaml:"description"`          // 模板描述
+	Stages      []model.Stage   `json:"stages" yaml:"stages" binding:"required"` // 阶段配置
+	Triggers    []model.Trigger `json:"triggers" yaml:"triggers"`                // 触发器配置（直接存储在模板中）
 }
 
 // UpdateTemplateRequest 更新模板请求
@@ -63,6 +63,10 @@ func (s *WorkflowTemplateService) CreateTemplate(ctx context.Context, req *Creat
 		Description: req.Description,
 		Stages:      req.Stages,
 		Triggers:    req.Triggers,
+	}
+
+	if err := normalizeAndValidateTemplate(template); err != nil {
+		return nil, err
 	}
 
 	if err := s.templateRepo.Create(ctx, template); err != nil {
@@ -111,6 +115,10 @@ func (s *WorkflowTemplateService) UpdateTemplate(ctx context.Context, uuid strin
 		template.Triggers = req.Triggers
 	}
 
+	if err := normalizeAndValidateTemplate(template); err != nil {
+		return err
+	}
+
 	if err := s.templateRepo.Update(ctx, template); err != nil {
 		return fmt.Errorf("failed to update template: %w", err)
 	}
@@ -150,12 +158,12 @@ func (s *WorkflowTemplateService) cleanupKubernetesResources(ctx context.Context
 
 // ImportFromYAML 从 YAML 导入模板
 func (s *WorkflowTemplateService) ImportFromYAML(ctx context.Context, yamlData []byte) (*model.WorkflowTemplate, error) {
-	var req CreateTemplateRequest
-	if err := yaml.Unmarshal(yamlData, &req); err != nil {
-		return nil, fmt.Errorf("failed to parse YAML: %w", err)
+	req, err := decodeTemplateYAML(yamlData)
+	if err != nil {
+		return nil, err
 	}
 
-	return s.CreateTemplate(ctx, &req)
+	return s.CreateTemplate(ctx, req)
 }
 
 // ExportToYAML 导出模板为 YAML（包含触发器配置）

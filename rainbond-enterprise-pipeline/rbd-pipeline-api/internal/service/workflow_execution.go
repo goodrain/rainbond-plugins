@@ -46,20 +46,30 @@ type ExecuteOptions struct {
 	TriggeredBy string // 触发者：用户名、系统组件等
 }
 
+// A newly created Workflow has no status until the Operator first reconciles
+// it. Use the execution record's acknowledged state only for that empty phase;
+// preserve every nonempty observed phase, including future/unknown values.
+func observedExecutionPhase(observed, stored string) string {
+	if observed != "" {
+		return observed
+	}
+	return stored
+}
+
 // ExecutionListItem 执行历史列表项（包含关键状态）
 type ExecutionListItem struct {
 	ID             uint       `json:"id"`
 	WorkflowCRName string     `json:"workflowCrName"`
 	TemplateID     uint       `json:"templateId"`
-	WorkflowName   string     `json:"workflowName"`        // 模板名称
+	WorkflowName   string     `json:"workflowName"` // 模板名称
 	TriggerType    string     `json:"triggerType"`
 	TriggeredBy    string     `json:"triggeredBy"`
-	Phase          string     `json:"phase"`               // 执行状态
+	Phase          string     `json:"phase"` // 执行状态
 	CurrentStage   *int       `json:"currentStage,omitempty"`
-	TotalStages    int        `json:"totalStages"`         // 总阶段数
+	TotalStages    int        `json:"totalStages"` // 总阶段数
 	StartedAt      *time.Time `json:"startedAt,omitempty"`
 	CompletedAt    *time.Time `json:"completedAt,omitempty"`
-	Duration       *int64     `json:"duration,omitempty"`  // 执行时长（秒）
+	Duration       *int64     `json:"duration,omitempty"` // 执行时长（秒）
 	CreatedAt      time.Time  `json:"createdAt"`
 }
 
@@ -86,9 +96,9 @@ type TaskStatus struct {
 // StageWithStatus 阶段配置+状态（合并）
 type StageWithStatus struct {
 	// 阶段配置（来自模板）
-	Name       string            `json:"name"`
-	TaskLayout string            `json:"taskLayout"`
-	Tasks      []TaskWithStatus  `json:"tasks"`
+	Name       string           `json:"name"`
+	TaskLayout string           `json:"taskLayout"`
+	Tasks      []TaskWithStatus `json:"tasks"`
 
 	// 执行状态（来自 K8s CR）
 	Status *StageStatus `json:"status,omitempty"`
@@ -114,11 +124,11 @@ type TemplateSnapshotWithStatus struct {
 // ExecutionDetail 执行详情（模板配置和执行状态合并）
 type ExecutionDetail struct {
 	// 基本信息
-	ID             uint                       `json:"id"`
-	WorkflowCRName string                     `json:"workflowCrName"`
-	TemplateID     uint                       `json:"templateId"`
-	TriggerType    string                     `json:"triggerType"`
-	TriggeredBy    string                     `json:"triggeredBy"`
+	ID             uint   `json:"id"`
+	WorkflowCRName string `json:"workflowCrName"`
+	TemplateID     uint   `json:"templateId"`
+	TriggerType    string `json:"triggerType"`
+	TriggeredBy    string `json:"triggeredBy"`
 
 	// 合并的模板快照+执行状态
 	Workflow TemplateSnapshotWithStatus `json:"workflow"`
@@ -152,6 +162,10 @@ func (s *WorkflowExecutionService) ExecuteWorkflowWithOptions(ctx context.Contex
 	if err != nil {
 		// 添加日志记录 UUID
 		return nil, fmt.Errorf("template not found (UUID: %s): %w", templateUUID, err)
+	}
+
+	if err := validateExecutableTemplate(template); err != nil {
+		return nil, err
 	}
 
 	// 生成 CR 名称
@@ -257,12 +271,12 @@ func (s *WorkflowExecutionService) GetExecution(ctx context.Context, crName stri
 				Stages:      convertToStagesWithoutStatus(execution.TemplateSnapshot.Stages),
 				Triggers:    execution.TemplateSnapshot.Triggers,
 			},
-			Phase:       execution.Phase,
+			Phase:        execution.Phase,
 			CurrentStage: execution.CurrentStage,
-			StartedAt:   execution.StartedAt,
-			CompletedAt: execution.CompletedAt,
-			CreatedAt:   execution.CreatedAt,
-			UpdatedAt:   execution.UpdatedAt,
+			StartedAt:    execution.StartedAt,
+			CompletedAt:  execution.CompletedAt,
+			CreatedAt:    execution.CreatedAt,
+			UpdatedAt:    execution.UpdatedAt,
 		}, nil
 	}
 
@@ -273,7 +287,7 @@ func (s *WorkflowExecutionService) GetExecution(ctx context.Context, crName stri
 		TemplateID:     execution.TemplateID,
 		TriggerType:    execution.TriggerType,
 		TriggeredBy:    execution.TriggeredBy,
-		Phase:          status.Phase,
+		Phase:          observedExecutionPhase(status.Phase, execution.Phase),
 		CurrentStage:   &status.CurrentStage,
 		CreatedAt:      execution.CreatedAt,
 		UpdatedAt:      execution.UpdatedAt,
@@ -433,7 +447,7 @@ func (s *WorkflowExecutionService) ListExecutions(ctx context.Context, templateU
 			item.CompletedAt = execution.CompletedAt
 		} else {
 			// 使用 K8s 中的实时状态
-			item.Phase = status.Phase
+			item.Phase = observedExecutionPhase(status.Phase, execution.Phase)
 			item.CurrentStage = &status.CurrentStage
 			if status.StartTime != nil {
 				item.StartedAt = &status.StartTime.Time

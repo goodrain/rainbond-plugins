@@ -1,4 +1,4 @@
-export type WorkflowStatus = 'success' | 'error' | 'running' | 'pending';
+export type WorkflowStatus = 'success' | 'error' | 'running' | 'pending' | 'cancelled' | 'skipped' | 'unknown';
 
 export type TaskType = 'deploy' | 'notification' | 'approval' | 'canary' | 'canary-rollback';
 
@@ -27,6 +27,18 @@ export interface WorkflowConfig {
   stages?: unknown[];
   team?: string;
   timeout?: number;
+  team_id?: string;
+  region_name?: string;
+  app_name?: string;
+  app_id?: number;
+  template_id?: string;
+  market_name?: string;
+  install_from_cloud?: boolean;
+  domain_name?: string;
+  gray_ratio?: number;
+  taskType?: 'first' | 'subsequent';
+  approval_title?: string;
+  approval_description?: string;
 }
 
 export interface WorkflowTrigger {
@@ -43,6 +55,8 @@ export interface WorkflowTask {
   name: string;
   config: WorkflowConfig;
   status?: WorkflowStatus;
+  phase?: string;
+  message?: string;
 }
 
 export type StageTaskLayout = 'parallel' | 'serial';
@@ -53,6 +67,7 @@ export interface WorkflowStage {
   taskLayout: StageTaskLayout; // 'parallel' = all tasks run in parallel, 'serial' = all tasks run sequentially
   tasks: WorkflowTask[]; // Tasks are always displayed vertically
   status?: WorkflowStatus;
+  phase?: string;
 }
 
 export interface Workflow {
@@ -62,7 +77,7 @@ export interface Workflow {
   status: WorkflowStatus;
   executionCount: number;
   lastExecutedAt: Date | null;
-  createdAt: Date;
+  createdAt: Date | null;
   triggers: WorkflowTrigger[];
   stages: WorkflowStage[];
 }
@@ -90,12 +105,15 @@ export interface WorkflowExecution {
   workflowId: string;
   workflowName: string;
   status: WorkflowStatus;
-  triggerType: 'manual' | 'template_publish';
+  phase: string;
+  triggerType: string;
   triggeredBy: string;
-  startedAt: Date;
+  startedAt: Date | null;
+  createdAt: Date | null;
   completedAt: Date | null;
   duration: number | null;
-  nodeStatuses: Record<string, { status: WorkflowStatus; duration?: number }>;
+  stages: WorkflowStage[];
+  nodeStatuses: Record<string, { status: WorkflowStatus; duration?: number; message?: string; retryCount?: number }>;
 }
 
 // Task type definitions for selection dialog

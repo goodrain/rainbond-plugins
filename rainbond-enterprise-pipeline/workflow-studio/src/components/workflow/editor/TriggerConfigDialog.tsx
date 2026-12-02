@@ -11,13 +11,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import type { WorkflowConfig, WorkflowTrigger, TriggerType } from '@/types/workflow';
 
 interface TriggerConfigDialogProps {
@@ -26,15 +19,6 @@ interface TriggerConfigDialogProps {
   trigger: WorkflowTrigger | null;
   onSave: (trigger: WorkflowTrigger) => void;
 }
-
-// Mock templates for template_version trigger
-const MOCK_TEMPLATES = [
-  { id: 'tpl-1', name: 'Web 应用模版' },
-  { id: 'tpl-2', name: 'API 服务模版' },
-  { id: 'tpl-3', name: '微服务模版' },
-  { id: 'tpl-4', name: '前端应用模版' },
-  { id: 'tpl-5', name: '数据处理模版' },
-];
 
 // Preset cron expressions
 const CRON_PRESETS = [
@@ -52,22 +36,37 @@ export function TriggerConfigDialog({
   onSave,
 }: TriggerConfigDialogProps) {
   const [config, setConfig] = useState<WorkflowConfig>({});
+  const [enabled, setEnabled] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (trigger) {
       setConfig(trigger.config || {});
+      setEnabled(trigger.enabled);
+      setError('');
     }
   }, [trigger]);
 
   if (!trigger) return null;
 
   const handleSave = () => {
+    if (enabled && trigger.type === 'schedule' && (typeof config.cron !== 'string' || ![5, 6].includes(config.cron.trim().split(/\s+/).length))) {
+      setError('请输入五段或包含秒的六段 Cron 表达式');
+      return;
+    }
+    if (enabled && trigger.type === 'template_version' && (typeof config.templateId !== 'string' || !config.templateId.trim())) {
+      setError('请输入真实的应用模板 ID');
+      return;
+    }
     onSave({
       ...trigger,
+      enabled,
       config,
     });
     onOpenChange(false);
   };
+
+  const cronValue = typeof config.cron === 'string' ? config.cron : '';
 
   const renderScheduleConfig = () => (
     <div className="space-y-4">
@@ -92,20 +91,20 @@ export function TriggerConfigDialog({
         <Input
           id="cron"
           placeholder="0 0 * * *"
-          value={config.cron || ''}
+          value={cronValue}
           onChange={(e) => setConfig({ ...config, cron: e.target.value })}
           className="font-mono"
         />
         <p className="text-xs text-muted-foreground">
-          格式: 分 时 日 月 周 (例: "0 8 * * 1-5" 表示工作日每天8点)
+          支持五段（分 时 日 月 周）或六段（秒 分 时 日 月 周）。例：0 8 * * 1-5 表示工作日每天 8 点。
         </p>
       </div>
 
-      {config.cron && (
+      {cronValue && (
         <div className="p-3 bg-muted/50 rounded-lg">
           <p className="text-sm text-muted-foreground">
             <span className="font-medium text-foreground">当前设置: </span>
-            {describeCron(config.cron)}
+            {describeCron(cronValue)}
           </p>
         </div>
       )}
@@ -115,42 +114,19 @@ export function TriggerConfigDialog({
   const renderTemplateVersionConfig = () => (
     <div className="space-y-4">
       <div className="space-y-2">
-        <Label htmlFor="template">选择模版</Label>
-        <Select
-          value={config.templateId || ''}
-          onValueChange={(value) => {
-            const template = MOCK_TEMPLATES.find((t) => t.id === value);
-            setConfig({
-              ...config,
-              templateId: value,
-              templateName: template?.name || '',
-            });
-          }}
-        >
-          <SelectTrigger>
-            <SelectValue placeholder="选择要监听的模版" />
-          </SelectTrigger>
-          <SelectContent>
-            {MOCK_TEMPLATES.map((template) => (
-              <SelectItem key={template.id} value={template.id}>
-                {template.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <Label htmlFor="template">应用模板 ID</Label>
+        <Input
+          id="template"
+          value={typeof config.templateId === 'string' ? config.templateId : ''}
+          onChange={(event) => setConfig({ ...config, templateId: event.target.value })}
+          placeholder="填写要监听的真实应用模板 ID"
+        />
         <p className="text-xs text-muted-foreground">
           当选择的模版发布新版本时，将自动触发此流水线
         </p>
       </div>
 
-      {config.templateId && (
-        <div className="p-3 bg-muted/50 rounded-lg">
-          <p className="text-sm text-muted-foreground">
-            <span className="font-medium text-foreground">已选择: </span>
-            {config.templateName}
-          </p>
-        </div>
-      )}
+
     </div>
   );
 
@@ -206,7 +182,9 @@ export function TriggerConfigDialog({
           </div>
         </DialogHeader>
 
-        <div className="py-4">
+        <div className="py-4 space-y-4">
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />启用触发器</label>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           {trigger.type === 'schedule' && renderScheduleConfig()}
           {trigger.type === 'template_version' && renderTemplateVersionConfig()}
         </div>

@@ -9,8 +9,10 @@ name: Plugin Release
 #                  platform plugin is RUNNING, snapshot the app
 # Instead of pushing a tag, Run workflow with action=release and a
 # plugin (plus bump, or an explicit tag): the run creates the next tag on the tip of main
-# and continues the same way. A successful staging deployment automatically publishes
-# that snapshot to the app market and creates the GitHub Release. action=publish
+# and continues the same way. By default a successful staging deployment publishes
+# that snapshot to the app market and creates the GitHub Release. Set auto_publish
+# to false to verify business operations first, then use action=publish.
+# action=publish
 # remains available to publish an existing staging snapshot separately.
 # See docs/plugin-ci.md for the one-time settings (secrets and variables).
 
@@ -39,6 +41,11 @@ on:
         options:
           - amd64
           - arm64
+      auto_publish:
+        description: "Publish after staging checks; disable to verify business operations before publishing the prepared snapshot"
+        required: true
+        type: boolean
+        default: true
       plugin:
         description: "Plugin id, e.g. rainbond-observability. With release it picks the next version; with staging/publish and no tag it uses the plugin's latest tag"
         required: false
@@ -396,6 +403,7 @@ jobs:
         id: deploy
         env:
           RELEASE_ARCHITECTURE: ${{ needs.resolve.outputs.architecture }}
+          AUTO_PUBLISH: ${{ github.event.inputs.auto_publish != 'false' }}
           RAINBOND_URL: ${{ vars[needs.resolve.outputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] }}
           RAINBOND_TOKEN: ${{ secrets[needs.resolve.outputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] }}
           PLUGIN_STAGING_TARGETS: ${{ vars[needs.resolve.outputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] }}
@@ -411,7 +419,11 @@ jobs:
           {
             echo "- staging snapshot: \`$(grep '^snapshot_version_id=' "${GITHUB_OUTPUT}" | tail -1 | cut -d= -f2)\`"
             echo
-            echo "${RELEASE_ARCHITECTURE} staging checks passed. A release run automatically publishes this snapshot; a staging-only run stops here."
+            if [[ "${AUTO_PUBLISH}" == "false" ]]; then
+              echo "${RELEASE_ARCHITECTURE} snapshot is ready for business validation. Run action=publish with this tag after validation."
+            else
+              echo "${RELEASE_ARCHITECTURE} staging checks passed. A release run automatically publishes this snapshot; a staging-only run stops here."
+            fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
   publish:
@@ -419,7 +431,8 @@ jobs:
     if: >-
       !cancelled() && needs.resolve.result == 'success'
       && ((needs.staging.result == 'success'
-           && (github.event_name == 'push' || github.event.inputs.action == 'release'))
+           && (github.event_name == 'push' || (github.event.inputs.action == 'release'
+                && github.event.inputs.auto_publish != 'false')))
           || (github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'publish'))
     runs-on: ubuntu-latest
     timeout-minutes: 70
