@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "release = build, deploy, snapshot and publish the next version; staging = rebuild and redeploy an existing tag; publish = publish an existing staging snapshot"
+        description: "release = build/deploy/publish; staging = deploy an existing tag; publish = publish a snapshot; audit = read target versions/images/health"
         required: true
         type: choice
         default: release
@@ -33,6 +33,7 @@ on:
           - release
           - staging
           - publish
+          - audit
       architecture:
         description: "Architecture of the staging app and market template; images are always built for both architectures"
         required: true
@@ -68,11 +69,54 @@ permissions:
   contents: read
 
 concurrency:
-  group: plugin-release-${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }}
+  group: plugin-release-${{ github.event.inputs.action == 'audit' && 'audit-' || '' }}${{ github.event.inputs.tag || github.event.inputs.plugin || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
+  audit:
+    if: github.event.inputs.action == 'audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_ARCHITECTURE: ${{ github.event.inputs.architecture || 'amd64' }}
+      PLUGIN_STAGING_TARGETS: ${{ vars[github.event.inputs.architecture == 'arm64' && 'PLUGIN_ARM_STAGING_TARGETS' || 'PLUGIN_STAGING_TARGETS'] }}
+      RAINBOND_URL: ${{ vars[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_URL' || 'STAGING_RAINBOND_URL'] }}
+      RAINBOND_TOKEN: ${{ secrets[github.event.inputs.architecture == 'arm64' && 'ARM_STAGING_RAINBOND_TOKEN' || 'STAGING_RAINBOND_TOKEN'] }}
+    steps:
+      - name: Validate audit environment
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::run audit from main"; exit 1; }
+          case "${RELEASE_ARCHITECTURE}" in
+            amd64|arm64) ;;
+            *) echo "::error::unsupported audit architecture"; exit 1 ;;
+          esac
+          [[ -n "${RAINBOND_URL}" && -n "${RAINBOND_TOKEN}" && -n "${PLUGIN_STAGING_TARGETS}" ]] \
+            || { echo "::error::audit environment is not configured"; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - name: Audit configured plugin targets
+        env:
+          PLUGIN: ${{ github.event.inputs.plugin }}
+        run: |
+          set -euo pipefail
+          args=(--output plugin-audit.json)
+          if [[ -n "${PLUGIN}" && "${PLUGIN}" != "all" ]]; then
+            args+=(--plugin "${PLUGIN}")
+          fi
+          python3 scripts/plugin-ci/audit_targets.py "${args[@]}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-audit-${{ github.event.inputs.architecture || 'amd64' }}-${{ github.run_id }}
+          path: plugin-audit.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   resolve:
+    if: github.event.inputs.action != 'audit'
     runs-on: ubuntu-latest
     permissions:
       contents: write   # action=release pushes the new tag
@@ -237,6 +281,9 @@ jobs:
       && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    concurrency:
+      group: plugin-image-${{ matrix.image }}
+      cancel-in-progress: false
     strategy:
       matrix:
         include: ${{ fromJSON(needs.resolve.outputs.components) }}
@@ -257,6 +304,18 @@ jobs:
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
+      - name: Fingerprint runtime build context
+        if: matrix.kind == 'runtime'
+        id: runtime_context
+        env:
+          DIRECTORY: ${{ matrix.directory }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse "HEAD:${DIRECTORY}")"
+          digest="$(printf '%s\n%s\n' "${tree}" "${DOCKERFILE}" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
       - name: Log in to Aliyun Container Registry
         uses: docker/login-action@v3
         with:
@@ -269,11 +328,14 @@ jobs:
         env:
           ACTION: ${{ github.event.inputs.action || 'release' }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          KIND: ${{ matrix.kind }}
+          FIXED_VERSION: ${{ matrix.fixed_version }}
         run: |
           set -euo pipefail
           if docker buildx imagetools inspect --raw "${IMAGE}" \
               > "${RUNNER_TEMP}/image-manifest.json" 2> "${RUNNER_TEMP}/image-inspect-error.txt"; then
-            if [[ "${ACTION}" == "release" && "${RUN_ATTEMPT}" == "1" ]]; then
+            if [[ "${ACTION}" == "release" && "${RUN_ATTEMPT}" == "1" \
+                && !( "${KIND:-}" == "runtime" && -n "${FIXED_VERSION:-}" ) ]]; then
               echo "::error::${IMAGE} already exists; bump the version instead of re-tagging"
               exit 1
             fi
@@ -294,6 +356,9 @@ jobs:
         if: steps.image_state.outputs.reuse == 'true'
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
+          KIND: ${{ matrix.kind }}
+          FIXED_VERSION: ${{ matrix.fixed_version }}
+          CONTEXT_DIGEST: ${{ steps.runtime_context.outputs.digest }}
         run: |
           set -euo pipefail
           platforms="$(jq -er '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(",")' "${RUNNER_TEMP}/image-manifest.json")"
@@ -301,10 +366,21 @@ jobs:
             || { echo "::error::${IMAGE} has platforms ${platforms}"; exit 1; }
           for platform in linux/amd64 linux/arm64; do
             config="$(docker buildx imagetools inspect --format "{{json (index .Image \"${platform}\")}}" "${IMAGE}")"
-            jq -e --arg platform "${platform}" --arg sha "${SHA}" \
-              '(.os + "/" + .architecture) == $platform and .config.Labels["org.opencontainers.image.revision"] == $sha' \
-              <<< "${config}" >/dev/null \
-              || { echo "::error::${IMAGE} ${platform} does not match release commit ${SHA}"; exit 1; }
+            if [[ "${KIND:-}" == "runtime" && -n "${FIXED_VERSION:-}" ]]; then
+              [[ -n "${CONTEXT_DIGEST:-}" ]] || { echo "::error::runtime context digest is missing"; exit 1; }
+              jq -e --arg platform "${platform}" --arg context "${CONTEXT_DIGEST}" --arg version "${FIXED_VERSION}" \
+                '(.os + "/" + .architecture) == $platform
+                 and .config.Labels["io.rainbond.plugin.context"] == $context
+                 and .config.Labels["org.opencontainers.image.version"] == $version
+                 and ((.config.Labels["org.opencontainers.image.revision"] // "") | test("^[0-9a-f]{40}$"))' \
+                <<< "${config}" >/dev/null \
+                || { echo "::error::${IMAGE} ${platform} runtime context changed or provenance is missing; bump its fixed version"; exit 1; }
+            else
+              jq -e --arg platform "${platform}" --arg sha "${SHA}" \
+                '(.os + "/" + .architecture) == $platform and .config.Labels["org.opencontainers.image.revision"] == $sha' \
+                <<< "${config}" >/dev/null \
+                || { echo "::error::${IMAGE} ${platform} does not match release commit ${SHA}"; exit 1; }
+            fi
           done
 
       - name: Build and push backend image
@@ -332,6 +408,25 @@ jobs:
             org.opencontainers.image.version=${{ needs.resolve.outputs.version }}
             io.rainbond.plugin.id=${{ needs.resolve.outputs.plugin }}
             io.rainbond.plugin.component=${{ matrix.component }}
+
+      - name: Build and push runtime image
+        if: matrix.kind == 'runtime' && steps.image_state.outputs.reuse == 'false'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.directory }}
+          file: ${{ matrix.directory }}/${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          cache-from: type=gha,version=2,scope=plugin-${{ matrix.cache_key }}-runtime
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ matrix.cache_key }}-runtime,ignore-error=true,timeout=5m
+          tags: ${{ matrix.image }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
+            org.opencontainers.image.version=${{ matrix.version }}
+            io.rainbond.plugin.id=${{ needs.resolve.outputs.plugin }}
+            io.rainbond.plugin.component=${{ matrix.component }}
+            io.rainbond.plugin.context=${{ steps.runtime_context.outputs.digest }}
 
       - name: Build and package frontend
         if: matrix.kind == 'frontend' && steps.image_state.outputs.reuse == 'false'

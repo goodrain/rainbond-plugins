@@ -246,7 +246,18 @@
       },
       "release": {
         "enabled": true
-      }
+      },
+      "runtime_images": [
+        {
+          "component": "trivy-wrapper",
+          "directory": "rainbond-security-center/runtime/trivy",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-security-center-trivy",
+          "version": "0.71.1-r1",
+          "smoke_command": "trivy --version",
+          "deploy": false
+        }
+      ]
     },
     "rainbond-sourcescan": {
       "plugin_id": "rainbond-sourcescan",
@@ -270,7 +281,20 @@
       },
       "release": {
         "enabled": true
-      }
+      },
+      "runtime_images": [
+        {
+          "component": "scanner",
+          "directory": "rainbond-sourcescan/scanner",
+          "dockerfile": "Dockerfile",
+          "image_name": "rainbond-sourcescan-scanner",
+          "smoke_command": "sonar-scanner --version",
+          "env": {
+            "component": "backend",
+            "name": "SCANNER_IMAGE"
+          }
+        }
+      ]
     },
     "rainbond-vm": {
       "plugin_id": "rainbond-vm",

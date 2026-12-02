@@ -34,8 +34,10 @@ jobs:
     outputs:
       backend: ${{ steps.changes.outputs.backend }}
       frontend: ${{ steps.changes.outputs.frontend }}
+      runtime: ${{ steps.changes.outputs.runtime }}
       has_backend: ${{ steps.changes.outputs.has_backend }}
       has_frontend: ${{ steps.changes.outputs.has_frontend }}
+      has_runtime: ${{ steps.changes.outputs.has_runtime }}
       infra: ${{ steps.changes.outputs.infra }}
     steps:
       - uses: actions/checkout@v4
@@ -64,8 +66,10 @@ jobs:
           {
             echo "backend=$(jq -c '.backend' "${RUNNER_TEMP}/changes.json")"
             echo "frontend=$(jq -c '.frontend' "${RUNNER_TEMP}/changes.json")"
+            echo "runtime=$(jq -c '.runtime' "${RUNNER_TEMP}/changes.json")"
             echo "has_backend=$(jq -r '.backend | length > 0' "${RUNNER_TEMP}/changes.json")"
             echo "has_frontend=$(jq -r '.frontend | length > 0' "${RUNNER_TEMP}/changes.json")"
+            echo "has_runtime=$(jq -r '.runtime | length > 0' "${RUNNER_TEMP}/changes.json")"
             echo "infra=$(jq -r '.infra' "${RUNNER_TEMP}/changes.json")"
           } >> "${GITHUB_OUTPUT}"
           {
@@ -189,6 +193,48 @@ jobs:
             docker run --rm --platform "${PLATFORM}" --entrypoint "${cmd[0]}" "${IMAGE}" "${cmd[@]:1}"
           fi
 
+  runtime-image:
+    name: runtime image (${{ matrix.target.plugin }}, ${{ matrix.target.component }}, ${{ matrix.arch }})
+    needs: detect
+    if: needs.detect.outputs.has_runtime == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.detect.outputs.runtime) }}
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.arch == 'arm64'
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build runtime image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.target.directory }}
+          file: ${{ matrix.target.directory }}/${{ matrix.target.dockerfile }}
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: ${{ matrix.target.image_name }}:pr-check-${{ matrix.arch }}
+          cache-from: |
+            type=gha,version=2,scope=plugin-${{ matrix.target.cache_key }}-runtime-${{ matrix.arch }}
+            type=gha,version=2,scope=plugin-${{ matrix.target.cache_key }}-runtime
+          cache-to: type=gha,version=2,mode=max,scope=plugin-${{ matrix.target.cache_key }}-runtime-${{ matrix.arch }},ignore-error=true,timeout=5m
+
+      - name: Smoke runtime image
+        env:
+          PLATFORM: linux/${{ matrix.arch }}
+          IMAGE: ${{ matrix.target.image_name }}:pr-check-${{ matrix.arch }}
+          SMOKE: ${{ matrix.target.smoke_command }}
+        run: |
+          set -euo pipefail
+          read -r -a cmd <<<"${SMOKE}"
+          docker run --rm --platform "${PLATFORM}" --entrypoint "${cmd[0]}" "${IMAGE}" "${cmd[@]:1}"
+
   frontend:
     name: frontend (${{ matrix.plugin }})
     needs: detect
@@ -259,7 +305,7 @@ jobs:
 
   plugin-pr-check:
     name: plugin-pr-check
-    needs: [detect, infra, backend, backend-image, frontend]
+    needs: [detect, infra, backend, backend-image, runtime-image, frontend]
     if: always()
     runs-on: ubuntu-latest
     steps:

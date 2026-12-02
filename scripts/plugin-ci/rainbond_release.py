@@ -362,7 +362,8 @@ def normalize_components(images):
     """Accept {component: image} or the release plan's component list."""
     if isinstance(images, dict):
         return [{"component": role, "image": image} for role, image in images.items()]
-    return [{"component": c["component"], "image": c["image"], "env": c.get("env")} for c in images]
+    return [{"component": c["component"], "image": c["image"], "env": c.get("env"),
+             "deploy": c.get("deploy", True)} for c in images]
 
 
 def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
@@ -376,6 +377,10 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     switch = []        # (role, service_id, image)
     redeploy = []      # roles whose image is unchanged but whose env changed
     for item in plan:
+        # Build-only runtime images have already passed the workflow's image
+        # gate. Their consumer configuration is part of the app template.
+        if item.get("deploy") is False:
+            continue
         env = item.get("env")
         owner = env["component"] if env else item["component"]
         service_id = components.get(owner)

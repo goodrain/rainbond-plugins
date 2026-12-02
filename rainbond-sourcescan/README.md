@@ -17,6 +17,21 @@ Rainbond 源码检测插件，用于与 SonarQube 集成，提供组件级别的
 - GORM (ORM)
 - SonarQube API
 
+## 自动构建与发布
+
+仓库的 Plugin Release 流程构建 API、插件前端和扫描任务镜像。扫描任务镜像的构建上下文是
+[`scanner/`](scanner/Dockerfile)，与插件使用相同的发布版本号，并通过 API 组件的
+`SCANNER_IMAGE` 环境变量传递给按需创建的 Kubernetes Job；它不需要单独的常驻组件。
+
+扫描任务固定使用 SonarScanner CLI `8.0.1.6346`、Amazon Corretto `21.0.9.11.1`
+和 Node `22.19.0`，保持原 x86 扫描器的工具版本。
+通用 CLI 发行包校验 SHA-256，Java 基础镜像固定到同时包含 amd64、arm64 的索引摘要，
+Node 的 x64/arm64 官方发行包分别固定 SHA-256。镜像保留现有 Job 所需的 `/bin/sh`、`git` 和 PATH 中的
+`sonar-scanner`，发布检查使用 `sonar-scanner --version` 验证，不发起实际代码扫描。
+
+原私仓与官方的 `sonar-scanner-cli:latest` 均不能作为 ARM 发布依据；发布流程使用经过双架构检查的
+版本化扫描任务镜像。完整入口参见[插件发布说明](../docs/plugin-ci.md)。
+
 ## 快速开始
 
 ### 前置条件

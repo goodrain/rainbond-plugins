@@ -8,6 +8,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 
 - 插件目录下有文件改动，或它在 `plugin-catalog.json` 里的条目有改动，就算改到了这个插件。
 - 登记了后端的插件（`backend`，或多组件插件的 `backends` 列表，见下文「插件的组件」）：每个后端对改动的 Go 文件跑 gofmt，再运行 `go vet`、`go test`、`go build`。校验通过后，amd64 和 arm64 的镜像构建拆成两个并行任务，并在配置了 `smoke_command` 时启动容器检查（arm64 使用 QEMU）。
+- `runtime_images` 登记的 Docker 任务镜像分别构建 amd64、arm64 并运行 `smoke_command`，不作为额外的 Go 后端执行检查。
 - 后端 Dockerfile 的编译阶段在构建机自身的架构上执行（`FROM --platform=$BUILDPLATFORM`）。纯 Go 后端使用 `GOARCH=$TARGETARCH`；GPU、灾备恢复、源码扫描和流水线 API 后端依赖 CGO SQLite，使用 `tonistiigi/xx` 配置目标平台的头文件、库和 C 编译参数，再通过 `xx-go` 交叉编译并检查产物架构，避免在 QEMU 中运行整个 Go/C 编译过程。apk 源和 GOPROXY 写成构建参数（`ALPINE_MIRROR`、`GOPROXY`），默认值用国内源；GitHub 的机器在海外，CI 会把它们改成官方源。参考 `rainbond-observability/Dockerfile` 和 `rainbond-gpu/backend/Dockerfile`。
 - Docker 构建通过 GitHub Actions cache v2 持久保存镜像层和模块下载层，缓存按插件、前后端和独立构建的 CPU 架构区分，并使用 `mode=max` 保留编译阶段。main 分支提交后的检查任务会预热缓存，后续 tag 发版可以读取这些缓存。源码变化会使对应编译层失效，这不等同于持久保存 Go 的增量编译缓存；首次构建或依赖变化仍需要下载和编译。缓存写入失败不会使构建失败。
 - `frontend.enabled` 的插件：用发版同一个脚本安装依赖、构建、打包，构建前端镜像并检查它能返回入口文件（`/static/main.js`，spa 类型检查 `/`）。如果 `package.json` 里定义了 `lint` 或 `test`，也会运行。
@@ -26,8 +27,11 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 | 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心 |
 | 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 告警中心（n9e）；流水线（api、operator、executor） |
 | 只有后端 | `backend`，`frontend.enabled: false` | 组件 `backend` | KubeBlocks 适配器 |
+| 下游任务镜像 | 额外的 `runtime_images` | Docker runtime，不增加 Go 后端 | 源码扫描 scanner、安全中心 Trivy wrapper |
 
 - 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
+- `runtime_images` 用于仓库内有 Docker 构建上下文的下游镜像。每项填写 `component`、`directory`、`image_name` 和 `smoke_command`；通过 `env` 引用的镜像在部署时写入宿主后端环境变量。只需构建的镜像必须明确填写 `deploy: false`，不会创建或查找虚构的 Rainbond 组件。
+- runtime 镜像默认跟随应用版本。独立固定版本通过 `version` 声明；例如安全中心 Trivy wrapper 为 `0.71.1-r1`。已有固定版本只在双架构齐全、构建上下文摘要与版本一致且 OCI 来源提交记录存在时复用；应用其他目录的提交不会使它重建或改写。上下文摘要由所选 tag 内该目录的 Git tree 和 Dockerfile 路径计算，上游来源与校验值应固定在 Dockerfile 中；上下文改变需要提升独立版本。首次构建的实际源码提交保留在 OCI revision 中，不伪装为后续应用版本的提交。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。
 - 有的镜像不是一个独立组件，而是由另一个组件引用。例如流水线的 executor 镜像由 operator 按环境变量 `EXECUTOR_IMAGE` 启动成任务。这种后端写 `"env": {"component": "operator", "name": "EXECUTOR_IMAGE"}`：测试环境部署时把新镜像写进 operator 的这个环境变量，再部署 operator。
 - 这类下游镜像仍然构建、冒烟检查并推送到统一镜像仓库，但不需要 `service_id`。快照保存宿主组件中的固定版本引用；下游镜像不会仅因为写进环境变量就被市场自动复制，安装环境需要能拉取这个统一仓库。
@@ -35,7 +39,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 - 发版至少要有一个可构建组件。只有后端的插件不会生成前端镜像。
 - `smoke_command` 会以镜像的 entrypoint 运行。程序不支持 `-h` 这类立即退出的参数时，用 `test -x <二进制路径>` 检查文件存在。
 - KubeBlocks 使用不含 Shell 的 distroless 镜像，启动依赖集群配置，目前不配置离线 `smoke_command`；Go 编译和测试、镜像构建不能替代测试环境中的运行验证。
-- 源码扫描的任务通过 `SCANNER_IMAGE` 使用第三方 Sonar Scanner 镜像，没有仓库内独立的扫描器构建目标。
+- 源码扫描的 `scanner` runtime 构建固定上游版本的扫描器镜像，通过 `backend.SCANNER_IMAGE` 注入；安全中心 `trivy-wrapper` runtime 仅构建，消费它的关联 ConfigMap 随应用模板冻结。新登记的 runtime 只对包含该登记的 tag 生效，补发旧 tag 不会强加新组件。
 
 `PLUGIN_STAGING_TARGETS`（amd64）和 `PLUGIN_ARM_STAGING_TARGETS`（arm64）分别指定实际应用及组件。KubeBlocks 使用平台现有「数据库插件」应用中的 `rainblock` 单组件：清单 id 是 `rainbond-kb`，部署目标增加 `"platform_plugin_id": "rainbond-databases"`，用于等待正确的平台插件状态；快照和市场发布仍走同一应用流程。基础功能扩展、AI 助手和大模型组件暂不接入本次发版。
 
@@ -99,6 +103,8 @@ git push origin rainbond-observability/v2.3.0
 在 Run workflow 里把 `action` 选为 `staging`（同样可以只填 `plugin`，表示最新的 tag），会核验并复用已有 tag 的镜像（缺失时才构建），然后重新部署到所选测试环境，适合在测试环境出问题后重试。重试时，如果所选架构的测试应用中同名快照已经存在，会直接沿用；不会到另一架构环境查找快照。
 
 `action=staging` 只部署和创建快照。需要单独发布已有快照时，使用 `action=publish`，填写 `plugin` 或完整 tag，并选择该快照所属的 `architecture`；这个入口会跳过构建和部署，但仍校验目标架构。
+
+只读核查使用同一工作流的 `action=audit`，从 main 运行并选择架构。`plugin` 留空或填 `all` 时核查该架构的已配置目标，也可填单个插件 ID。它复用现有测试环境连接，仅读取平台、市场版本、组件镜像和健康状态，不创建 tag、构建、部署或发布；白名单 JSON 报告保存为 `plugin-audit-<架构>-<运行ID>` artifact。
 
 KubeBlocks 等应用的快照包含 CRD 清单，请求可能达到数 MiB。CI 使用紧凑 UTF-8 JSON，记录快照请求字节数，并将该请求的默认超时设为 25 分钟；普通请求仍使用 150 秒超时。
 
