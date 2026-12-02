@@ -180,10 +180,10 @@ func (s *BackupSchedule) Uncron(cronExpr string) error {
 		}
 	}
 
-	// 判断频率类型
-	if s.DayOfWeek > 0 {
+	// 按字段是否为通配符判断频率；0 同样表示有效的周日和零点。
+	if dayOfWeek != "*" {
 		s.Frequency = Weekly
-	} else if s.Hour > 0 {
+	} else if hour != "*" {
 		s.Frequency = Daily
 	} else {
 		s.Frequency = Hourly
