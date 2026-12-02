@@ -41,6 +41,27 @@ def manifest(*architectures):
 
 
 class PublicationGateTest(unittest.TestCase):
+    def test_same_image_builds_are_serialized_across_release_versions(self):
+        images = WORKFLOW.read_text().split("  images:\n", 1)[1].split("  staging:\n", 1)[0]
+        self.assertRegex(images, r"concurrency:\n      group: plugin-image-\$\{\{ matrix.image \}\}\n      cancel-in-progress: false")
+
+    def test_audit_does_not_enter_tag_build_or_publication_resolution(self):
+        workflow = WORKFLOW.read_text()
+        self.assertRegex(workflow, r"resolve:\n    if: github.event.inputs.action != 'audit'")
+        audit = workflow.split("  audit:\n", 1)[1].split("  resolve:\n", 1)[0]
+        self.assertIn("if: github.event.inputs.action == 'audit'", audit)
+        self.assertIn("audit_targets.py", audit)
+        self.assertIn("--output plugin-audit.json", audit)
+        self.assertIn("actions/upload-artifact@v4", audit)
+        self.assertNotIn("contents: write", audit)
+        self.assertNotIn("git tag", audit)
+        self.assertNotIn("build-push-action", audit)
+        denied = subprocess.run(["bash", "-c", workflow_script("Validate audit environment")],
+                                env={**os.environ, "GITHUB_REF": "refs/heads/topic"},
+                                capture_output=True, text=True)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("run audit from main", denied.stdout)
+
     def test_business_validation_can_hold_publication_without_changing_default_releases(self):
         condition = re.search(r"^  publish:.*?    if: >-\n(.*?)    runs-on:", WORKFLOW.read_text(), re.M | re.S).group(1)
         cases = [
@@ -192,7 +213,9 @@ elif args[:4] == ["buildx", "imagetools", "inspect", "--format"]:
         sys.exit(1)
     revision = os.environ.get("REVISION_" + arch, os.environ["SHA"])
     config = {"os": "linux", "architecture": arch,
-              "config": {"Labels": {"org.opencontainers.image.revision": revision}}}
+              "config": {"Labels": {"org.opencontainers.image.revision": revision,
+                                     "org.opencontainers.image.version": os.environ.get("VERSION_" + arch, os.environ.get("FIXED_VERSION", "")),
+                                     "io.rainbond.plugin.context": os.environ.get("CONTEXT_" + arch, os.environ.get("CONTEXT_DIGEST", ""))}}}
     print(json.dumps(config))
 else:
     print("unexpected docker operation", file=sys.stderr)
@@ -248,7 +271,7 @@ class ReleasedImageReuseTest(unittest.TestCase):
         self.assertTrue(all(call[:3] == ["buildx", "imagetools", "inspect"] for call in calls))
 
     def test_staging_skips_every_image_build_and_frontend_packaging_on_reuse(self):
-        for name in ("Build and push backend image", "Build and package frontend", "Build and push frontend image"):
+        for name in ("Build and push backend image", "Build and push runtime image", "Build and package frontend", "Build and push frontend image"):
             with self.subTest(step=name):
                 condition = re.search(r"^        if: (.*)$", workflow_step(name), re.M).group(1)
                 self.assertIn("steps.image_state.outputs.reuse == 'false'", condition)
@@ -258,6 +281,74 @@ class ReleasedImageReuseTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("already exists", result.stdout)
         self.assertEqual(self.output.read_text(), "")
+
+    def test_fixed_runtime_reuses_matching_context_across_unrelated_app_commits(self):
+        runtime = {"KIND": "runtime", "FIXED_VERSION": "0.71.1-r1", "CONTEXT_DIGEST": "d" * 64}
+        selected = self.run_step("Select new or existing image", ACTION="release", **runtime)
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        self.assertEqual(self.output.read_text(), "reuse=true\n")
+        checked = self.verify(REVISION_amd64="b" * 40, REVISION_arm64="b" * 40, **runtime)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_fixed_runtime_refuses_changed_context_version_or_missing_source_record(self):
+        runtime = {"KIND": "runtime", "FIXED_VERSION": "0.71.1-r1", "CONTEXT_DIGEST": "d" * 64}
+        for arch in ("amd64", "arm64"):
+            for mismatch in ({"CONTEXT_" + arch: "e" * 64}, {"CONTEXT_" + arch: ""},
+                             {"VERSION_" + arch: "0.71.1-r0"}, {"REVISION_" + arch: ""}):
+                with self.subTest(architecture=arch, mismatch=mismatch):
+                    self.assertNotEqual(self.verify(**runtime, **mismatch).returncode, 0)
+
+    def test_runtime_context_digest_tracks_its_git_tree_and_dockerfile_not_the_app_commit(self):
+        repo = self.root / "context-repository"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+        git("init", "-q")
+        git("config", "user.name", "Runtime Test")
+        git("config", "user.email", "runtime@example.invalid")
+        git("config", "commit.gpgsign", "false")
+        git("config", "core.hooksPath", "/dev/null")
+        context = repo / "runtime"
+        context.mkdir()
+        (context / "Dockerfile").write_text("FROM scratch\n")
+        (context / "alternate.Dockerfile").write_text("FROM scratch\n")
+
+        def commit():
+            git("add", ".")
+            git("commit", "-qm", "test: runtime build context")
+
+        def fingerprint(dockerfile="Dockerfile"):
+            self.output.write_text("")
+            result = subprocess.run(["bash", "-c", workflow_script("Fingerprint runtime build context")],
+                                    cwd=repo, env={**self.environment, "DIRECTORY": "runtime", "DOCKERFILE": dockerfile},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return self.output.read_text().strip().removeprefix("digest=")
+
+        commit()
+        initial = fingerprint()
+        self.assertRegex(initial, r"^[0-9a-f]{64}$")
+        (repo / "application.go").write_text("package application\n")
+        commit()
+        self.assertEqual(fingerprint(), initial)
+        self.assertNotEqual(fingerprint("alternate.Dockerfile"), initial)
+        (context / "Dockerfile").write_text("FROM scratch\nENV TEST=value\n")
+        commit()
+        self.assertNotEqual(fingerprint(), initial)
+
+    def test_runtime_build_and_smoke_gate_staging_and_pr_result(self):
+        release = WORKFLOW.read_text()
+        runtime_step = workflow_step("Build and push runtime image")
+        self.assertIn("platforms: linux/amd64,linux/arm64", runtime_step)
+        self.assertIn("org.opencontainers.image.revision=", runtime_step)
+        self.assertIn("io.rainbond.plugin.context=", runtime_step)
+        self.assertIn("needs: [resolve, images]", release)
+        pr = (ROOT / ".github/workflows/plugin-pr-check.yml").read_text()
+        self.assertIn("runtime-image:", pr)
+        self.assertIn("fromJSON(needs.detect.outputs.runtime)", pr)
+        self.assertIn("needs: [detect, infra, backend, backend-image, runtime-image, frontend]", pr)
 
     def test_release_retry_reuses_existing_images_after_checking_revision(self):
         result = self.run_step("Select new or existing image", ACTION="release", RUN_ATTEMPT="2")

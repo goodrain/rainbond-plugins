@@ -13,6 +13,7 @@ Prints one JSON object:
     "backend":  [{"plugin": ..., "component": ..., "cache_key": ..., "directory": ..., "dockerfile": ...,
                   "image_name": ..., "smoke_command": ..., "env": ..., "go_files": [...]}],
     "frontend": [{"plugin": ..., "directory": ..., "package_manager": ..., "node_version": ..., "lock_file": ...}],
+    "runtime": [{"plugin": ..., "component": ..., "directory": ..., "dockerfile": ..., "smoke_command": ...}],
     "infra":    true/false   # build/, scripts/, tests/, docker/ or .github/ changed
   }
 
@@ -25,13 +26,17 @@ name, which is the key of that component in PLUGIN_STAGING_TARGETS. A backend
 with "env": {"component": C, "name": N} is not a Rainbond component of its
 own: its image is passed to component C as environment variable N (for
 example the pipeline executor image, which the operator starts as jobs).
+Docker-only task images use runtime_images and do not add Go backend checks.
+They either specify env to inject an image, or deploy=false to build only.
+An optional version fixes the runtime tag independently of the plugin version.
 
 --release-plan prints {"plugin", "version", "components": [...]} where each
-component has "component", "kind" (backend or frontend) and "image".
+component has "component", "kind" (backend, runtime or frontend) and "image".
 """
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -87,6 +92,44 @@ def cache_key(key, component):
     return key if component == "backend" else f"{key}-{component}"
 
 
+def runtime_entries(key, entry):
+    """Docker-only task images; each is injected into a backend or built only."""
+    backends = {item["component"] for item in backend_entries(key, entry)}
+    names = backends | {"frontend"}
+    result = []
+    for image in entry.get("runtime_images") or []:
+        if image.get("enabled", True) is False:
+            continue
+        component = image.get("component", "")
+        if not isinstance(component, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", component) or component in names:
+            raise ValueError(f"{key} has an invalid or duplicate runtime component")
+        names.add(component)
+        directory, dockerfile = image.get("directory", ""), image.get("dockerfile", "Dockerfile")
+        if any(not isinstance(path, str) or not path or os.path.isabs(path) or ".." in path.split("/")
+               for path in (directory, dockerfile)):
+            raise ValueError(f"{key}/{component} has an invalid build context")
+        image_name, smoke = image.get("image_name", ""), image.get("smoke_command", "")
+        if (not isinstance(image_name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", image_name) or
+                not isinstance(smoke, str) or not smoke):
+            raise ValueError(f"{key}/{component} needs an image name and smoke command")
+        fixed_version = image.get("version", "")
+        if "version" in image and (not isinstance(fixed_version, str) or
+                                   not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", fixed_version)):
+            raise ValueError(f"{key}/{component} has an invalid fixed image version")
+        env = image.get("env")
+        if env:
+            if (not isinstance(env, dict) or env.get("component") not in backends or
+                    not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env.get("name", "")) or
+                    image.get("deploy") is False):
+                raise ValueError(f"{key}/{component} has an invalid runtime environment target")
+        elif image.get("deploy") is not False:
+            raise ValueError(f"{key}/{component} needs an environment target or deploy=false")
+        result.append({"component": component, "directory": directory, "dockerfile": dockerfile,
+                       "image_name": image["image_name"], "smoke_command": image["smoke_command"],
+                       "fixed_version": fixed_version, "env": env, "deploy": bool(env)})
+    return result
+
+
 def frontend_entry(entry):
     fe = entry.get("frontend") or {}
     if not fe.get("enabled"):
@@ -124,6 +167,11 @@ def release_plan(key, catalog, registry, version):
             "smoke_command": be.get("smoke_command", ""),
             "env": be.get("env"),
         })
+    for image in runtime_entries(key, entry):
+        image_version = image["fixed_version"] or version
+        components.append({**image, "kind": "runtime", "cache_key": cache_key(key, image["component"]),
+                           "version": image_version,
+                           "image": f"{registry}/{image['image_name']}:{image_version}"})
     if frontend:
         components.append({
             "component": "frontend",
@@ -144,7 +192,7 @@ def build_matrix(files, catalog, extra_plugins=()):
         if key:
             plugins.add(key)
 
-    backend, frontend = [], []
+    backend, frontend, runtime = [], [], []
     for key in sorted(plugins):
         entry = catalog[key]
         for be in backend_entries(key, entry):
@@ -167,11 +215,14 @@ def build_matrix(files, catalog, extra_plugins=()):
         fe = frontend_entry(entry)
         if fe:
             frontend.append({"plugin": key, **fe})
+        runtime.extend({"plugin": key, "cache_key": cache_key(key, image["component"]), **image}
+                       for image in runtime_entries(key, entry))
 
     return {
         "plugins": sorted(plugins),
         "backend": backend,
         "frontend": frontend,
+        "runtime": runtime,
         "infra": any(path.startswith(INFRA_PREFIXES) for path in files),
     }
 

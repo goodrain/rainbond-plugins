@@ -30,6 +30,19 @@ MULTI = {
     }
 }
 
+RUNTIMES = {
+    "rainbond-runtime": {
+        "release": {"enabled": True},
+        "backend": {"enabled": True, "directory": "runtime/backend", "image_name": "runtime-backend"},
+        "runtime_images": [
+            {"component": "scanner", "directory": "runtime/scanner", "image_name": "runtime-scanner",
+             "smoke_command": "sonar-scanner --version", "env": {"component": "backend", "name": "SCANNER_IMAGE"}},
+            {"component": "wrapper", "directory": "runtime/wrapper", "image_name": "runtime-wrapper",
+             "version": "0.71.1-r1", "smoke_command": "trivy --version", "deploy": False},
+        ],
+    }
+}
+
 
 class BuildMatrixTest(unittest.TestCase):
     def test_backend_and_frontend_changes_select_only_that_plugin(self):
@@ -174,11 +187,42 @@ class ReleasePlanTest(unittest.TestCase):
                 self.assertEqual(components[0]["image"], f"{self.REGISTRY}/{plugin}:1.2.3")
                 self.assertEqual(components[0]["entry_path"], entry_path)
 
-    def test_sourcescan_has_backend_and_frontend(self):
+    def test_sourcescan_has_backend_scanner_and_frontend(self):
         components = self.plan("rainbond-sourcescan")["components"]
-        self.assertEqual([c["component"] for c in components], ["backend", "frontend"])
+        self.assertEqual([c["component"] for c in components], ["backend", "scanner", "frontend"])
         self.assertEqual(components[0]["directory"], "rainbond-sourcescan")
         self.assertEqual(components[0]["image"], f"{self.REGISTRY}/rainbond-sourcescan-backend:1.2.3")
+        self.assertEqual(components[1]["env"], {"component": "backend", "name": "SCANNER_IMAGE"})
+
+    def test_security_runtime_version_is_independent_and_not_deployed_as_a_service(self):
+        components = self.plan("rainbond-security-center")["components"]
+        self.assertEqual([c["component"] for c in components], ["backend", "trivy-wrapper", "frontend"])
+        self.assertEqual(components[1]["image"], f"{self.REGISTRY}/rainbond-security-center-trivy:0.71.1-r1")
+        self.assertFalse(components[1]["deploy"])
+        self.assertEqual(components[1]["smoke_command"], "trivy --version")
+
+    def test_runtime_images_have_docker_checks_without_extra_go_backends(self):
+        matrix = changed_plugins.build_matrix([], RUNTIMES, extra_plugins=RUNTIMES)
+        self.assertEqual([c["component"] for c in matrix["backend"]], ["backend"])
+        self.assertEqual([c["component"] for c in matrix["runtime"]], ["scanner", "wrapper"])
+        self.assertTrue(all("go_files" not in component for component in matrix["runtime"]))
+        components = self.plan("rainbond-runtime", catalog=RUNTIMES)["components"]
+        self.assertEqual([c["kind"] for c in components], ["backend", "runtime", "runtime"])
+        self.assertEqual(components[1]["image"], f"{self.REGISTRY}/runtime-scanner:1.2.3")
+        self.assertEqual(components[1]["env"], {"component": "backend", "name": "SCANNER_IMAGE"})
+        self.assertEqual(components[2]["image"], f"{self.REGISTRY}/runtime-wrapper:0.71.1-r1")
+        self.assertEqual(components[2]["fixed_version"], "0.71.1-r1")
+        self.assertFalse(components[2]["deploy"])
+        self.assertEqual(self.plan("rainbond-runtime", version="9.0.0", catalog=RUNTIMES)["components"][2]["image"],
+                         components[2]["image"])
+
+    def test_runtime_images_need_an_environment_target_or_explicit_build_only_mode(self):
+        from copy import deepcopy
+        for updates in ({"env": None}, {"deploy": False}, {"env": {"component": "missing", "name": "SCANNER_IMAGE"}}):
+            catalog = deepcopy(RUNTIMES)
+            catalog["rainbond-runtime"]["runtime_images"][0].update(updates)
+            with self.subTest(updates=updates), self.assertRaises(ValueError):
+                self.plan("rainbond-runtime", catalog=catalog)
 
     def test_multi_component_plugin(self):
         components = self.plan("rainbond-multi", catalog=MULTI)["components"]
