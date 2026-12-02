@@ -55,7 +55,7 @@ def vm_bootstrap_contract(client, ctx, version):
             if isinstance(service.get(key), str):
                 row[key] = source_summary({"build_source": {"image": service[key]}}).get("image")
         row["ports"] = [{key: port.get(key) for key in ("container_port", "port", "protocol", "is_inner_service", "is_outer_service", "port_alias") if key in port}
-                        for port in service.get("ports") or [] if isinstance(port, dict)]
+                        for port in service.get("port_map_list", service.get("ports")) or [] if isinstance(port, dict)]
         accounts = set()
 
         def account_names(value):

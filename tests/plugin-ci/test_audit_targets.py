@@ -140,6 +140,23 @@ class AuditTargetsTests(unittest.TestCase):
         self.assertEqual(audit.highest_version(["3.2.1", "3.3", "bad", None]), "3.3")
         self.assertIsNone(audit.highest_version([None, "bad"]))
 
+    def test_vm_bootstrap_reads_the_console_snapshot_port_map_list(self):
+        ports = [{"container_port": 8001, "protocol": "http",
+                  "is_inner_service": True, "is_outer_service": True}]
+
+        class SnapshotClient:
+            def call(self, name, args):
+                if name == "rainbond_list_app_version_snapshots":
+                    return {"items": [{"version": "1.0.4", "version_id": 4}]}
+                if name == "rainbond_get_app_version_snapshot_detail":
+                    return {"detail": {"template": {"apps": [{
+                        "service_cname": "virtvnc", "port_map_list": ports, "ports": [],
+                    }]}}}
+                raise AssertionError(name)
+
+        result = audit.vm_bootstrap_contract(SnapshotClient(), {"app_id": 52}, "1.0.4")
+        self.assertEqual(result["components"][0]["ports"], ports)
+
     def test_vm_bootstrap_uses_matching_snapshot_and_exports_only_public_contract(self):
         class SnapshotClient:
             def call(self, name, args):
