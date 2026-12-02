@@ -198,7 +198,7 @@ export async function loadTemplates(options: MetadataOptions & { teamName?: stri
     const models = new Map<string, TemplateModel>();
     for (const arch of architectures) {
       try {
-        const remote = await readPages(`/console/enterprise/${current.enterpriseId}/cloud/markets/${marketName}/app-models`, { query_all: 'true', arch }, requestOptions);
+        const remote = await readPages(`/console/enterprise/${current.enterpriseId}/cloud/markets/${marketName}/app-models`, { query_all: 'false', arch }, requestOptions);
         for (const raw of remote) {
           const model = templateModel(raw);
           const previous = models.get(model.id);
