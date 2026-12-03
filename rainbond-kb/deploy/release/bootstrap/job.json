@@ -1,0 +1,49 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "rainbond-kb-secret-initialize-110",
+    "namespace": "rbd-plugins",
+    "labels": {
+      "app.kubernetes.io/part-of": "rainbond-databases"
+    }
+  },
+  "spec": {
+    "backoffLimit": 2,
+    "template": {
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/part-of": "rainbond-databases"
+        }
+      },
+      "spec": {
+        "serviceAccountName": "default",
+        "automountServiceAccountToken": true,
+        "restartPolicy": "OnFailure",
+        "containers": [
+          {
+            "name": "initialize",
+            "image": "registry.cn-hangzhou.aliyuncs.com/goodrain/rainbond:v6.11.0-dev-kb-arm-20261202-1321@sha256:a140ae561283b45542149948507c9d47c2f3c1b619d7b850ac477f8c09dd86b1",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "python",
+              "-u",
+              "-c",
+              "\"\"\"Initialize a per-installation data protection key without logging its value.\"\"\"\nimport base64\nimport json\nimport os\nimport pathlib\nimport secrets\nimport ssl\nimport urllib.error\nimport urllib.request\n\nsa = pathlib.Path('/var/run/secrets/kubernetes.io/serviceaccount')\nnamespace = (sa / 'namespace').read_text().strip()\nif namespace != 'rbd-plugins':\n    raise RuntimeError('Unexpected plugin namespace')\nname = os.environ.get('SECRET_NAME', 'kubeblocks-secret')\nif name != 'kubeblocks-secret' and not name.startswith('kb-arm-bootstrap-check-'):\n    raise RuntimeError('Unexpected secret name')\nbase = 'https://' + os.environ['KUBERNETES_SERVICE_HOST'] + ':' + os.environ.get('KUBERNETES_SERVICE_PORT_HTTPS', '443')\nheaders = {'Authorization': 'Bearer ' + (sa / 'token').read_text().strip(), 'Content-Type': 'application/json'}\ncontext = ssl.create_default_context(cafile=str(sa / 'ca.crt'))\ncollection = '/api/v1/namespaces/' + namespace + '/secrets'\n\ndef request(method, path, body=None):\n    data = None if body is None else json.dumps(body).encode()\n    req = urllib.request.Request(base + path, method=method, data=data, headers=headers)\n    try:\n        with urllib.request.urlopen(req, context=context, timeout=20) as response:\n            return response.status, json.load(response)\n    except urllib.error.HTTPError as error:\n        if error.code in (404, 409):\n            return error.code, {}\n        raise RuntimeError('Kubernetes API returned status ' + str(error.code)) from None\n\nstatus, existing = request('GET', collection + '/' + name)\ncreated = False\nif status == 404:\n    value = base64.b64encode(secrets.token_bytes(24)).decode()\n    body = {'apiVersion': 'v1', 'kind': 'Secret', 'metadata': {'name': name, 'namespace': namespace,\n            'labels': {'app.kubernetes.io/part-of': 'rainbond-databases'}}, 'type': 'Opaque',\n            'data': {'dataProtectionEncryptionKey': base64.b64encode(value.encode()).decode()}}\n    status, existing = request('POST', collection, body)\n    created = status == 201\n    if status == 409:\n        status, existing = request('GET', collection + '/' + name)\nif status not in (200, 201) or not existing.get('data', {}).get('dataProtectionEncryptionKey'):\n    raise RuntimeError('Data protection key initialization failed')\nprint(json.dumps({'namespace': namespace, 'secret_name': name, 'created': created, 'key_available': True}))\n"
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "5m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "100m",
+                "memory": "256Mi"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

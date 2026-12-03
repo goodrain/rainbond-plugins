@@ -35,3 +35,11 @@ scripts/**
 !*/
 
 !service/cluster/testdata/clickhouse-v1.0.1.json
+
+# Sources and pinned chart archives used by published database-plugin packages.
+!deploy/release/bootstrap/*.py
+!deploy/release/bootstrap/job.json
+!deploy/release/packaging/patch_arm_charts.py
+!deploy/release/packaging/arm-charts/provenance.json
+!deploy/release/packaging/arm-charts/charts/*.tgz
+!deploy/release/packaging/arm-charts/upstream/*.tgz

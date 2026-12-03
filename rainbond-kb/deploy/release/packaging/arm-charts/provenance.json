@@ -1,0 +1,41 @@
+[
+  {
+    "name": "clickhouse-1.0.1.tgz",
+    "source": "https://github.com/apecloud/helm-charts/releases/download/clickhouse-1.0.1/clickhouse-1.0.1.tgz",
+    "upstream_sha256": "0359ae6263074367a52d19bd48fbda63e3db29b006e750d86e48edcba9951ec2",
+    "packaged_sha256": "449d1172fc6c5c57ac78917163833839a18cec4e2ca7a4bb419df29ba96c927b",
+    "changes": [
+      "Selected matching ApeCloud domestic image registry in chart defaults"
+    ]
+  },
+  {
+    "name": "elasticsearch-1.0.1.tgz",
+    "source": "https://github.com/apecloud/helm-charts/releases/download/elasticsearch-1.0.1/elasticsearch-1.0.1.tgz",
+    "upstream_sha256": "ead3aecef850116941074c49a0f2544dccfa0aab3583b0e56b5ecd85e13d43ff",
+    "packaged_sha256": "9b945dce383415696149dc01a00a26d96152f65365030534dd7b4588cb21c68f",
+    "changes": [
+      "Disabled backup shell tracing and credential configuration output",
+      "Omitted unsupported Elasticsearch 6 template that incorrectly duplicates the Elasticsearch 8 resource",
+      "Selected matching ApeCloud domestic image registry in chart defaults"
+    ]
+  },
+  {
+    "name": "kafka-1.0.1.tgz",
+    "source": "https://github.com/apecloud/helm-charts/releases/download/kafka-1.0.1/kafka-1.0.1.tgz",
+    "upstream_sha256": "d8912d226ce39840723ab064878d4db8a3f6564ca32c78b7b1adedfd2bb15266",
+    "packaged_sha256": "001cacf0704abf8c9f1b6f4727d595655e9b16319076a1af36bb79964cb7f8a3",
+    "changes": [
+      "Selected matching ApeCloud domestic image registry in chart defaults"
+    ]
+  },
+  {
+    "name": "minio-1.0.1.tgz",
+    "source": "https://github.com/apecloud/helm-charts/releases/download/minio-1.0.1/minio-1.0.1.tgz",
+    "upstream_sha256": "28760ed1a564831fa18546c37db1a8a77ef3d1dccef27d1f4d1eba58e767d089",
+    "packaged_sha256": "eea0d1ebe9d26cbc970360c7dc801e485868e23009fa67c3962d2bbbacbbf7b3",
+    "changes": [
+      "Removed trailing tab characters from YAML lines",
+      "Selected matching ApeCloud domestic image registry in chart defaults"
+    ]
+  }
+]
