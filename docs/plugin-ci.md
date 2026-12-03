@@ -41,7 +41,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 - `smoke_command` 必须填写完整可执行命令及参数，例如 `kubectl version --client=true --short=true`：CI 用第一词覆盖镜像原 `ENTRYPOINT`，其余词作为参数，不能仅填参数。`test -x <二进制路径>` 仅适用于镜像中确实包含 `test` 时；distroless 镜像应使用真实 CLI 支持的离线版本或帮助命令，不能假设存在 shell 或 `test`。
 - KubeBlocks 使用不含 Shell 的 distroless 镜像，启动依赖集群配置，目前不配置离线 `smoke_command`；Go 编译和测试、镜像构建不能替代测试环境中的运行验证。
 - 源码扫描的 `scanner` runtime 构建固定上游版本的扫描器镜像，通过 `backend.SCANNER_IMAGE` 注入；安全中心 `trivy-wrapper` runtime 仅构建，消费它的关联 ConfigMap 随应用模板冻结。新登记的 runtime 只对包含该登记的 tag 生效，补发旧 tag 不会强加新组件。
-- GPU 的 `webhook-bootstrap` runtime 固定为 `1.0.0`、仅构建，无独立 Rainbond 组件或 `service_id`；安装时由应用关联 Job 引用该镜像，在目标集群生成 TLS Secret 并注册 Webhook。应用模板保存 Job、Service 和只读 Secret 挂载引用，私钥及 Secret 数据不进入镜像或快照。`/usr/local/bin/bootstrap --self-check` 只做离线自检，不连接集群或生成证书；实际安装仍需目标集群具备既有 ServiceAccount 权限且能拉取该镜像。
+- GPU 的 `webhook-bootstrap` runtime 固定为 `1.0.1`、仅构建，无独立 Rainbond 组件或 `service_id`；安装时由应用关联 Job 引用该镜像，在目标集群生成 TLS Secret 并注册 Webhook。应用模板保存 Job、Service 和只读 Secret 挂载引用，私钥及 Secret 数据不进入镜像或快照。`/usr/local/bin/bootstrap --self-check` 只做离线自检，不连接集群或生成证书；实际安装仍需目标集群具备既有 ServiceAccount 权限且能拉取该镜像。
 
 `PLUGIN_STAGING_TARGETS`（amd64）和 `PLUGIN_ARM_STAGING_TARGETS`（arm64）分别指定实际应用及组件。KubeBlocks 使用平台现有「数据库插件」应用中的 `rainblock` 单组件：清单 id 是 `rainbond-kb`，部署目标增加 `"platform_plugin_id": "rainbond-databases"`，用于等待正确的平台插件状态；快照和市场发布仍走同一应用流程。基础功能扩展、AI 助手和大模型组件暂不接入本次发版。
 
@@ -174,7 +174,7 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 - `arch` 必须与运行时选择的 `architecture` 一致。ARM 映射及其 `market` 必须显式填写 `"arch": "arm64"`，使用 ARM 环境中实际查询到的 `app_id`、组件 ID 和 ARM 市场应用的 `store_app_id`。ARM 配置缺失时直接失败，不会回退使用 amd64 环境或令牌。ARM 部署前还会读取真实组件架构，创建或复用快照时验证冻结模板与每个组件的架构，并从市场返回的元数据核对目标应用确实是 ARM 条目；配置里的架构声明不能替代这些检查。
 - `components` 的键是组件名：标准插件是 `backend` 和 `frontend`，只有前端的插件只写 `frontend`，只有后端的插件只写 `backend`，多组件插件写清单 `backends` 里的 `component`（不写带 `env` 的那几个），再加上实际存在的 `frontend`。例如流水线：`{"api": "<service_id>", "operator": "<service_id>", "frontend": "<service_id>"}`。
 - 可选 `plugin_views` 显式覆盖发布时的注入位置；不填则沿用已安装插件。它必须是无重复的数组，成员仅限 `Platform`、`Team`、`Application`、`Component`。非空数组要求配置 `components.frontend`；无页面的后端插件使用 `[]` 并省略 `frontend`，发布时会清除旧页面入口。前后端合并在一个组件时，可显式让 `frontend` 与 `backend` 指向同一 `service_id`。
-- 可选 `snapshot_resource_allowlist` 精确选择快照附带的关联资源，例如 `[{"kind":"Job","name":"rainbond-gpu-webhook-bootstrap-1-0-0"}]`；需要私有 Service 时再增加其实际类型和名称。配置必须为非空、无重复的 `{kind,name}` 数组，名称使用 DNS 子域格式；每项必须在正常分享草稿的完整资源列表中恰好匹配一次且 `content` 为非空字符串，未选资源不进入快照，源应用资源保持原样。复用快照须确认冻结资源无额外项，且内容与当前选中资源一致；创建后也会读回校验，单独发布时再次核对冻结资源集合。不配置则保留全部关联资源的原流程；日志只输出类型和名称。
+- 可选 `snapshot_resource_allowlist` 精确选择快照附带的关联资源，例如 `[{"kind":"Job","name":"rainbond-gpu-webhook-bootstrap-1-0-1"}]`；需要私有 Service 时再增加其实际类型和名称。配置必须为非空、无重复的 `{kind,name}` 数组，名称使用 DNS 子域格式；每项必须在正常分享草稿的完整资源列表中恰好匹配一次且 `content` 为非空字符串，未选资源不进入快照，源应用资源保持原样。复用快照须确认冻结资源无额外项，且内容与当前选中资源一致；创建后也会读回校验，单独发布时再次核对冻结资源集合。不配置则保留全部关联资源的原流程；日志只输出类型和名称。
 - `app_id` 和 `service_id` 在控制台的应用和组件页面 URL 里能看到，也可以用 rainbond MCP 的 `rainbond_get_team_apps` 和 `rainbond_query_components` 查到。
 - `market_id` 是**测试环境**里绑定的市场 ID，用 `rainbond_query_cloud_markets` 查询。这个市场需要有 Write 权限。
 - `store_app_id` 是市场里所选架构对应插件应用的 app_key（来自市场只读查询）。例如流水线的 ARM64 条目与 amd64 条目分别配置，新版本只挂在本次所选条目下。

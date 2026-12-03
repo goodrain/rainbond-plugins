@@ -14,7 +14,7 @@ rainbond-gpu 保留 HTTP API `8080`，并在 Pod 与集群内 Service 上统一�
 
 ## 平台插件市场安装
 
-市场模板使用 [webhook-bootstrap](../../runtime/webhook-bootstrap/README.md) `1.0.0` 一次性 Job 自动供给首次安装的 TLS Secret，不需要预先准备私钥或安装 cert-manager。集中 CI 构建工具镜像，发布时将 `kubernetes/webhook-bootstrap-job.yaml.tpl` 中的 `${WEBHOOK_BOOTSTRAP_IMAGE}` 替换为该固定版本的发布镜像，将 Job 作为普通应用关联资源打包。若普通组件端口配置已生成 `rainbond-gpu` Service，直接复用，不能再添加同名关联 Service；只有端口配置未提供该名称时，才打包可选的 `kubernetes/webhook-service.yaml` 纯 ClusterIP 模板。Job 名带工具版本，避免升级时修改既有 Job 的不可变 PodSpec。
+市场模板使用 [webhook-bootstrap](../../runtime/webhook-bootstrap/README.md) `1.0.1` 一次性 Job 自动供给首次安装的 TLS Secret，不需要预先准备私钥或安装 cert-manager。集中 CI 构建工具镜像，发布时将 `kubernetes/webhook-bootstrap-job.yaml.tpl` 中的 `${WEBHOOK_BOOTSTRAP_IMAGE}` 替换为该版本经核验的双架构 OCI index 固定引用 `image@sha256:...`，将 Job 作为普通应用关联资源打包。若普通组件端口配置已生成 `rainbond-gpu` Service，直接复用，不能再添加同名关联 Service；只有端口配置未提供该名称时，才打包可选的 `kubernetes/webhook-service.yaml` 纯 ClusterIP 模板。Job 名为 `rainbond-gpu-webhook-bootstrap-1-0-1`，随工具版本递增；使用 `restartPolicy: Never`、`backoffLimit: 2` 保留失败 Pod，便于检查初始化日志。
 
 后端组件必须保存以下 Kubernetes 属性，随快照一起导出；Secret 与组件、Job、Service 必须在同一 namespace：
 

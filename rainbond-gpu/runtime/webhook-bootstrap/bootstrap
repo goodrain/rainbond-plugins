@@ -9,6 +9,7 @@ if [ "${1:-}" = "--self-check" ] && [ "$#" -eq 1 ]; then
     kube-webhook-certgen create --help >/dev/null
     curl --version >/dev/null
     sha256sum --version >/dev/null
+    timeout --version >/dev/null
     echo 'GPU webhook bootstrap tools and shell syntax verified'
     exit 0
 fi
@@ -23,7 +24,7 @@ umask 077
 work_dir=$(mktemp -d /tmp/gpu-webhook.XXXXXX)
 trap 'rm -rf "$work_dir"' EXIT
 trap 'exit 1' HUP INT TERM
-k() { kubectl --cache-dir="$work_dir/cache" --request-timeout=10s "$@"; }
+k() { timeout 15s kubectl --cache-dir="$work_dir/cache" "$@"; }
 kn() { k --namespace="$NAMESPACE" "$@"; }
 webhook_resource=mutatingwebhookconfigurations.admissionregistration.k8s.io
 secret_name=rainbond-gpu-webhook-tls
