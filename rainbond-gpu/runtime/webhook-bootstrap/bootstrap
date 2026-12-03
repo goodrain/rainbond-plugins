@@ -1,0 +1,255 @@
+#!/bin/sh
+set -eu
+
+# This path is also the offline CI smoke test. It never contacts Kubernetes or
+# generates certificates, even when the image runs outside a cluster.
+if [ "${1:-}" = "--self-check" ] && [ "$#" -eq 1 ]; then
+    sh -n "$0"
+    kubectl version --client=true >/dev/null
+    kube-webhook-certgen create --help >/dev/null
+    curl --version >/dev/null
+    sha256sum --version >/dev/null
+    echo 'GPU webhook bootstrap tools and shell syntax verified'
+    exit 0
+fi
+[ "$#" -eq 0 ] || { echo 'Usage: bootstrap [--self-check]' >&2; exit 1; }
+
+fail() { echo "GPU webhook bootstrap: $*" >&2; exit 1; }
+: "${NAMESPACE:?NAMESPACE must come from the Pod namespace field}"
+case "$NAMESPACE" in *[!a-z0-9-]*|'') fail 'Invalid namespace' ;; esac
+[ "${#NAMESPACE}" -le 63 ] || fail 'Invalid namespace length'
+
+umask 077
+work_dir=$(mktemp -d /tmp/gpu-webhook.XXXXXX)
+trap 'rm -rf "$work_dir"' EXIT
+trap 'exit 1' HUP INT TERM
+k() { kubectl --cache-dir="$work_dir/cache" --request-timeout=10s "$@"; }
+kn() { k --namespace="$NAMESPACE" "$@"; }
+webhook_resource=mutatingwebhookconfigurations.admissionregistration.k8s.io
+secret_name=rainbond-gpu-webhook-tls
+marker_name=rainbond-gpu-webhook-ready
+
+existing_webhook=$(k get "$webhook_resource" rainbond-gpu --ignore-not-found -o name)
+existing_secret=$(kn get secret "$secret_name" --ignore-not-found -o name)
+if [ -z "$existing_secret" ]; then
+    [ -z "$existing_webhook" ] || fail 'Webhook exists but its TLS Secret is missing; refusing certificate rotation'
+    # Recheck immediately before minting. Never repair a live webhook by silently
+    # replacing its signing CA. The vendor tool itself uses Secret Create only.
+    [ -z "$(k get "$webhook_resource" rainbond-gpu --ignore-not-found -o name)" ] \
+        || fail 'Webhook appeared without a TLS Secret; refusing certificate creation'
+    timeout 60s kube-webhook-certgen create \
+        --host="rainbond-gpu.${NAMESPACE}.svc,rainbond-gpu.${NAMESPACE}.svc.cluster.local" \
+        --namespace="$NAMESPACE" --secret-name="$secret_name" \
+        --cert-name=tls.crt --key-name=tls.key --log-level=warn
+fi
+
+# Only public CA/certificate fields are selected. Never read, print, export or
+# write the private key, or invoke certgen for a pre-existing external Secret.
+secret_ca=$(kn get secret "$secret_name" -o 'jsonpath={.data.ca}')
+certificate_hash() {
+    public_cert=$(kn get secret "$secret_name" -o 'jsonpath={.data.tls\.crt}')
+    [ -n "$public_cert" ] || fail 'TLS Secret has no public tls.crt'
+    printf '%s' "$public_cert" | base64 --decode > "$work_dir/tls.crt"
+    hash_line=$(sha256sum "$work_dir/tls.crt")
+    printf '%s' "${hash_line%% *}"
+}
+cert_sha=$(certificate_hash)
+webhook_ca() {
+    k get "$webhook_resource" rainbond-gpu \
+        -o 'jsonpath={.webhooks[?(@.name=="gpu-workloads.rainbond.io")].clientConfig.caBundle}'
+}
+owner_info() {
+    k get rbdplugins.rainbond.io rainbond-gpu --ignore-not-found \
+        -o 'go-template={{if not .metadata.deletionTimestamp}}{{.metadata.uid}}{{"|"}}{{.spec.namespace}}{{end}}'
+}
+resolve_address() {
+    # Pod status and Endpoint IPs come from Kubernetes, never a user-supplied
+    # hostname. Reject nonnumeric syntax; curl also validates the literal IP.
+    case "$1" in
+        *:*)
+            case "$1" in *[!0-9a-fA-F:]*|*:::*) fail 'Invalid numeric backend Pod IPv6 address' ;; esac
+            case "$1" in *:*:*) ;; *) fail 'Invalid backend Pod IPv6 format' ;; esac
+            [ "${#1}" -le 39 ] || fail 'Invalid backend Pod IPv6 length'
+            printf '[%s]' "$1"
+            ;;
+        *)
+            case "$1" in *[!0-9.]*|''|.*|*..*|*.) fail 'Invalid numeric backend Pod IPv4 address' ;; esac
+            IFS=. read -r ip_a ip_b ip_c ip_d ip_extra <<EOF
+$1
+EOF
+            [ -z "$ip_extra" ] || fail 'Invalid backend Pod IPv4 format'
+            for octet in "$ip_a" "$ip_b" "$ip_c" "$ip_d"; do
+                case "$octet" in ''|????*|0[0-9]*) fail 'Invalid backend Pod IPv4 octet' ;; esac
+                [ "$octet" -le 255 ] || fail 'Invalid backend Pod IPv4 octet'
+            done
+            printf '%s' "$1"
+            ;;
+    esac
+}
+if [ -n "$existing_webhook" ]; then
+    ca_bundle=$(webhook_ca)
+    [ -n "$ca_bundle" ] || fail 'Existing webhook has no public CA for gpu-workloads.rainbond.io'
+    [ -z "$secret_ca" ] || [ "$secret_ca" = "$ca_bundle" ] \
+        || fail 'Secret CA differs from the existing webhook; existing configuration was preserved'
+else
+    [ -n "$secret_ca" ] || fail 'Existing TLS Secret needs a public data.ca before first webhook registration'
+    ca_bundle=$secret_ca
+fi
+printf '%s' "$ca_bundle" | base64 --decode > "$work_dir/ca.crt"
+
+# Market resources can start before the first RBDPlugin is registered. Wait for
+# its actual live UID and a Running backend with /ready and HTTPS. Pod Ready itself
+# requires the marker below, so waiting on Ready here would create a deadlock.
+deadline=$(( $(date +%s) + 600 ))
+owner_uid=
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    owner=$(owner_info)
+    case "$owner" in
+        *"|$NAMESPACE") owner_uid=${owner%|*} ;;
+        *) owner_uid= ;;
+    esac
+    pod_ips=$(kn get pods -l app=rainbond-gpu \
+        -o 'go-template={{range .items}}{{if not .metadata.deletionTimestamp}}{{if eq .status.phase "Running"}}{{if .status.podIPs}}{{range .status.podIPs}}{{.ip}}{{"\n"}}{{end}}{{else}}{{if .status.podIP}}{{.status.podIP}}{{"\n"}}{{end}}{{end}}{{end}}{{end}}{{end}}')
+    endpoint_ips=$(kn get endpoints rainbond-gpu --ignore-not-found \
+        -o 'go-template={{range .subsets}}{{$subset := .}}{{range .ports}}{{if eq .port 443}}{{range $subset.addresses}}{{.ip}}{{"\n"}}{{end}}{{range $subset.notReadyAddresses}}{{.ip}}{{"\n"}}{{end}}{{end}}{{end}}{{end}}')
+    pod_ip=
+    while IFS= read -r candidate_ip; do
+        [ -n "$candidate_ip" ] || continue
+        while IFS= read -r endpoint_ip; do
+            if [ "$endpoint_ip" = "$candidate_ip" ]; then pod_ip=$candidate_ip; break; fi
+        done <<EOF
+$endpoint_ips
+EOF
+        [ -z "$pod_ip" ] || break
+    done <<EOF
+$pod_ips
+EOF
+    if [ -n "$owner_uid" ] && [ -n "$pod_ip" ]; then
+        resolve_ip=$(resolve_address "$pod_ip")
+        # Pin only this Kubernetes-selected private backend IP. The URL still
+        # carries the final Service DNS for Host/SNI and CA/SAN verification.
+        application_status=$(curl --silent --noproxy '*' --proto '=http' \
+            --resolve "rainbond-gpu.${NAMESPACE}.svc:8080:${resolve_ip}" \
+            --connect-timeout 3 --max-time 5 --output /dev/null --write-out '%{http_code}' \
+            "http://rainbond-gpu.${NAMESPACE}.svc:8080/ready") || application_status=
+        # The authoritative handler returns 405 to GET. This proves a real TLS
+        # handshake, correct Service DNS/SAN and handler route, without sending
+        # a synthetic AdmissionReview or disabling certificate verification.
+        status=$(curl --silent --noproxy '*' --proto '=https' \
+            --resolve "rainbond-gpu.${NAMESPACE}.svc:443:${resolve_ip}" \
+            --connect-timeout 3 --max-time 5 --cacert "$work_dir/ca.crt" \
+            --output /dev/null --write-out '%{http_code}' \
+            "https://rainbond-gpu.${NAMESPACE}.svc:443/admission/v1/mutate-workloads") || status=
+        [ "$application_status" = 200 ] && [ "$status" = 405 ] && break
+    fi
+    sleep 2
+done
+[ "${application_status:-}" = 200 ] && [ "${status:-}" = 405 ] \
+    || fail 'Timed out waiting for application /ready, HTTPS endpoint and installed RBDPlugin'
+case "$owner_uid" in *[!a-f0-9-]*|'') fail 'Invalid installed RBDPlugin UID' ;; esac
+
+# Refuse concurrent CA changes, and preserve all existing webhook policy, rules,
+# ownership and configuration. This utility is not a certificate rotator.
+[ "$(kn get secret "$secret_name" -o 'jsonpath={.data.ca}')" = "$secret_ca" ] \
+    || fail 'TLS Secret CA changed while waiting; refusing registration'
+[ "$(certificate_hash)" = "$cert_sha" ] \
+    || fail 'TLS certificate changed while waiting; refusing registration'
+[ "$(owner_info)" = "$owner_uid|$NAMESPACE" ] \
+    || fail 'Installed RBDPlugin changed while waiting; refusing a stale owner reference'
+if [ -n "$(k get "$webhook_resource" rainbond-gpu --ignore-not-found -o name)" ]; then
+    [ "$(webhook_ca)" = "$ca_bundle" ] || fail 'Existing webhook CA changed; configuration was preserved'
+else
+    [ -z "$existing_webhook" ] || fail 'Existing webhook was removed while waiting; refusing to replace its configuration'
+
+# A single Create publishes the complete configuration with CA and live owner.
+# AlreadyExists is deliberately not turned into Apply/Update on a concurrent install.
+k create -f - <<EOF
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: rainbond-gpu
+  ownerReferences:
+    - apiVersion: rainbond.io/v1alpha1
+      kind: RBDPlugin
+      name: rainbond-gpu
+      uid: "$owner_uid"
+      blockOwnerDeletion: false
+webhooks:
+  - name: gpu-workloads.rainbond.io
+    admissionReviewVersions: [v1]
+    clientConfig:
+      caBundle: "$ca_bundle"
+      service:
+        namespace: "$NAMESPACE"
+        name: rainbond-gpu
+        port: 443
+        path: /admission/v1/mutate-workloads
+    rules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets]
+        scope: Namespaced
+    objectSelector:
+      matchExpressions:
+        - key: service_alias
+          operator: Exists
+    sideEffects: None
+    failurePolicy: Ignore
+    matchPolicy: Equivalent
+    reinvocationPolicy: Never
+    timeoutSeconds: 2
+EOF
+fi
+
+# Verify the actual registration before releasing the backend's readiness gate.
+[ "$(webhook_ca)" = "$ca_bundle" ] || fail 'Registered webhook CA does not match the verified HTTPS backend'
+webhook_target=$(k get "$webhook_resource" rainbond-gpu \
+    -o 'jsonpath={range .webhooks[?(@.name=="gpu-workloads.rainbond.io")]}{.clientConfig.service.namespace}{"|"}{.clientConfig.service.name}{"|"}{.clientConfig.service.port}{"|"}{.clientConfig.service.path}{end}')
+[ "$webhook_target" = "$NAMESPACE|rainbond-gpu|443|/admission/v1/mutate-workloads" ] \
+    || fail 'Existing webhook targets a different Service or path; configuration was preserved'
+[ "$(owner_info)" = "$owner_uid|$NAMESPACE" ] \
+    || fail 'Installed RBDPlugin changed before readiness publication'
+
+marker=$(kn get configmap "$marker_name" --ignore-not-found \
+    -o 'go-template={{if not .metadata.deletionTimestamp}}{{.metadata.resourceVersion}}|{{index .data "tls.crt.sha256"}}|{{len .metadata.ownerReferences}}|{{range .metadata.ownerReferences}}{{.apiVersion}}|{{.kind}}|{{.name}}|{{.uid}}{{end}}{{end}}')
+if [ -z "$marker" ]; then
+    kn create -f - <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "$marker_name"
+  namespace: "$NAMESPACE"
+  ownerReferences:
+    - apiVersion: rainbond.io/v1alpha1
+      kind: RBDPlugin
+      name: rainbond-gpu
+      uid: "$owner_uid"
+      blockOwnerDeletion: false
+data:
+  tls.crt.sha256: "$cert_sha"
+EOF
+else
+    IFS='|' read -r marker_version marker_hash marker_owner_count marker_api marker_kind marker_owner_name marker_owner_uid <<EOF
+$marker
+EOF
+    [ "$marker_owner_count|$marker_api|$marker_kind|$marker_owner_name|$marker_owner_uid" = "1|rainbond.io/v1alpha1|RBDPlugin|rainbond-gpu|$owner_uid" ] \
+        || fail 'Existing public readiness marker has a different owner'
+    case "$marker_version" in *[!0-9]*|'') fail 'Invalid readiness marker resourceVersion' ;; esac
+    case "$marker_hash" in *[!a-f0-9]*|'') fail 'Invalid public certificate hash in readiness marker' ;; esac
+    [ "${#marker_hash}" -eq 64 ] || fail 'Invalid readiness marker hash length'
+    if [ "$marker_hash" != "$cert_sha" ]; then
+        # CAS changes only this owned ConfigMap's public certificate digest.
+        # A conflict stops the Job; it never overwrites an unrelated marker.
+        cat > "$work_dir/marker-patch.json" <<EOF
+[
+  {"op":"test","path":"/metadata/resourceVersion","value":"$marker_version"},
+  {"op":"test","path":"/metadata/ownerReferences/0/uid","value":"$owner_uid"},
+  {"op":"test","path":"/data/tls.crt.sha256","value":"$marker_hash"},
+  {"op":"replace","path":"/data/tls.crt.sha256","value":"$cert_sha"}
+]
+EOF
+        kn patch configmap "$marker_name" --type=json --patch-file="$work_dir/marker-patch.json"
+    fi
+fi
+echo 'GPU webhook HTTPS and registration verified; public readiness marker available'

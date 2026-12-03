@@ -12,6 +12,57 @@ rainbond-gpu 保留 HTTP API `8080`，并在 Pod 与集群内 Service 上统一�
 
 本功能不需要自定义 CRD。若集群已有 cert-manager，可以选择使用 `Certificate` 和 `Issuer`/`ClusterIssuer` 生成证书；这些是可选的 cert-manager CR，不是 rainbond-gpu 的安装依赖。
 
+## 平台插件市场安装
+
+市场模板使用 [webhook-bootstrap](../../runtime/webhook-bootstrap/README.md) `1.0.0` 一次性 Job 自动供给首次安装的 TLS Secret，不需要预先准备私钥或安装 cert-manager。集中 CI 构建工具镜像，发布时将 `kubernetes/webhook-bootstrap-job.yaml.tpl` 中的 `${WEBHOOK_BOOTSTRAP_IMAGE}` 替换为该固定版本的发布镜像，将 Job 作为普通应用关联资源打包。若普通组件端口配置已生成 `rainbond-gpu` Service，直接复用，不能再添加同名关联 Service；只有端口配置未提供该名称时，才打包可选的 `kubernetes/webhook-service.yaml` 纯 ClusterIP 模板。Job 名带工具版本，避免升级时修改既有 Job 的不可变 PodSpec。
+
+后端组件必须保存以下 Kubernetes 属性，随快照一起导出；Secret 与组件、Job、Service 必须在同一 namespace：
+
+```yaml
+labels:
+  app: rainbond-gpu
+volumes:
+  - name: webhook-tls
+    secret:
+      secretName: rainbond-gpu-webhook-tls
+  - name: admission-ready
+    configMap:
+      name: rainbond-gpu-webhook-ready
+      optional: true
+      items:
+        - key: tls.crt.sha256
+          path: tls.crt.sha256
+volumeMounts:
+  - name: webhook-tls
+    mountPath: /app/tls
+    readOnly: true
+  - name: admission-ready
+    mountPath: /app/admission-ready
+    readOnly: true
+readinessProbe:
+  exec:
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        wget -q -T 2 -O /dev/null http://127.0.0.1:8080/ready
+        test -s /app/admission-ready/tls.crt.sha256
+        actual="$(sha256sum /app/tls/tls.crt)"
+        test "${actual%% *}" = "$(cat /app/admission-ready/tls.crt.sha256)"
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+```
+
+这些属性只引用 Secret/ConfigMap 名称，不包含 Secret data。标记必须 optional 并挂载整个目录，不使用 subPath；首次安装缺标记时后端仍能启动，但保持 NotReady，标记生成后由 kubelet 自动投射。市场包只包含 Job、必要时的可选 ClusterIP Service、镜像和挂载/探针引用，不包含生成的 Secret、公开标记或预先注册的 MutatingWebhookConfiguration。已有其他自定义卷/挂载/标签时应合并保留。
+
+Job 沿用平台现有 `default` ServiceAccount 权限，不附加新 RBAC。它先保留或创建 Secret，从带 `app=rainbond-gpu` 的 Running、未删除后端 Pod IP 与最终 Service 的 443 Endpoint（含 NotReadyAddresses）取交集，再用 `curl --resolve` 向选出的数字 IPv4/IPv6 请求 HTTP `/ready` 和 HTTPS handler；请求保留最终 Service DNS、Host/SNI 及 CA/SAN 校验，不传认证头、不跳过 TLS。两项分别返回 200、405 且实际 RBDPlugin UID 已出现后才注册 webhook。不会覆盖平台生成 Service 的 selector 或 `publishNotReadyAddresses`，也不等待 Pod Ready。已有 Secret 与 webhook 不做轮换或策略覆盖；CA 不匹配、已有 webhook 却缺 Secret时失败并保留现状。Job 总时限 3600 秒，脚本主等待 600 秒。
+
+实际注册的 CA 和 Service 目标确认正确后，Job 才创建仅含 `tls.crt.sha256` 的公开 ConfigMap 标记；内容是公开 `tls.crt` 的 SHA256，不是证书或私钥。已有标记验证实时 owner 和摘要，更新仅对自己的公开摘要执行 resourceVersion/旧值 CAS；发生冲突就停止。后端 exec readiness 保留缓存及 HTTPS 就绪语义，必须同时满足 `/ready` 和挂载证书摘要匹配，确保首次注册失败时 CI 不会把组件当成可发布状态。
+
+首次注册的 webhook 与公开标记使用集群级 RBDPlugin 的实时 UID 作为 owner，正常删除该 CR 后由 Kubernetes GC 清理；已有手工注册继续沿用原有卸载方式。生成的 Secret 不列为应用关联资源，默认保留供重新安装复用。下面的手工证书流程仍适用于已有外部签发体系。
+
 以下命令使用路径变量，不包含任何真实证书或私钥：
 
 ```bash

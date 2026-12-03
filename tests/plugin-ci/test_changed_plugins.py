@@ -173,10 +173,10 @@ class ReleasePlanTest(unittest.TestCase):
         return changed_plugins.release_plan(plugin, catalog, self.REGISTRY, version)
 
     def test_standard_plugin(self):
-        plan = self.plan("rainbond-gpu")
+        plan = self.plan("rainbond-observability")
         self.assertEqual([(c["component"], c["kind"], c["image"]) for c in plan["components"]], [
-            ("backend", "backend", "registry.example/rbd-plugins/rainbond-gpu-backend:1.2.3"),
-            ("frontend", "frontend", "registry.example/rbd-plugins/rainbond-gpu:1.2.3"),
+            ("backend", "backend", "registry.example/rbd-plugins/rainbond-observability-backend:1.2.3"),
+            ("frontend", "frontend", "registry.example/rbd-plugins/rainbond-observability:1.2.3"),
         ])
 
     def test_frontend_only_plugins(self):
@@ -200,6 +200,25 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertEqual(components[1]["image"], f"{self.REGISTRY}/rainbond-security-center-trivy:0.71.1-r1")
         self.assertFalse(components[1]["deploy"])
         self.assertEqual(components[1]["smoke_command"], "trivy --version")
+
+    def test_gpu_tls_bootstrap_is_fixed_version_build_only_without_an_extra_go_backend(self):
+        components = self.plan("rainbond-gpu", version="2.0.2")["components"]
+        self.assertEqual([c["component"] for c in components], ["backend", "webhook-bootstrap", "frontend"])
+        runtime = components[1]
+        self.assertEqual(runtime["kind"], "runtime")
+        self.assertEqual(runtime["directory"], "rainbond-gpu/runtime/webhook-bootstrap")
+        self.assertEqual(runtime["dockerfile"], "Dockerfile")
+        self.assertEqual(runtime["fixed_version"], "1.0.0")
+        self.assertEqual(runtime["image"], f"{self.REGISTRY}/rainbond-gpu-webhook-bootstrap:1.0.0")
+        self.assertEqual(runtime["smoke_command"], "/usr/local/bin/bootstrap --self-check")
+        self.assertFalse(runtime["deploy"])
+        self.assertIsNone(runtime["env"])
+        self.assertEqual(self.plan("rainbond-gpu", version="9.0.0")["components"][1]["image"], runtime["image"])
+        matrix = changed_plugins.build_matrix(["rainbond-gpu/runtime/webhook-bootstrap/bootstrap"], CATALOG)
+        self.assertEqual([c["component"] for c in matrix["runtime"]], ["webhook-bootstrap"])
+        self.assertEqual(len(matrix["backend"]), 1)
+        self.assertEqual(len(matrix["frontend"]), 1)
+        self.assertNotIn("go_files", matrix["runtime"][0])
 
     def test_vm_builds_and_maps_its_standalone_virtvnc_runtime(self):
         components = self.plan("rainbond-vm", version="1.0.4")["components"]

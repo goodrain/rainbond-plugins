@@ -12,6 +12,7 @@ name: Plugin Release
 # and continues the same way. By default a successful staging deployment publishes
 # that snapshot to the app market and creates the GitHub Release. Set auto_publish
 # to false to verify business operations first, then use action=publish.
+# action=build stops after verified multi-architecture images are pushed.
 # action=publish
 # remains available to publish an existing staging snapshot separately.
 # See docs/plugin-ci.md for the one-time settings (secrets and variables).
@@ -25,12 +26,13 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "release = build/deploy/publish; staging = deploy an existing tag; publish = publish a snapshot; audit = read target versions/images/health"
+        description: "release = build/deploy/publish; build = verify/push images only; staging = deploy an existing tag; publish = publish a snapshot; audit = read target versions/images/health"
         required: true
         type: choice
         default: release
         options:
           - release
+          - build
           - staging
           - publish
           - audit
@@ -48,11 +50,11 @@ on:
         type: boolean
         default: true
       plugin:
-        description: "Plugin id, e.g. rainbond-observability. With release it picks the next version; with staging/publish and no tag it uses the plugin's latest tag"
+        description: "Plugin id, e.g. rainbond-observability. With release/build it picks the next version; with staging/publish and no tag it uses the plugin's latest tag"
         required: false
         type: string
       bump:
-        description: "release only, when no tag is given: patch for fixes, minor for features, major for breaking changes"
+        description: "release/build, when no tag is given: patch for fixes, minor for features, major for breaking changes"
         required: false
         type: choice
         default: patch
@@ -119,7 +121,7 @@ jobs:
     if: github.event.inputs.action != 'audit'
     runs-on: ubuntu-latest
     permissions:
-      contents: write   # action=release pushes the new tag
+      contents: write   # action=release/build can push a new tag
     outputs:
       architecture: ${{ steps.r.outputs.architecture }}
       tag: ${{ steps.r.outputs.tag }}
@@ -168,7 +170,7 @@ jobs:
             jq -e --arg p "${PLUGIN}" '.plugins[$p]' build/plugin-catalog.json >/dev/null \
               || { echo "::error::unknown plugin ${PLUGIN}; see build/plugin-catalog.json"; exit 1; }
             latest="$(git tag --list "${PLUGIN}/v*" --sort=-v:refname | grep -E '/v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)"
-            if [[ "${ACTION}" != "release" ]]; then
+            if [[ "${ACTION}" != "release" && "${ACTION}" != "build" ]]; then
               [[ -n "${latest}" ]] || { echo "::error::${PLUGIN} has no release tag yet"; exit 1; }
               TAG="${latest}"
             else
@@ -185,17 +187,21 @@ jobs:
           # Validate the selected app and architecture before creating a tag or
           # spending time building images, including for staging/publish actions.
           python3 scripts/plugin-ci/rainbond_release.py validate-target --plugin "${TAG%%/*}"
-          if [[ "${ACTION}" == "release" ]]; then
-            [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::run release from main"; exit 1; }
-            git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
-              && { echo "::error::${TAG} already exists; use action=staging to redeploy it"; exit 1; }
-            # The version must be above every version already in the market,
-            # or users never see the upgrade.
-            python3 scripts/plugin-ci/rainbond_release.py check-version \
-              --plugin "${TAG%%/*}" --version "${TAG#*/v}"
-            git tag "${TAG}" origin/main
-            git push origin "refs/tags/${TAG}"
-            echo "Created ${TAG} at $(git rev-parse --short origin/main)"
+          if [[ "${ACTION}" == "release" || "${ACTION}" == "build" ]]; then
+            # An existing build tag is immutable and follows staging's image
+            # reuse checks. Only a new tag needs the release version preflight.
+            if [[ "${ACTION}" == "release" ]] || ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::run release/build from main"; exit 1; }
+              git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
+                && { echo "::error::${TAG} already exists; use action=staging to redeploy it"; exit 1; }
+              # The version must be above every version already in the market,
+              # or users never see the upgrade.
+              python3 scripts/plugin-ci/rainbond_release.py check-version \
+                --plugin "${TAG%%/*}" --version "${TAG#*/v}"
+              git tag "${TAG}" origin/main
+              git push origin "refs/tags/${TAG}"
+              echo "Created ${TAG} at $(git rev-parse --short origin/main)"
+            fi
           fi
           git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || { echo "::error::tag ${TAG} not found"; exit 1; }
           # Keep the workflow's tooling: older tags predate --release-plan.
@@ -487,7 +493,7 @@ jobs:
 
   staging:
     needs: [resolve, images]
-    if: ${{ !cancelled() && needs.images.result == 'success' }}
+    if: ${{ !cancelled() && github.event.inputs.action != 'build' && needs.images.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

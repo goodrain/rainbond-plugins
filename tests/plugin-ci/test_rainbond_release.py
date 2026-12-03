@@ -112,6 +112,7 @@ class FakeServer:
 
 def happy_answers():
     return {
+        "rainbond_get_component_detail": {"service_source": "docker_image", "arch": "amd64"},
         "rainbond_change_component_image": {"app_id": 12},
         "rainbond_build_component": [{"event_id": "ev-backend"}, {"event_id": "ev-frontend"}],
         "rainbond_wait_for_build_completion": [{"status": "running"}, {"status": "success"}],
@@ -322,7 +323,7 @@ class ArchitectureTargetTest(unittest.TestCase):
         answers["rainbond_list_platform_plugins"] = {"items": [
             {"plugin_id": "rainbond-enterprise-pipeline", "installed": True, "status": "RUNNING"}]}
         answers["rainbond_get_app_health_overview"] = health("arm-api", "arm-operator", "arm-ui")
-        answers["rainbond_get_component_detail"] = {"arch": "arm64"}
+        answers["rainbond_get_component_detail"] = {"arch": "arm64", "service_source": "docker_image"}
         answers["rainbond_create_app_version_snapshot"]["snapshot"]["arch"] = "arm64"
         answers["rainbond_get_app_version_snapshot_detail"] = {"detail": {"template": {
             "arch": "arm64", "apps": [{"arch": "arm64"}]}}}
@@ -342,6 +343,8 @@ class ArchitectureTargetTest(unittest.TestCase):
         self.assertEqual(executor["attr_value"], "reg/rbd-pipeline-executor:3.1.0")
         snapshots = [args for name, args in server.calls if name == "rainbond_list_app_version_snapshots"]
         self.assertEqual(snapshots, [{"team_name": "arm-plugins", "region_name": "rainbond", "app_id": 81}])
+        details = [args["service_id"] for name, args in server.calls if name == "rainbond_get_component_detail"]
+        self.assertEqual(details, ["arm-api", "arm-operator", "arm-ui"])
 
     def test_architecture_mismatch_blocks_version_check_and_publish(self):
         with mock.patch.dict(os.environ, {
@@ -379,6 +382,79 @@ class DeployStagingTest(unittest.TestCase):
         answers["rainbond_wait_for_build_completion"] = {"status": "success"}
         answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
         return answers
+
+    def test_source_code_image_or_env_owner_blocks_before_any_write_on_both_architectures(self):
+        for architecture in ("amd64", "arm64"):
+            for env_owner in (False, True):
+                with self.subTest(architecture=architecture, env_owner=env_owner):
+                    answers = self.dependency_answers()
+                    target = {**TARGETS["rainbond-observability"], "arch": architecture,
+                              "market": {"arch": architecture}}
+                    plan = [{"component": "frontend", "image": "frontend"},
+                            {"component": "scanner", "image": "scanner",
+                             "env": {"component": "backend", "name": "SCANNER_IMAGE"}}] if env_owner else {
+                                 "backend": "backend", "frontend": "frontend"}
+                    server = FakeServer(answers)
+
+                    def component_source(request, timeout=None):
+                        params = json.loads(request.data)["params"]
+                        if params["name"] == "rainbond_get_component_detail":
+                            server.answers[params["name"]] = {
+                                "arch": architecture, "language": "dockerfile", "git_url": "PRIVATE_SOURCE_DATA",
+                                "service_source": "source_code" if params["arguments"]["service_id"] == "svc-backend"
+                                else "docker_image",
+                            }
+                        return server(request, timeout=timeout)
+
+                    client = rainbond_release.McpClient("http://staging", "unused", opener=component_source)
+                    with mock.patch.dict(os.environ, {"RELEASE_ARCHITECTURE": architecture,
+                            "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}, clear=True):
+                        with self.assertRaisesRegex(rainbond_release.RainbondError, "source_code") as error:
+                            rainbond_release.deploy_staging(client, "rainbond-observability", "2.3.0",
+                                                            plan, sleep=lambda _: None)
+                    self.assertNotIn("PRIVATE_SOURCE_DATA", str(error.exception))
+                    self.assertTrue(server.calls)
+                    self.assertTrue(all(name == "rainbond_get_component_detail" for name, _ in server.calls))
+
+    def test_image_and_market_sources_pass_without_changing_the_source(self):
+        for sources in (("docker_image", "market"), ("docker_run", "docker_compose")):
+            with self.subTest(sources=sources):
+                answers = happy_answers()
+                answers["rainbond_get_component_detail"] = [
+                    {"service_source": source, "language": "dockerfile"} for source in sources]
+                server = FakeServer(answers)
+                self.assertEqual(rainbond_release.deploy_staging(
+                    self.client(server), "rainbond-observability", "2.3.0", {"backend": "b", "frontend": "f"},
+                    sleep=lambda _: None), 99)
+                details = [args["service_id"] for name, args in server.calls if name == "rainbond_get_component_detail"]
+                self.assertEqual(details, ["svc-backend", "svc-frontend"])
+                self.assertNotIn("rainbond_update_component_build_source", [name for name, _ in server.calls])
+
+    def test_unverifiable_owner_source_stops_without_exposing_details_or_tool_errors(self):
+        for detail in ({}, {"service_source": "PRIVATE_SOURCE_DATA"}, {"service_source": "package_build"}, None,
+                       Exception("PRIVATE_SOURCE_DATA")):
+            with self.subTest(detail=detail):
+                answers = self.dependency_answers()
+                answers["rainbond_get_component_detail"] = detail
+                server = FakeServer(answers)
+                with self.assertRaises(rainbond_release.RainbondError) as error:
+                    rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                    {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+                self.assertNotIn("PRIVATE_SOURCE_DATA", str(error.exception))
+                self.assertTrue(all(name == "rainbond_get_component_detail" for name, _ in server.calls))
+
+    def test_foreign_source_code_dependencies_are_not_subject_to_the_image_source_guard(self):
+        answers = self.dependency_answers()
+        for component in answers["rainbond_get_app_health_overview"][0]["components"]:
+            if component["service_id"] in {"svc-sonar", "svc-postgres"}:
+                component["service_source"] = "source_code"
+        server = FakeServer(answers)
+        rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                        {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        details = [args["service_id"] for name, args in server.calls if name == "rainbond_get_component_detail"]
+        self.assertEqual(details, ["svc-backend", "svc-frontend"])
+        starts = [args["service_ids"] for name, args in server.calls if name == "rainbond_operate_app"]
+        self.assertEqual(starts, [["svc-sonar", "svc-postgres"]])
 
     def test_closed_foreign_dependencies_start_once_without_image_or_env_changes(self):
         server = FakeServer(self.dependency_answers())
@@ -419,7 +495,8 @@ class DeployStagingTest(unittest.TestCase):
         with self.assertRaisesRegex(rainbond_release.RainbondError, "component list"):
             rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
                                             {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
-        self.assertEqual([name for name, _ in server.calls], ["rainbond_get_app_health_overview"])
+        self.assertEqual([name for name, _ in server.calls], [
+            "rainbond_get_component_detail", "rainbond_get_component_detail", "rainbond_get_app_health_overview"])
 
     def test_closed_dependency_without_a_service_id_stops_before_any_write(self):
         answers = happy_answers()
@@ -428,12 +505,15 @@ class DeployStagingTest(unittest.TestCase):
         with self.assertRaisesRegex(rainbond_release.RainbondError, "no service_id"):
             rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
                                             {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
-        self.assertEqual([name for name, _ in server.calls], ["rainbond_get_app_health_overview"])
+        self.assertEqual([name for name, _ in server.calls], [
+            "rainbond_get_component_detail", "rainbond_get_component_detail", "rainbond_get_app_health_overview"])
 
     def test_arm_closed_dependency_architecture_is_verified_before_any_write(self):
         target = {**TARGETS["rainbond-observability"], "arch": "arm64", "market": {"arch": "arm64"}}
         answers = self.dependency_answers()
-        answers["rainbond_get_component_detail"] = [{"arch": "arm64"}, {"arch": "arm64"}, {"arch": "amd64"}]
+        answers["rainbond_get_component_detail"] = [
+            {"arch": "arm64", "service_source": "docker_image"},
+            {"arch": "arm64", "service_source": "docker_image"}, {"arch": "amd64"}]
         server = FakeServer(answers)
         with mock.patch.dict(os.environ, {"RELEASE_ARCHITECTURE": "arm64",
                 "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}, clear=True):
@@ -585,7 +665,8 @@ class DeployStagingTest(unittest.TestCase):
         )
         self.assertEqual(version_id, 99)
         names = [name for name, _ in server.calls]
-        self.assertEqual(names[:5], [
+        self.assertEqual(names[:7], [
+            "rainbond_get_component_detail", "rainbond_get_component_detail",
             "rainbond_get_app_health_overview",
             "rainbond_change_component_image", "rainbond_build_component",
             "rainbond_change_component_image", "rainbond_build_component",
@@ -826,8 +907,9 @@ class DeployStagingTest(unittest.TestCase):
                                         PIPELINE_PLAN, sleep=lambda _: None)
         names = [n for n, _ in server.calls]
         # The executor image goes into the operator's env before any deployment starts.
-        self.assertEqual(names[:2], ["rainbond_get_app_health_overview", "rainbond_manage_component_envs"])
-        env = server.calls[1][1]
+        self.assertEqual(names[:5], ["rainbond_get_component_detail"] * 3 +
+                         ["rainbond_get_app_health_overview", "rainbond_manage_component_envs"])
+        env = next(args for name, args in server.calls if name == "rainbond_manage_component_envs")
         self.assertEqual((env["service_id"], env["operation"], env["attr_name"], env["attr_value"]),
                          ("svc-operator", "upsert", "EXECUTOR_IMAGE", "reg/rbd-pipeline-executor:3.1.0"))
         switched = [(a["service_id"], a["image"]) for n, a in server.calls if n == "rainbond_change_component_image"]
