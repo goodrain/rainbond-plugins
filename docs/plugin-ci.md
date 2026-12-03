@@ -29,7 +29,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 | 只有后端 | `backend`，`frontend.enabled: false` | 组件 `backend` | KubeBlocks 适配器 |
 | 下游任务镜像 | 额外的 `runtime_images` | Docker runtime，不增加 Go 后端 | 源码扫描 scanner、安全中心 Trivy wrapper |
 
-- 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）用的是第三方镜像，发版不改它们，原样随快照发布。
+- 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）的第三方镜像和配置原样随快照发布。部署前完整校验发布组件映射，再读取同一应用的健康状态：仅对本次镜像构建或环境更新未覆盖、且状态为 `closed` 的实际组件调用 `start`，运行中或正在部署的组件不重复启动。新启动的依赖继续保持运行，其真实事件和组件就绪状态都通过后才能创建快照；缺失事件或启动结果未知会停止流程，须先核对应用状态，不自动重放。ARM 新启动依赖也须先通过组件架构校验；此流程不会启动其他应用。
 - `runtime_images` 用于仓库内有 Docker 构建上下文的运行镜像。每项填写 `component`、`directory`、`image_name` 和 `smoke_command`；通过 `env` 引用的镜像在部署时写入宿主后端环境变量。VM 的 `virtvnc` 是已有独立组件，必须显式填写 `deploy: true`，并在目标 `components.virtvnc` 中映射实际组件 ID；无 `env` 又未显式声明 `deploy` 时会拒绝发版。只需构建的镜像必须明确填写 `deploy: false`，不会创建或查找虚构的 Rainbond 组件。
 - runtime 镜像默认跟随应用版本。独立固定版本通过 `version` 声明；例如安全中心 Trivy wrapper 为 `0.71.1-r1`。已有固定版本只在双架构齐全、构建上下文摘要与版本一致且 OCI 来源提交记录存在时复用；应用其他目录的提交不会使它重建或改写。上下文摘要由所选 tag 内该目录的 Git tree 和 Dockerfile 路径计算，上游来源与校验值应固定在 Dockerfile 中；上下文改变需要提升独立版本。首次构建的实际源码提交保留在 OCI revision 中，不伪装为后续应用版本的提交。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。

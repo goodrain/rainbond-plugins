@@ -375,16 +375,50 @@ def normalize_components(images):
              "deploy": c.get("deploy", True)} for c in images]
 
 
+def start_closed_dependencies(client, ctx, owned_service_ids, architecture):
+    """Start stopped third-party components in this app without rebuilding them."""
+    health = client.call("rainbond_get_app_health_overview", ctx)
+    components = health.get("components")
+    if not isinstance(components, list):
+        raise RainbondError("app health returned no component list before dependency startup")
+    closed = []
+    for component in components:
+        if not isinstance(component, dict) or str(component.get("status") or "").lower() != "closed":
+            continue
+        service_id = component.get("service_id")
+        if not isinstance(service_id, str) or not service_id.strip():
+            raise RainbondError("closed app component has no service_id")
+        if service_id not in owned_service_ids and service_id not in closed:
+            closed.append(service_id)
+    if not closed:
+        return []
+    if architecture == "arm64":
+        for service_id in closed:
+            detail = client.call("rainbond_get_component_detail", {**ctx, "service_id": service_id})
+            require_architecture(detail.get("arch"), architecture, f"dependency {service_id}")
+    log(f"starting {len(closed)} closed dependency components in app {ctx['app_id']}")
+    result = client.call("rainbond_operate_app", {**ctx, "action": "start", "service_ids": closed})
+    events = result.get("event_ids")
+    if (not isinstance(events, list) or len(events) != len(closed)
+            or any(not isinstance(event, dict) or event.get("service_id") not in closed
+                   or not isinstance(event.get("event_id"), str) or not event["event_id"].strip()
+                   for event in events)
+            or {event["service_id"] for event in events} != set(closed)):
+        # The write may have applied: stop for caller read-back, never replay it.
+        raise RainbondError("dependency start returned missing or unexpected event_ids; inspect app state before retrying")
+    return [(f"dependency:{event['service_id']}", event["service_id"], event["event_id"]) for event in events]
+
+
 def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
     target = load_target(plugin)
     ctx = staging_context(target)
     components = target["components"]
     deadline = time.monotonic() + timeout
     plan = normalize_components(images)
-    verify_component_architectures(client, ctx, target)
 
     switch = []        # (role, service_id, image)
     redeploy = []      # roles whose image is unchanged but whose env changed
+    env_updates = []
     for item in plan:
         # Build-only runtime images have already passed the workflow's image
         # gate. Their consumer configuration is part of the app template.
@@ -396,18 +430,22 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         if not service_id:
             raise RainbondError(f"staging target for {plugin} has no '{owner}' component")
         if env:
-            log(f"[{owner}] setting {env['name']}={item['image']} ({item['component']} image)")
-            client.call("rainbond_manage_component_envs", {
-                **ctx, "service_id": service_id, "operation": "upsert",
-                "attr_name": env["name"], "name": env["name"], "attr_value": item["image"],
-            })
+            env_updates.append((owner, service_id, env["name"], item["image"], item["component"]))
             redeploy.append(owner)
         else:
             switch.append((item["component"], service_id, item["image"]))
     switched = {role for role, _, _ in switch}
     redeploy = [role for role in dict.fromkeys(redeploy) if role not in switched]
 
-    events = []
+    verify_component_architectures(client, ctx, target)
+    owned_service_ids = {service_id for _, service_id, _ in switch} | {components[role] for role in redeploy}
+    events = start_closed_dependencies(client, ctx, owned_service_ids, target.get("arch", "amd64"))
+    for owner, service_id, name, image, component in env_updates:
+        log(f"[{owner}] setting {name}={image} ({component} image)")
+        client.call("rainbond_manage_component_envs", {
+            **ctx, "service_id": service_id, "operation": "upsert",
+            "attr_name": name, "name": name, "attr_value": image,
+        })
     for role, service_id, image in switch:
         log(f"[{role}] switching {service_id} to {image}")
         client.call("rainbond_change_component_image", {**ctx, "service_id": service_id, "image": image})
