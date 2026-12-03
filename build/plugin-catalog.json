@@ -140,6 +140,16 @@
         "image_name": "rainbond-gpu-backend",
         "smoke_command": "/app/rainbond-gpu -h"
       },
+      "runtime_images": [
+        {
+          "component": "webhook-bootstrap",
+          "directory": "rainbond-gpu/runtime/webhook-bootstrap",
+          "image_name": "rainbond-gpu-webhook-bootstrap",
+          "version": "1.0.0",
+          "deploy": false,
+          "smoke_command": "/usr/local/bin/bootstrap --self-check"
+        }
+      ],
       "release": {
         "enabled": true
       }

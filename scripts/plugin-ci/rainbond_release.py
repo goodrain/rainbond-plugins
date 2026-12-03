@@ -280,14 +280,39 @@ def require_architecture(value, architecture, description):
         raise RainbondError(f"{description} architecture does not match {architecture}")
 
 
+def read_release_component_detail(client, ctx, service_id):
+    try:
+        detail = client.call("rainbond_get_component_detail", {**ctx, "service_id": service_id})
+    except Exception:
+        # Detail/tool errors may contain source configuration. Never print it.
+        raise RainbondError(f"cannot verify build source and architecture for component {service_id}") from None
+    if not isinstance(detail, dict):
+        raise RainbondError(f"cannot verify build source and architecture for component {service_id}")
+    return detail
+
+
 def verify_component_architectures(client, ctx, target):
     # Keep legacy amd64 environments compatible; ARM is explicitly opt-in and
     # must prove its live components are ARM before any image/env mutation.
+    details = {}
     if target.get("arch", "amd64") != "arm64":
-        return
+        return details
     for role, service_id in target["components"].items():
-        detail = client.call("rainbond_get_component_detail", {**ctx, "service_id": service_id})
-        require_architecture(detail.get("arch"), "arm64", f"component {role}")
+        if service_id not in details:
+            details[service_id] = read_release_component_detail(client, ctx, service_id)
+        require_architecture(details[service_id].get("arch"), "arm64", f"component {role}")
+    return details
+
+
+def verify_component_image_sources(client, ctx, owners, details):
+    for role, service_id in owners.items():
+        if service_id not in details:
+            details[service_id] = read_release_component_detail(client, ctx, service_id)
+        source = details[service_id].get("service_source")
+        if source == "source_code":
+            raise RainbondError(f"component {role} uses source_code; configure its image build source before releasing")
+        if not isinstance(source, str) or source not in {"docker_image", "docker_run", "docker_compose", "market"}:
+            raise RainbondError(f"component {role} has no verified image build source; configure it before releasing")
 
 
 def verify_snapshot_architecture(client, ctx, snapshot, architecture):
@@ -437,8 +462,11 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     switched = {role for role, _, _ in switch}
     redeploy = [role for role in dict.fromkeys(redeploy) if role not in switched]
 
-    verify_component_architectures(client, ctx, target)
-    owned_service_ids = {service_id for _, service_id, _ in switch} | {components[role] for role in redeploy}
+    owners = {role: service_id for role, service_id, _ in switch}
+    owners.update({role: components[role] for role in redeploy})
+    details = verify_component_architectures(client, ctx, target)
+    verify_component_image_sources(client, ctx, owners, details)
+    owned_service_ids = set(owners.values())
     events = start_closed_dependencies(client, ctx, owned_service_ids, target.get("arch", "amd64"))
     for owner, service_id, name, image, component in env_updates:
         log(f"[{owner}] setting {name}={image} ({component} image)")

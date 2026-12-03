@@ -1,0 +1,18 @@
+# Optional: omit when normal component ports already create this Service name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rainbond-gpu
+spec:
+  type: ClusterIP
+  selector:
+    app: rainbond-gpu
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+    - name: webhook
+      port: 443
+      targetPort: 443
+      protocol: TCP

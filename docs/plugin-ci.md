@@ -23,13 +23,14 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 
 | 插件类型 | 清单写法 | 构建的镜像 | 例子 |
 |---|---|---|---|
-| 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心、GPU 管理、源码扫描 |
+| 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心 |
 | 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心 |
 | 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 告警中心（n9e）；流水线（api、operator、executor） |
 | 只有后端 | `backend`，`frontend.enabled: false` | 组件 `backend` | KubeBlocks 适配器 |
-| 下游任务镜像 | 额外的 `runtime_images` | Docker runtime，不增加 Go 后端 | 源码扫描 scanner、安全中心 Trivy wrapper |
+| 下游任务镜像 | 额外的 `runtime_images` | Docker runtime，不增加 Go 后端 | 源码扫描 scanner、安全中心 Trivy wrapper、GPU webhook-bootstrap |
 
 - 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）的第三方镜像和配置原样随快照发布。部署前完整校验发布组件映射，再读取同一应用的健康状态：仅对本次镜像构建或环境更新未覆盖、且状态为 `closed` 的实际组件调用 `start`，运行中或正在部署的组件不重复启动。新启动的依赖继续保持运行，其真实事件和组件就绪状态都通过后才能创建快照；缺失事件或启动结果未知会停止流程，须先核对应用状态，不自动重放。ARM 新启动依赖也须先通过组件架构校验；此流程不会启动其他应用。
+- 两种架构在任何发布写入前都会读取实际组件详情，核对本次镜像和环境变量宿主的构建来源；`docker_image`、`docker_run`、`docker_compose` 和既有 `market` 来源可继续。`source_code` 即使语言为 `dockerfile` 仍会重新拉源码，必须先通过平台正常配置将发布目标一次性设为镜像构建；来源未知或详情接口不可用也会停止。CI 不自动覆盖源码仓库或启动命令，也不改变其他依赖组件的构建来源。
 - `runtime_images` 用于仓库内有 Docker 构建上下文的运行镜像。每项填写 `component`、`directory`、`image_name` 和 `smoke_command`；通过 `env` 引用的镜像在部署时写入宿主后端环境变量。VM 的 `virtvnc` 是已有独立组件，必须显式填写 `deploy: true`，并在目标 `components.virtvnc` 中映射实际组件 ID；无 `env` 又未显式声明 `deploy` 时会拒绝发版。只需构建的镜像必须明确填写 `deploy: false`，不会创建或查找虚构的 Rainbond 组件。
 - runtime 镜像默认跟随应用版本。独立固定版本通过 `version` 声明；例如安全中心 Trivy wrapper 为 `0.71.1-r1`。已有固定版本只在双架构齐全、构建上下文摘要与版本一致且 OCI 来源提交记录存在时复用；应用其他目录的提交不会使它重建或改写。上下文摘要由所选 tag 内该目录的 Git tree 和 Dockerfile 路径计算，上游来源与校验值应固定在 Dockerfile 中；上下文改变需要提升独立版本。首次构建的实际源码提交保留在 OCI revision 中，不伪装为后续应用版本的提交。
 - `backends` 里每一项都要有 `component`（组件名，同时是 `PLUGIN_STAGING_TARGETS` 里 `components` 的键）、`directory`、`image_name`，可选 `dockerfile`、`smoke_command`。
@@ -40,6 +41,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 - `smoke_command` 必须填写完整可执行命令及参数，例如 `kubectl version --client=true --short=true`：CI 用第一词覆盖镜像原 `ENTRYPOINT`，其余词作为参数，不能仅填参数。`test -x <二进制路径>` 仅适用于镜像中确实包含 `test` 时；distroless 镜像应使用真实 CLI 支持的离线版本或帮助命令，不能假设存在 shell 或 `test`。
 - KubeBlocks 使用不含 Shell 的 distroless 镜像，启动依赖集群配置，目前不配置离线 `smoke_command`；Go 编译和测试、镜像构建不能替代测试环境中的运行验证。
 - 源码扫描的 `scanner` runtime 构建固定上游版本的扫描器镜像，通过 `backend.SCANNER_IMAGE` 注入；安全中心 `trivy-wrapper` runtime 仅构建，消费它的关联 ConfigMap 随应用模板冻结。新登记的 runtime 只对包含该登记的 tag 生效，补发旧 tag 不会强加新组件。
+- GPU 的 `webhook-bootstrap` runtime 固定为 `1.0.0`、仅构建，无独立 Rainbond 组件或 `service_id`；安装时由应用关联 Job 引用该镜像，在目标集群生成 TLS Secret 并注册 Webhook。应用模板保存 Job、Service 和只读 Secret 挂载引用，私钥及 Secret 数据不进入镜像或快照。`/usr/local/bin/bootstrap --self-check` 只做离线自检，不连接集群或生成证书；实际安装仍需目标集群具备既有 ServiceAccount 权限且能拉取该镜像。
 
 `PLUGIN_STAGING_TARGETS`（amd64）和 `PLUGIN_ARM_STAGING_TARGETS`（arm64）分别指定实际应用及组件。KubeBlocks 使用平台现有「数据库插件」应用中的 `rainblock` 单组件：清单 id 是 `rainbond-kb`，部署目标增加 `"platform_plugin_id": "rainbond-databases"`，用于等待正确的平台插件状态；快照和市场发布仍走同一应用流程。基础功能扩展、AI 助手和大模型组件暂不接入本次发版。
 
@@ -101,6 +103,8 @@ git push origin rainbond-observability/v2.3.0
 6. 创建 GitHub Release，说明里附上实际验证发布的架构、镜像地址和这个插件目录的提交记录。同一 tag 补发另一架构时，在已有 Release 说明中追加该架构的验证结果。
 
 在 Run workflow 里把 `action` 选为 `staging`（同样可以只填 `plugin`，表示最新的 tag），会核验并复用已有 tag 的镜像（缺失时才构建），然后重新部署到所选测试环境，适合在测试环境出问题后重试。重试时，如果所选架构的测试应用中同名快照已经存在，会直接沿用；不会到另一架构环境查找快照。
+
+需要先准备安装工具镜像时，从 main 运行 `action=build`：填写插件和 `bump`，或指定完整 tag。新 tag 沿用 `release` 的目标和市场版本检查后在 main 上创建；已有 tag 保持不变，仍读取 tag 内清单，并按双架构、来源提交及固定 runtime 上下文摘要校验已有镜像。此模式运行所有后端检查、镜像构建与双架构冒烟后停止，不部署应用、不创建快照、不发布市场或 GitHub Release。GPU 首次接入安装 Job 时，先完成 `build`，再把验证过的初始化镜像 digest 配入应用关联 Job，最后对同一 tag 执行 `staging`、`publish`；默认 `release` 仍是一键完整发布。
 
 `action=staging` 只部署和创建快照。需要单独发布已有快照时，使用 `action=publish`，填写 `plugin` 或完整 tag，并选择该快照所属的 `architecture`；这个入口会跳过构建和部署，但仍校验目标架构。
 

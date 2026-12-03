@@ -41,6 +41,24 @@ def manifest(*architectures):
 
 
 class PublicationGateTest(unittest.TestCase):
+    def test_build_runs_image_gates_but_skips_staging_and_publication(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn("          - build\n", workflow)
+        staging = re.search(r"^  staging:\n.*?^    if: (.*?)\n", workflow, re.M | re.S).group(1)
+        for action, result, expected in (("build", "success", False), ("release", "success", True),
+                                         ("staging", "success", True), ("", "success", True),
+                                         ("release", "failure", False)):
+            with self.subTest(action=action, images=result):
+                expression = staging.removeprefix("${{").removesuffix("}}")
+                expression = expression.replace("github.event.inputs.action", repr(action))
+                expression = expression.replace("needs.images.result", repr(result))
+                expression = expression.replace("!cancelled()", "True").replace("&&", "and").replace("||", "or")
+                self.assertEqual(eval(expression.strip(), {"__builtins__": {}}), expected)
+        for job in ("verify", "images"):
+            block = workflow.split(f"  {job}:\n", 1)[1].split("  staging:\n", 1)[0]
+            self.assertIn("github.event.inputs.action != 'publish'", block)
+            self.assertNotIn("github.event.inputs.action != 'build'", block)
+
     def test_same_image_builds_are_serialized_across_release_versions(self):
         images = WORKFLOW.read_text().split("  images:\n", 1)[1].split("  staging:\n", 1)[0]
         self.assertRegex(images, r"concurrency:\n      group: plugin-image-\$\{\{ matrix.image \}\}\n      cancel-in-progress: false")
@@ -71,6 +89,8 @@ class PublicationGateTest(unittest.TestCase):
             ("push", "", "", "success", True),
             ("workflow_dispatch", "publish", "false", "skipped", True),
             ("workflow_dispatch", "staging", "true", "success", False),
+            ("workflow_dispatch", "build", "true", "success", False),
+            ("workflow_dispatch", "build", "true", "skipped", False),
             ("workflow_dispatch", "release", "true", "failure", False),
         ]
         for event, action, auto_publish, staging, expected in cases:
@@ -132,7 +152,13 @@ class LegacyTagPlanningTest(unittest.TestCase):
         self.source_sha = self.git("rev-parse", "HEAD").strip()
         self.git("tag", self.tag)
         self.planner.write_text((ROOT / "scripts/plugin-ci/changed_plugins.py").read_text())
-        (scripts / "rainbond_release.py").write_text("print('current target validated')\n")
+        (scripts / "rainbond_release.py").write_text(
+            "import json, os, pathlib, sys\n"
+            "with (pathlib.Path(os.environ['RUNNER_TEMP']) / 'release-tool-calls.jsonl').open('a') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if os.environ.get('FAIL_RELEASE_STEP') == sys.argv[1]:\n"
+            "    raise SystemExit('preflight rejected')\n"
+            "print('current target validated')\n")
         current = json.loads(json.dumps(self.catalog))
         current["registry"] = "registry.example/current"
         current["plugins"][self.plugin]["release"]["enabled"] = False
@@ -164,8 +190,8 @@ class LegacyTagPlanningTest(unittest.TestCase):
                               env={**self.environment, "ACTION": action},
                               capture_output=True, text=True)
 
-    def test_staging_and_publish_use_current_tooling_with_the_tagged_catalog(self):
-        for action in ("staging", "publish"):
+    def test_existing_tag_actions_use_current_tooling_with_the_tagged_catalog(self):
+        for action in ("build", "staging", "publish"):
             with self.subTest(action=action):
                 self.git("checkout", "-q", "main")
                 Path(self.environment["GITHUB_OUTPUT"]).write_text("")
@@ -185,6 +211,44 @@ class LegacyTagPlanningTest(unittest.TestCase):
                 self.assertEqual(components[1]["entry_path"], "/static/main.js")
                 self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.tooling_sha)
                 self.assertEqual(self.git("rev-parse", self.tag).strip(), self.source_sha)
+
+    def test_build_creates_a_new_tag_on_main_after_both_read_only_preflights(self):
+        self.environment["TAG"] = self.plugin + "/v1.0.1"
+        result = self.run_step("Pick or create the tag", "build")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git("rev-parse", self.environment["TAG"]).strip(), self.tooling_sha)
+        calls = [json.loads(line) for line in (self.runner / "release-tool-calls.jsonl").read_text().splitlines()]
+        self.assertEqual(calls, [["validate-target", "--plugin", self.plugin],
+                                 ["check-version", "--plugin", self.plugin, "--version", "1.0.1"]])
+
+    def test_build_without_an_explicit_tag_bumps_instead_of_retagging_the_latest(self):
+        self.environment["TAG"] = ""
+        result = self.run_step("Pick or create the tag", "build")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git("rev-parse", self.plugin + "/v1.0.1").strip(), self.tooling_sha)
+        self.assertEqual(self.git("rev-parse", self.tag).strip(), self.source_sha)
+
+    def test_new_build_tag_is_never_created_after_failed_preflight_or_from_another_branch(self):
+        tag = self.plugin + "/v1.0.1"
+        self.environment["TAG"] = tag
+        for step in ("validate-target", "check-version", "off-main"):
+            with self.subTest(step=step):
+                self.environment["FAIL_RELEASE_STEP"] = step
+                self.environment["GITHUB_REF"] = "refs/heads/topic" if step == "off-main" else "refs/heads/main"
+                result = self.run_step("Pick or create the tag", "build")
+                self.assertNotEqual(result.returncode, 0)
+                exists = subprocess.run(["git", "rev-parse", "--verify", "refs/tags/" + tag], cwd=self.repo,
+                                        capture_output=True)
+                self.assertNotEqual(exists.returncode, 0)
+
+    def test_build_of_an_existing_tag_never_retags_or_checks_a_new_market_version(self):
+        self.environment["FAIL_RELEASE_STEP"] = "check-version"
+        result = self.run_step("Pick or create the tag", "build")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git("rev-parse", self.tag).strip(), self.source_sha)
+        self.assertEqual(self.git("tag", "--list").splitlines(), [self.tag])
+        calls = [json.loads(line) for line in (self.runner / "release-tool-calls.jsonl").read_text().splitlines()]
+        self.assertEqual(calls, [["validate-target", "--plugin", self.plugin]])
 
 
 FAKE_DOCKER = r'''
@@ -269,6 +333,13 @@ class ReleasedImageReuseTest(unittest.TestCase):
         self.assertIn("linux/amd64", configs[0][4])
         self.assertIn("linux/arm64", configs[1][4])
         self.assertTrue(all(call[:3] == ["buildx", "imagetools", "inspect"] for call in calls))
+
+    def test_build_reuses_existing_images_only_after_matching_the_tagged_revision(self):
+        selected = self.run_step("Select new or existing image", ACTION="build")
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        self.assertEqual(self.output.read_text(), "reuse=true\n")
+        self.assertEqual(self.verify().returncode, 0)
+        self.assertNotEqual(self.verify(REVISION_arm64="b" * 40).returncode, 0)
 
     def test_staging_skips_every_image_build_and_frontend_packaging_on_reuse(self):
         for name in ("Build and push backend image", "Build and push runtime image", "Build and package frontend", "Build and push frontend image"):
@@ -357,7 +428,7 @@ class ReleasedImageReuseTest(unittest.TestCase):
         self.assertEqual(self.verify().returncode, 0)
 
     def test_only_explicit_not_found_permits_building(self):
-        for action in ("release", "staging"):
+        for action in ("release", "build", "staging"):
             with self.subTest(action=action):
                 result = self.run_step("Select new or existing image", ACTION=action, IMAGE_STATE="absent")
                 self.assertEqual(result.returncode, 0, result.stderr)
