@@ -360,6 +360,157 @@ class DeployStagingTest(unittest.TestCase):
     def client(self, server):
         return rainbond_release.McpClient("http://staging:7071/", "tkn", opener=server)
 
+    def dependency_answers(self):
+        answers = happy_answers()
+        initial = {"components": [
+            {"service_id": "svc-backend", "status": "closed"},
+            {"service_id": "svc-frontend", "status": "CLOSED"},
+            {"service_id": "svc-sonar", "status": "closed"},
+            {"service_id": "svc-postgres", "status": "closed"},
+            {"service_id": "svc-redis", "status": "running"},
+            {"service_id": "svc-active-rollout", "status": "starting"},
+        ]}
+        answers["rainbond_get_app_health_overview"] = [initial, health(
+            "svc-backend", "svc-frontend", "svc-sonar", "svc-postgres", "svc-redis")]
+        answers["rainbond_operate_app"] = {"action": "start", "event_ids": [
+            {"service_id": "svc-sonar", "event_id": "ev-sonar"},
+            {"service_id": "svc-postgres", "event_id": "ev-postgres"},
+        ]}
+        answers["rainbond_wait_for_build_completion"] = {"status": "success"}
+        answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
+        return answers
+
+    def test_closed_foreign_dependencies_start_once_without_image_or_env_changes(self):
+        server = FakeServer(self.dependency_answers())
+        plan = [
+            {"component": "scanner", "image": "reg/scanner:2.3.0",
+             "env": {"component": "backend", "name": "SCANNER_IMAGE"}},
+            {"component": "frontend", "image": "reg/frontend:2.3.0"},
+            {"component": "wrapper", "image": "reg/wrapper:fixed", "deploy": False},
+        ]
+        self.assertEqual(rainbond_release.deploy_staging(
+            self.client(server), "rainbond-observability", "2.3.0", plan, sleep=lambda _: None), 99)
+        starts = [args for name, args in server.calls if name == "rainbond_operate_app"]
+        self.assertEqual(starts, [{"team_name": "plugins", "region_name": "rainbond", "app_id": 12,
+                                  "action": "start", "service_ids": ["svc-sonar", "svc-postgres"]}])
+        writes = [(name, args["service_id"]) for name, args in server.calls if name in {
+            "rainbond_change_component_image", "rainbond_build_component", "rainbond_manage_component_envs"}]
+        self.assertEqual(writes, [("rainbond_manage_component_envs", "svc-backend"),
+                                  ("rainbond_change_component_image", "svc-frontend"),
+                                  ("rainbond_build_component", "svc-frontend"),
+                                  ("rainbond_build_component", "svc-backend")])
+        waits = {(args["service_id"], args["event_id"]) for name, args in server.calls
+                 if name == "rainbond_wait_for_build_completion"}
+        self.assertTrue({("svc-sonar", "ev-sonar"), ("svc-postgres", "ev-postgres")} <= waits)
+        self.assertEqual(server.calls[-1][0], "rainbond_create_app_version_snapshot")
+
+    def test_running_foreign_dependencies_are_not_restarted(self):
+        answers = happy_answers()
+        answers["rainbond_get_app_health_overview"] = health("svc-backend", "svc-frontend", "svc-postgres")
+        server = FakeServer(answers)
+        rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                        {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        self.assertNotIn("rainbond_operate_app", [name for name, _ in server.calls])
+
+    def test_unavailable_dependency_inventory_stops_before_any_write(self):
+        answers = happy_answers()
+        answers["rainbond_get_app_health_overview"] = {"app_status": "closed"}
+        server = FakeServer(answers)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "component list"):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                            {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        self.assertEqual([name for name, _ in server.calls], ["rainbond_get_app_health_overview"])
+
+    def test_closed_dependency_without_a_service_id_stops_before_any_write(self):
+        answers = happy_answers()
+        answers["rainbond_get_app_health_overview"]["components"].append({"status": "closed"})
+        server = FakeServer(answers)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "no service_id"):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                            {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        self.assertEqual([name for name, _ in server.calls], ["rainbond_get_app_health_overview"])
+
+    def test_arm_closed_dependency_architecture_is_verified_before_any_write(self):
+        target = {**TARGETS["rainbond-observability"], "arch": "arm64", "market": {"arch": "arm64"}}
+        answers = self.dependency_answers()
+        answers["rainbond_get_component_detail"] = [{"arch": "arm64"}, {"arch": "arm64"}, {"arch": "amd64"}]
+        server = FakeServer(answers)
+        with mock.patch.dict(os.environ, {"RELEASE_ARCHITECTURE": "arm64",
+                "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}, clear=True):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "dependency.*architecture"):
+                rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        self.assertTrue(all(name in {"rainbond_get_component_detail", "rainbond_get_app_health_overview"}
+                            for name, _ in server.calls))
+
+    def test_dependency_start_failure_prevents_snapshot_without_retry(self):
+        answers = self.dependency_answers()
+        answers["rainbond_operate_app"] = ToolError(503, True)
+        server = FakeServer(answers)
+        with self.assertRaises(rainbond_release.RainbondError):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                            {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_operate_app"), 1)
+        self.assertNotIn("rainbond_create_app_version_snapshot", names)
+
+    def test_dependency_failed_event_prevents_snapshot(self):
+        answers = self.dependency_answers()
+        server = FakeServer(answers)
+
+        def fail_dependency(request, timeout=None):
+            params = json.loads(request.data)["params"]
+            if (params["name"] == "rainbond_wait_for_build_completion"
+                    and params["arguments"]["service_id"] == "svc-postgres"):
+                server.answers["rainbond_wait_for_build_completion"] = {
+                    "status": "failure", "error_summary": "dependency ImagePullBackOff"}
+            return server(request, timeout=timeout)
+
+        client = rainbond_release.McpClient("http://staging", "unused", opener=fail_dependency)
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "dependency ImagePullBackOff"):
+            rainbond_release.deploy_staging(client, "rainbond-observability", "2.3.0",
+                                            {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+        self.assertNotIn("rainbond_create_app_version_snapshot", [name for name, _ in server.calls])
+
+    def test_dependency_start_requires_exact_real_event_ids(self):
+        for events in ([], [{"service_id": "svc-sonar", "event_id": "ev-sonar"}],
+                       [{"service_id": "svc-sonar", "event_id": "ev-sonar"},
+                        {"service_id": "unrelated-app-service", "event_id": "ev-other"}]):
+            with self.subTest(events=events):
+                answers = self.dependency_answers()
+                answers["rainbond_operate_app"] = {"event_ids": events}
+                server = FakeServer(answers)
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "event"):
+                    rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                    {"backend": "b", "frontend": "f"}, sleep=lambda _: None)
+                names = [name for name, _ in server.calls]
+                self.assertEqual(names.count("rainbond_operate_app"), 1)
+                self.assertNotIn("rainbond_create_app_version_snapshot", names)
+
+    def test_successful_dependency_events_do_not_hide_unready_dependency(self):
+        answers = self.dependency_answers()
+        answers["rainbond_get_app_health_overview"][1]["components"][2]["status"] = "starting"
+        server = FakeServer(answers)
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "components.*not running"):
+                rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                {"backend": "b", "frontend": "f"}, timeout=25, sleep=clock.sleep)
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_operate_app"), 1)
+        self.assertNotIn("rainbond_create_app_version_snapshot", names)
+        self.assertNotIn("rainbond_list_app_version_snapshots", names)
+
+    def test_all_plan_mappings_are_validated_before_dependency_or_env_writes(self):
+        server = FakeServer(self.dependency_answers())
+        plan = [{"component": "scanner", "image": "scanner",
+                 "env": {"component": "backend", "name": "SCANNER_IMAGE"}},
+                {"component": "missing", "image": "missing"}]
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "has no 'missing' component"):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                            plan, sleep=lambda _: None)
+        self.assertEqual(server.calls, [])
+
     def test_runtime_image_is_injected_or_build_only_without_a_fake_service(self):
         server = FakeServer(happy_answers())
         rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0", [
@@ -434,7 +585,8 @@ class DeployStagingTest(unittest.TestCase):
         )
         self.assertEqual(version_id, 99)
         names = [name for name, _ in server.calls]
-        self.assertEqual(names[:4], [
+        self.assertEqual(names[:5], [
+            "rainbond_get_app_health_overview",
             "rainbond_change_component_image", "rainbond_build_component",
             "rainbond_change_component_image", "rainbond_build_component",
         ])
@@ -553,7 +705,7 @@ class DeployStagingTest(unittest.TestCase):
         names = [name for name, _ in server.calls]
         self.assertNotIn("rainbond_create_app_version_snapshot", names)
         self.assertNotIn("rainbond_list_app_version_snapshots", names)
-        self.assertEqual(names.count("rainbond_get_app_health_overview"), 3)
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 4)
         self.assertEqual(clock.sleeps, [10, 10, 5])
 
     def test_target_health_recovers_before_snapshot_without_redeploy(self):
@@ -566,7 +718,7 @@ class DeployStagingTest(unittest.TestCase):
             {"service_id": "svc-backend", "status": "upgrade", "critical_blocker": None},
             {"service_id": "svc-frontend", "status": "running", "critical_blocker": None},
         ]}
-        answers["rainbond_get_app_health_overview"] = [upgrading, ready]
+        answers["rainbond_get_app_health_overview"] = [ready, upgrading, ready]
         server = FakeServer(answers)
         clock = FakeClock()
         with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
@@ -576,12 +728,12 @@ class DeployStagingTest(unittest.TestCase):
             )
         self.assertEqual(version_id, 99)
         names = [name for name, _ in server.calls]
-        self.assertEqual(names.count("rainbond_get_app_health_overview"), 2)
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 3)
         self.assertEqual(names.count("rainbond_change_component_image"), 2)
         self.assertEqual(names.count("rainbond_build_component"), 2)
         self.assertEqual(names.count("rainbond_create_app_version_snapshot"), 1)
         health_calls = [args for name, args in server.calls if name == "rainbond_get_app_health_overview"]
-        self.assertEqual(health_calls, [{"team_name": "plugins", "region_name": "rainbond", "app_id": 12}] * 2)
+        self.assertEqual(health_calls, [{"team_name": "plugins", "region_name": "rainbond", "app_id": 12}] * 3)
         self.assertEqual(clock.sleeps, [10])
 
     def test_unhealthy_missing_unknown_or_blocked_target_cannot_snapshot(self):
@@ -611,7 +763,8 @@ class DeployStagingTest(unittest.TestCase):
         answers = happy_answers()
         answers["rainbond_wait_for_build_completion"] = {"status": "success"}
         answers["rainbond_list_platform_plugins"] = PluginReadRetryTest.running
-        answers["rainbond_get_app_health_overview"] = [ToolError(503, True), answers["rainbond_get_app_health_overview"]]
+        ready = answers["rainbond_get_app_health_overview"]
+        answers["rainbond_get_app_health_overview"] = [ready, ToolError(503, True), ready]
         server = FakeServer(answers)
         clock = FakeClock()
         with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now):
@@ -621,7 +774,7 @@ class DeployStagingTest(unittest.TestCase):
             )
         self.assertEqual(version_id, 99)
         names = [name for name, _ in server.calls]
-        self.assertEqual(names.count("rainbond_get_app_health_overview"), 2)
+        self.assertEqual(names.count("rainbond_get_app_health_overview"), 3)
         self.assertEqual(names.count("rainbond_change_component_image"), 2)
         self.assertEqual(names.count("rainbond_build_component"), 2)
 
@@ -673,8 +826,8 @@ class DeployStagingTest(unittest.TestCase):
                                         PIPELINE_PLAN, sleep=lambda _: None)
         names = [n for n, _ in server.calls]
         # The executor image goes into the operator's env before any deployment starts.
-        self.assertEqual(names[0], "rainbond_manage_component_envs")
-        env = server.calls[0][1]
+        self.assertEqual(names[:2], ["rainbond_get_app_health_overview", "rainbond_manage_component_envs"])
+        env = server.calls[1][1]
         self.assertEqual((env["service_id"], env["operation"], env["attr_name"], env["attr_value"]),
                          ("svc-operator", "upsert", "EXECUTOR_IMAGE", "reg/rbd-pipeline-executor:3.1.0"))
         switched = [(a["service_id"], a["image"]) for n, a in server.calls if n == "rainbond_change_component_image"]
