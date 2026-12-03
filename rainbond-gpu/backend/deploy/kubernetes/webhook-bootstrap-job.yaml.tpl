@@ -1,7 +1,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: rainbond-gpu-webhook-bootstrap-1-0-0
+  name: rainbond-gpu-webhook-bootstrap-1-0-1
 spec:
   backoffLimit: 2
   activeDeadlineSeconds: 3600
@@ -11,7 +11,7 @@ spec:
         app: rainbond-gpu-webhook-bootstrap
     spec:
       serviceAccountName: default
-      restartPolicy: OnFailure
+      restartPolicy: Never
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

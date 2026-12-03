@@ -57,7 +57,9 @@ if command == 'sha256sum':
     print(hashlib.sha256(public_file.read_bytes()).hexdigest() + '  ' + str(public_file))
     sys.exit(0)
 if command == 'timeout':
-    assert args[0] == '60s'
+    if args == ['--version']:
+        sys.exit(0)
+    assert (args[0], args[1]) in [('15s', 'kubectl'), ('60s', 'kube-webhook-certgen')]
     os.execvp(args[1], args[1:])
 if command == 'kube-webhook-certgen':
     if args == ['create', '--help']:
@@ -108,9 +110,9 @@ assert command == 'kubectl'
 if args == ['version', '--client=true']:
     sys.exit(0)
 assert any(arg.startswith('--cache-dir=') for arg in args)
-assert '--request-timeout=10s' in args
+assert not any(arg.startswith('--request-timeout') for arg in args)
 args = [arg for arg in args if not arg.startswith(
-    ('--cache-dir=', '--request-timeout=', '--namespace='))]
+    ('--cache-dir=', '--namespace='))]
 if args[0] == 'create':
     assert args == ['create', '-f', '-']
     content = sys.stdin.read()
@@ -245,6 +247,24 @@ def normalize_webhook_protocol(content):
 
 
 class GPUWebhookBootstrapTest(unittest.TestCase):
+    def test_kubectl_keeps_incluster_defaults_with_external_timeout(self):
+        wrapper = re.search(r'^k\(\) \{ .*; \}$', SCRIPT.read_text(), re.MULTILINE)
+        self.assertIsNotNone(wrapper)
+        harness = (
+            'work_dir="$1"\n'
+            'timeout() { printf "timeout=%s\\n" "$1"; shift; "$@"; }\n'
+            'kubectl() { printf "%s\\n" "$@"; }\n'
+            + wrapper[0] + '\n'
+            'k get namespaces\n'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(['sh', '-ec', harness, 'check', temporary],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                'timeout=15s', f'--cache-dir={temporary}/cache', 'get', 'namespaces',
+            ])
+
     def assert_created_webhook_contract(self, content):
         expected_header = (
             'apiVersion: admissionregistration.k8s.io/v1\n'
@@ -293,7 +313,10 @@ class GPUWebhookBootstrapTest(unittest.TestCase):
         self.assertIn('      targetPort: 8080\n', service)
         self.assertNotIn('nodePort:', service)
         job = (ROOT / 'rainbond-gpu/backend/deploy/kubernetes/webhook-bootstrap-job.yaml.tpl').read_text()
+        self.assertIn('  name: rainbond-gpu-webhook-bootstrap-1-0-1\n', job)
+        self.assertIn('  backoffLimit: 2\n', job)
         self.assertIn('  activeDeadlineSeconds: 3600\n', job)
+        self.assertIn('      restartPolicy: Never\n', job)
 
     def test_documented_readiness_probe_requires_application_ready_and_current_marker(self):
         guide = (ROOT / 'rainbond-gpu/backend/deploy/README.md').read_text()
@@ -451,7 +474,9 @@ class GPUWebhookBootstrapTest(unittest.TestCase):
                 self.assertNotIn(PUBLIC_CA, result.stdout + result.stderr)
                 self.assertNotIn(PUBLIC_CERT, result.stdout + result.stderr)
                 self.assertNotIn(PUBLIC_CERT_SHA, result.stdout + result.stderr)
-                for binary, arguments in calls:
+                for position, (binary, arguments) in enumerate(calls):
+                    if binary == 'kubectl' and arguments != ['version', '--client=true']:
+                        self.assertEqual(calls[position - 1], ['timeout', ['15s', 'kubectl'] + arguments])
                     self.assertFalse({'apply', 'delete'} & set(arguments), (binary, arguments))
                     if binary == 'kubectl' and 'patch' in arguments:
                         position = arguments.index('patch')
@@ -462,6 +487,7 @@ class GPUWebhookBootstrapTest(unittest.TestCase):
                 if state.get('self_check'):
                     self.assertFalse(any(binary == 'kubectl' and 'get' in arguments
                                          for binary, arguments in calls))
+                    self.assertIn(['timeout', ['--version']], calls)
                 if state.get('expect_no_curl'):
                     self.assertFalse(any(binary == 'curl' and arguments != ['--version']
                                          for binary, arguments in calls))
