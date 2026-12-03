@@ -145,6 +145,22 @@ def happy_answers():
 
 
 class ArchitectureTargetTest(unittest.TestCase):
+    def test_snapshot_resource_allowlist_is_validated_before_remote_calls(self):
+        cases = (None, [], {}, [{}], [{"kind": "Job", "name": ""}], [{"kind": 1, "name": "a"}],
+                 [{"kind": "Job", "name": None}],
+                 [{"kind": "Job", "name": "has whitespace"}], [{"kind": "Job/List", "name": "a"}],
+                 [{"kind": "Job", "name": "a", "other": True}],
+                 [{"kind": "Job", "name": "a"}, {"kind": "Job", "name": "a"}])
+        for allowlist in cases:
+            with self.subTest(allowlist=allowlist):
+                target = {**TARGETS["rainbond-observability"], "snapshot_resource_allowlist": allowlist}
+                client = mock.Mock()
+                with mock.patch.dict(os.environ, {
+                        "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}, clear=True):
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "snapshot_resource_allowlist"):
+                        rainbond_release.deploy_staging(client, "rainbond-observability", "2.3.0", {"backend": "b"})
+                client.call.assert_not_called()
+
     def test_existing_targets_default_to_amd64(self):
         with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps(TARGETS)}, clear=True):
             target = rainbond_release.load_target("rainbond-observability")
@@ -726,6 +742,126 @@ class DeployStagingTest(unittest.TestCase):
             rainbond_release.parse_k8s_resources([{"name": "a", "kind": "Role", "content": "x", "ID": 1}]),
             [{"name": "a", "kind": "Role", "content": "x"}],
         )
+
+    def resource_answers(self, *, frozen=None, existing=False):
+        job = {"kind": "Job", "name": "bootstrap", "content": "apiVersion: batch/v1\nkind: Job\n",
+               "state": 1, "error_overview": None}
+        legacy = {"kind": "MutatingWebhookConfiguration", "name": "legacy-hook", "content": "LEGACY_RESOURCE_CONTENT"}
+        answers = happy_answers()
+        answers["rainbond_get_app_share_info"] = {"share_info": {"share_k8s_resources": [legacy, job]}}
+        answers["rainbond_get_app_version_snapshot_detail"] = {"detail": {"template": {
+            "k8s_resources": [job] if frozen is None else frozen}}}
+        if existing:
+            answers["rainbond_list_app_version_snapshots"] = {"items": [{"version_id": 42, "version": "2.3.0"}]}
+        return answers, job, legacy
+
+    def allow_resource_target(self):
+        target = {**TARGETS["rainbond-observability"],
+                  "snapshot_resource_allowlist": [{"kind": "Job", "name": "bootstrap"}]}
+        return mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})})
+
+    def test_resource_allowlist_filters_the_normal_draft_without_logging_content(self):
+        answers, job, _ = self.resource_answers()
+        answers["rainbond_get_app_share_info"]["share_info"]["share_k8s_resources"].append(
+            {"name": "failed-resource", "kind": None, "content": None, "state": 0})
+        server = FakeServer(answers)
+        with self.allow_resource_target(), mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                            {"backend": "b"}, sleep=lambda _: None), 99)
+        snapshot = next(args for name, args in server.calls if name == "rainbond_create_app_version_snapshot")
+        self.assertEqual(snapshot["share_k8s_resources"], [job])
+        self.assertNotIn(job["content"], stderr.getvalue())
+        self.assertNotIn("LEGACY_RESOURCE_CONTENT", stderr.getvalue())
+        self.assertIn("rainbond_giveup_app_share", [name for name, _ in server.calls])
+
+    def test_resource_allowlist_matches_kind_and_name_and_keeps_all_required_resources(self):
+        answers, job, _ = self.resource_answers()
+        service = {"kind": "Service", "name": "bootstrap", "content": "apiVersion: v1\nkind: Service\n"}
+        answers["rainbond_get_app_share_info"]["share_info"]["share_k8s_resources"].append(service)
+        answers["rainbond_get_app_version_snapshot_detail"]["detail"]["template"]["k8s_resources"] = [job, service]
+        target = {**TARGETS["rainbond-observability"], "snapshot_resource_allowlist": [
+            {"kind": "Service", "name": "bootstrap"}, {"kind": "Job", "name": "bootstrap"}]}
+        server = FakeServer(answers)
+        with mock.patch.dict(os.environ, {"PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-observability": target})}):
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                            {"backend": "b"}, sleep=lambda _: None)
+        snapshot = next(args for name, args in server.calls if name == "rainbond_create_app_version_snapshot")
+        self.assertEqual(snapshot["share_k8s_resources"], [service, job])
+
+    def test_required_resource_missing_duplicate_or_empty_stops_before_snapshot(self):
+        for failure in ("missing", "duplicate", "empty"):
+            with self.subTest(failure=failure):
+                answers, job, legacy = self.resource_answers()
+                resources = {"missing": [legacy], "duplicate": [job, job],
+                             "empty": [{**job, "content": "  "}]}[failure]
+                answers["rainbond_get_app_share_info"]["share_info"]["share_k8s_resources"] = resources
+                server = FakeServer(answers)
+                with self.allow_resource_target(), self.assertRaisesRegex(rainbond_release.RainbondError, "resource"):
+                    rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                    {"backend": "b"}, sleep=lambda _: None)
+                names = [name for name, _ in server.calls]
+                self.assertIn("rainbond_giveup_app_share", names)
+                self.assertNotIn("rainbond_create_app_version_snapshot", names)
+
+    def test_reused_snapshot_must_match_the_resource_allowlist_and_current_selected_content(self):
+        for failure in (None, "extra", "missing", "duplicate", "content"):
+            with self.subTest(failure=failure):
+                answers, job, legacy = self.resource_answers(existing=True)
+                frozen = {None: [{**job, "state": 0, "error_overview": "old state"}],
+                          "extra": [job, legacy], "missing": [], "duplicate": [job, job],
+                          "content": [{**job, "content": "PREVIOUS_RESOURCE_CONTENT"}]}[failure]
+                answers["rainbond_get_app_version_snapshot_detail"]["detail"]["template"]["k8s_resources"] = frozen
+                server = FakeServer(answers)
+                with self.allow_resource_target():
+                    if failure:
+                        with self.assertRaisesRegex(rainbond_release.RainbondError, "resource") as error:
+                            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                            {"backend": "b"}, sleep=lambda _: None)
+                        self.assertNotIn("PREVIOUS_RESOURCE_CONTENT", str(error.exception))
+                    else:
+                        self.assertEqual(rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                                        {"backend": "b"}, sleep=lambda _: None), 42)
+                self.assertNotIn("rainbond_create_app_version_snapshot", [name for name, _ in server.calls])
+
+    def test_snapshot_readback_and_publish_cannot_bypass_the_resource_allowlist(self):
+        answers, job, legacy = self.resource_answers(frozen=[])
+        answers["rainbond_get_app_version_snapshot_detail"]["detail"]["template"]["k8s_resources"] = [job, legacy]
+        for action in ("create", "publish"):
+            with self.subTest(action=action):
+                selected = answers if action == "create" else {**self.publish_answers(),
+                    "rainbond_get_app_version_snapshot_detail": answers["rainbond_get_app_version_snapshot_detail"]}
+                server = FakeServer(selected)
+                with self.allow_resource_target(), self.assertRaisesRegex(rainbond_release.RainbondError, "resource"):
+                    if action == "create":
+                        rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                                        {"backend": "b"}, sleep=lambda _: None)
+                    else:
+                        self.publish(server, version_id=42)
+                if action == "publish":
+                    self.assertEqual([name for name, _ in server.calls],
+                                     ["rainbond_list_app_version_snapshots", "rainbond_get_app_version_snapshot_detail"])
+
+    def test_unreadable_frozen_resources_stop_without_exposing_raw_error_content(self):
+        answers, _, _ = self.resource_answers(existing=True)
+        answers["rainbond_get_app_version_snapshot_detail"] = Exception("PRIVATE_RESOURCE_CONTENT")
+        server = FakeServer(answers)
+        with self.allow_resource_target(), self.assertRaisesRegex(rainbond_release.RainbondError, "resources") as error:
+            rainbond_release.deploy_staging(self.client(server), "rainbond-observability", "2.3.0",
+                                            {"backend": "b"}, sleep=lambda _: None)
+        self.assertNotIn("PRIVATE_RESOURCE_CONTENT", str(error.exception))
+        self.assertNotIn("rainbond_create_app_version_snapshot", [name for name, _ in server.calls])
+
+    def test_matching_frozen_resource_allowlist_allows_normal_publication(self):
+        resource_answers, _, _ = self.resource_answers()
+        answers = {**self.publish_answers(), "rainbond_get_app_version_snapshot_detail":
+                   resource_answers["rainbond_get_app_version_snapshot_detail"]}
+        server = FakeServer(answers)
+        with self.allow_resource_target():
+            self.publish(server, version_id=42)
+        names = [name for name, _ in server.calls]
+        self.assertLess(names.index("rainbond_get_app_version_snapshot_detail"),
+                        names.index("rainbond_create_app_share_record"))
+        self.assertIn("rainbond_complete_app_share", names)
 
     def test_failed_deployment_stops_before_snapshot(self):
         answers = happy_answers()

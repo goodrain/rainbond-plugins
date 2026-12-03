@@ -176,6 +176,25 @@ def load_target(plugin):
             raise RainbondError(f"staging target for {plugin} needs a unique valid plugin_views list")
         if views and not components.get("frontend"):
             raise RainbondError(f"staging target for {plugin} needs a frontend component for nonempty plugin_views")
+    if "snapshot_resource_allowlist" in target:
+        allowlist = target["snapshot_resource_allowlist"]
+        message = f"staging target for {plugin} needs a nonempty, unique valid snapshot_resource_allowlist"
+        if not isinstance(allowlist, list) or not allowlist:
+            raise RainbondError(message)
+        seen = set()
+        for item in allowlist:
+            if not isinstance(item, dict) or set(item) != {"kind", "name"}:
+                raise RainbondError(message)
+            kind, name = item["kind"], item["name"]
+            if (not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", kind)
+                    or not isinstance(name, str) or not name or len(name) > 253
+                    or any(len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", label)
+                           for label in name.split("."))):
+                raise RainbondError(message)
+            identity = (kind, name)
+            if identity in seen:
+                raise RainbondError(message)
+            seen.add(identity)
     return target
 
 
@@ -362,9 +381,40 @@ def parse_k8s_resources(value):
             value = ast.literal_eval(text) if text else []
         except (ValueError, SyntaxError) as exc:
             raise RainbondError(f"cannot parse the app's k8s resources: {exc}") from None
-    if not isinstance(value, list):
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
         raise RainbondError(f"unexpected k8s resources value: {type(value).__name__}")
     return [{k: item.get(k) for k in K8S_RESOURCE_FIELDS if k in item} for item in value]
+
+
+def select_snapshot_resources(resources, allowlist, *, exact=False):
+    selected = []
+    for required in allowlist:
+        matches = [item for item in resources
+                   if item.get("kind") == required["kind"] and item.get("name") == required["name"]]
+        if len(matches) != 1:
+            raise RainbondError(f"snapshot resource {required['kind']}/{required['name']} must match exactly once")
+        content = matches[0].get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise RainbondError(f"snapshot resource {required['kind']}/{required['name']} has no valid content")
+        selected.append(matches[0])
+    if exact and len(resources) != len(selected):
+        raise RainbondError("frozen snapshot resources do not match snapshot_resource_allowlist")
+    return selected
+
+
+def verify_snapshot_resources(client, ctx, version_id, allowlist, expected=None):
+    try:
+        detail = client.call("rainbond_get_app_version_snapshot_detail", {
+            **ctx, "version_id": int(version_id),
+        }).get("detail") or {}
+        resources = (detail.get("template") or {}).get("k8s_resources")
+    except Exception:
+        raise RainbondError("cannot verify frozen snapshot resources") from None
+    selected = select_snapshot_resources(parse_k8s_resources(resources), allowlist, exact=True)
+    if expected is not None:
+        contents = {(item["kind"], item["name"]): item["content"] for item in expected}
+        if any(item["content"] != contents[(item["kind"], item["name"])] for item in selected):
+            raise RainbondError("frozen snapshot resource content differs from the selected app resources")
 
 
 def snapshot_k8s_resources(client, ctx):
@@ -503,7 +553,11 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     wait_for_components(client, ctx, {role: service_id for role, service_id, _ in events}, deadline, sleep=sleep)
 
     existing = find_snapshot(client, ctx, version, target.get("arch", "amd64"))
+    allowlist = target.get("snapshot_resource_allowlist")
     if existing:
+        if allowlist:
+            selected = select_snapshot_resources(snapshot_k8s_resources(client, ctx), allowlist)
+            verify_snapshot_resources(client, ctx, existing, allowlist, selected)
         # Re-run of the same tag: images are versioned, so the snapshot taken
         # the first time already describes this release.
         log(f"snapshot {version} already exists (id {existing}); reusing it")
@@ -521,6 +575,8 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         "app_version_info": description,
     }
     k8s_resources = snapshot_k8s_resources(client, ctx)
+    if allowlist:
+        k8s_resources = select_snapshot_resources(k8s_resources, allowlist)
     if k8s_resources:
         log(f"snapshot includes {len(k8s_resources)} k8s resources: "
             + ", ".join(f"{r.get('kind')}/{r.get('name')}" for r in k8s_resources))
@@ -530,6 +586,8 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     if not version_id:
         raise RainbondError(f"snapshot was not created: {snapshot}")
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
+    if allowlist:
+        verify_snapshot_resources(client, ctx, version_id, allowlist, k8s_resources)
     if snapshot.get("created") is False:
         log("warning: template is unchanged since the previous snapshot; reusing it")
     return version_id
@@ -756,6 +814,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             "so it is deployed and verified on staging"
         )
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
+    if target.get("snapshot_resource_allowlist"):
+        verify_snapshot_resources(client, ctx, snapshot["version_id"], target["snapshot_resource_allowlist"])
     market = target.get("market") or {}
     missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
     if missing:
