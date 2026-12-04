@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, Filter } from 'lucide-react';
+import { Plus, Search, Filter, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -119,13 +119,10 @@ export default function WorkflowListPage() {
 
   return (
     <AppLayout>
-      <div className="p-6">
-        <div className="flex items-center justify-between mb-6">
-          <h1 className="text-2xl font-semibold">流水线管理</h1>
-          <Button disabled={busy || !!uncertain || loading || !!error} onClick={() => setCreateDialogOpen(true)}><Plus className="h-4 w-4 mr-2" />创建流水线</Button>
-        </div>
-        <div className="flex items-center gap-4 mb-6">
-          <div className="relative flex-1 max-w-md">
+      <div className="pipeline-list">
+        <h1 className="sr-only">流水线管理</h1>
+        <div className="pipeline-list-toolbar">
+          <div className="relative pipeline-search">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input placeholder="搜索流水线名称..." aria-label="搜索流水线名称" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} className="pl-9" />
           </div>
@@ -137,7 +134,8 @@ export default function WorkflowListPage() {
               <SelectItem value="cancelled">已取消</SelectItem><SelectItem value="skipped">已跳过</SelectItem><SelectItem value="unknown">未知状态</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant="outline" disabled={loading || busy} onClick={() => setReload((value) => value + 1)}>刷新</Button>
+          <Button variant="outline" disabled={loading || busy} onClick={() => setReload((value) => value + 1)}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />刷新</Button>
+          <Button className="pipeline-create" disabled={busy || !!uncertain || loading || !!error} onClick={() => setCreateDialogOpen(true)}><Plus className="h-4 w-4" />创建流水线</Button>
         </div>
         {uncertain && <div role="alert" className="mb-4 p-4 rounded border space-y-3">
           <p>上一次{({ create: '创建', import: '导入', execute: '执行', delete: '删除' })[uncertain.kind]}请求的结果尚未确认，请先核对服务端记录，避免重复提交。</p>

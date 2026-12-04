@@ -130,9 +130,9 @@ function DeployConfig({
           onValueChange={handleTemplateChange}
         >
           <SelectTrigger aria-label="应用模版">
-            <SelectValue placeholder="选择应用模版">
-              {selectedTemplate?.name}
-            </SelectValue>
+            <span className="truncate">
+              {selectedTemplate?.name || (node.config.templateId ? '已保存的应用模版' : '选择应用模版')}
+            </span>
           </SelectTrigger>
           <SelectContent>
             {node.config.templateId && !TEMPLATES.some(item => item.id === node.config.templateId) && <SelectItem value={node.config.templateId}>已保存的应用模版</SelectItem>}
@@ -571,20 +571,20 @@ export function ConfigPanel({ node: sourceNode, onClose, onUpdate, onRename, all
 
   return (
     <OriginalOptionsContext.Provider value={options}>
-    <div className="w-80 bg-card border-l border-border flex flex-col">
-      <div className="p-4 border-b border-border flex items-center justify-between">
+    <section aria-label="任务配置" className="pipeline-config-panel">
+      <div className="px-5 py-3 border-b border-border flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <div className="p-1.5 rounded bg-muted">
             <Icon className="h-4 w-4 text-muted-foreground" />
           </div>
           <h3 className="font-semibold text-sm">{getTaskTypeName(node.type)}</h3>
         </div>
-        <Button variant="ghost" size="icon" className="h-6 w-6" aria-label="关闭任务配置" onClick={onClose}>
+        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="关闭任务配置" onClick={onClose}>
           <X className="h-4 w-4" />
         </Button>
       </div>
 
-      <div className="p-4 space-y-4 overflow-auto flex-1">
+      <div className="p-5 space-y-5 overflow-auto flex-1 min-h-0">
         {/* Task name */}
         <div className="space-y-2">
           <Label htmlFor="task-display-name">任务名称</Label>
@@ -805,7 +805,7 @@ export function ConfigPanel({ node: sourceNode, onClose, onUpdate, onRename, all
           />
         )}
       </div>
-    </div>
+    </section>
     </OriginalOptionsContext.Provider>
   );
 }

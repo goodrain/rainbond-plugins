@@ -4,7 +4,7 @@
 
 @layer base {
   :root {
-    --background: 210 20% 98%;
+    --background: 0 0% 100%;
     --foreground: 222 47% 11%;
 
     --card: 0 0% 100%;
@@ -13,7 +13,7 @@
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
 
-    --primary: 217 91% 60%;
+    --primary: 215 100% 55%;
     --primary-foreground: 0 0% 100%;
 
     --secondary: 210 40% 96%;
@@ -75,7 +75,7 @@
     --popover: 222 47% 14%;
     --popover-foreground: 210 40% 98%;
 
-    --primary: 217 91% 60%;
+    --primary: 215 100% 55%;
     --primary-foreground: 0 0% 100%;
 
     --secondary: 217 33% 17%;
@@ -186,4 +186,43 @@
   .writing-vertical-rl {
     writing-mode: vertical-rl;
   }
+}
+
+
+/* The host owns the page title and outer card. The iframe owns these styles. */
+.pipeline-app { background: #fff; color: #3d4960; font-size: 14px; }
+.pipeline-page { min-width: 0; }
+.pipeline-list, .pipeline-history { padding: 0 0 24px; }
+.pipeline-list-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+.pipeline-search { width: 320px; max-width: 100%; }
+.pipeline-create { margin-left: auto; }
+.pipeline-table { overflow: hidden; border-radius: 6px; }
+.pipeline-table thead { background: #fafafa; }
+.pipeline-table th { height: 44px; color: #69758b; font-weight: 500; }
+.pipeline-table td { padding: 16px; border-color: #eef0f4; }
+.pipeline-workspace { height: 100dvh; min-height: 480px; overflow: hidden; }
+.pipeline-editor-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 0 0 12px; border-bottom: 1px solid #e8ecf2; flex-shrink: 0; }
+.pipeline-mode-switch { margin-right: 12px; }
+.pipeline-config-panel { width: 360px; max-width: 44%; min-width: 300px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; background: #fff; border-left: 1px solid #e8ecf2; }
+.pipeline-config-panel button[role=combobox] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pipeline-config-panel p { overflow-wrap: anywhere; }
+.pipeline-canvas { background-color: #f8fafc; background-image: radial-gradient(#dce3ed 1px, transparent 1px); background-size: 20px 20px; }
+.pipeline-canvas-content { position: absolute; top: 0; left: 0; width: max-content; padding: 40px 32px 80px; transform-origin: top left; }
+.pipeline-stage { width: 248px; border-width: 1px; border-style: solid; border-radius: 8px; background: #fff; transition: border-color .15s; }
+.pipeline-stage-header { min-height: 64px; padding: 12px; background: #f1f5fa; border-radius: 8px 8px 0 0; border-bottom: 1px solid #e8ecf2; }
+.pipeline-task { background: #fff; border: 1px solid #dce3ed; border-radius: 6px; }
+.pipeline-task:hover { border-color: #9cb9ed; }
+.pipeline-task-selected { background: #f0f6ff; border-color: #1677ff; box-shadow: 0 0 0 2px #1677ff14; }
+.pipeline-node-delete { opacity: 0; }
+.pipeline-task:hover .pipeline-node-delete, .pipeline-task:focus-within .pipeline-node-delete { opacity: 1; }
+.pipeline-canvas button:focus-visible { outline: 2px solid #1677ff; outline-offset: 3px; }
+@media (max-width: 900px) {
+  .pipeline-config-panel { position: absolute; inset: 0 0 0 auto; z-index: 20; width: 360px; max-width: calc(100% - 40px); min-width: 0; box-shadow: -8px 0 24px #182b4d12; }
+}
+@media (max-width: 640px) {
+  .pipeline-list-toolbar { gap: 8px; }
+  .pipeline-search { width: 100%; }
+  .pipeline-editor-toolbar { gap: 8px; }
+  .pipeline-editor-toolbar > div:first-child { flex-basis: 100%; }
+  .pipeline-mode-switch { margin-right: auto; }
 }

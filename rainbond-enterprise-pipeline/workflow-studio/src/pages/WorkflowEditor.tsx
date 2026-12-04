@@ -5,7 +5,6 @@ import { AppLayout } from '@/components/layout/AppLayout';
 import { EditorToolbar, type EditorMode } from '@/components/workflow/editor/EditorToolbar';
 import { FlowCanvas } from '@/components/workflow/editor/FlowCanvas';
 import { ConfigPanel } from '@/components/workflow/editor/ConfigPanel';
-import { ZoomControls } from '@/components/workflow/editor/ZoomControls';
 import { TaskTypeDialog } from '@/components/workflow/editor/TaskTypeDialog';
 import { TriggerConfigDialog } from '@/components/workflow/editor/TriggerConfigDialog';
 import { StageConfigDialog } from '@/components/workflow/editor/StageConfigDialog';
@@ -419,8 +418,8 @@ export default function WorkflowEditor() {
   }
 
   return (
-    <AppLayout>
-      <fieldset disabled={operation !== null} className={`h-full min-w-0 flex flex-col border-0 p-0 m-0 bg-background ${operation ? 'pointer-events-none' : ''}`} aria-busy={operation !== null}>
+    <AppLayout workspace>
+      <fieldset disabled={operation !== null} className={`h-full min-h-0 min-w-0 flex flex-col border-0 p-0 m-0 bg-card ${operation ? 'pointer-events-none' : ''}`} aria-busy={operation !== null}>
         <EditorToolbar
           workflowName={workflowName}
           onNameChange={setWorkflowName}
@@ -447,7 +446,7 @@ export default function WorkflowEditor() {
             </div>}
           </>}
         </div>}
-        <div className="flex-1 flex overflow-hidden min-w-0">
+        <div className="pipeline-editor-body flex-1 flex overflow-hidden min-h-0 min-w-0 relative">
           {/* Canvas area */}
           <div className="flex-1 relative min-w-0">
             <FlowCanvas
@@ -468,9 +467,10 @@ export default function WorkflowEditor() {
               onConfigTrigger={handleConfigTrigger}
               onReorderTasks={handleReorderTasks}
               zoom={zoom}
+              onZoomChange={setZoom}
               isEditMode={mode === 'edit'}
             />
-            <ZoomControls zoom={zoom} onZoomChange={setZoom} />
+
           </div>
 
           {/* Config panel - shows when task selected */}

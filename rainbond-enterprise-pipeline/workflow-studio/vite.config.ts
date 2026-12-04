@@ -25,7 +25,7 @@ function rainbondPluginEntry(): Plugin {
         + 'var enterprise=base.enterprise_id||(base.currentUser&&base.currentUser.enterprise_id)||routeEnterprise;'
         + 'return React.createElement("iframe",{title:"流水线",key:enterprise+":"+region,"data-region-name":region,"data-enterprise-id":enterprise,srcDoc:'
         + JSON.stringify(html)
-        + ',style:{width:"100%",height:"calc(100vh - 120px)",border:0}});}'
+        + ',style:{display:"block",width:"100%",height:"calc(100vh - 120px)",border:0}});}'
         + 'var plugin=new host.RainbondRootPagePlugin().setRootPage(PipelinePage).addOtherPage(PipelinePage);'
         + 'plugin.viewPages={Platform:PipelinePage};exports.plugin=plugin;});';
     },
