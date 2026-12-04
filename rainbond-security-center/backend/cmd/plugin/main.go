@@ -140,6 +140,7 @@ func main() {
 		fallbackEnv("SECURITY_CONFIG_CONFIGMAP", "rainbond-security-center-config"),
 	)
 	apiHandler := httpapi.New(service.NewTrivySecurityService(dynamicClient, service.TrivyServiceOptions{
+		DatabaseStatusReader: service.NewTrivyDatabaseStatusReader(fallbackEnv("TRIVY_SERVER_URL", fmt.Sprintf("http://trivy-service.%s:4954", pluginNamespace))),
 		RegionName:           os.Getenv("REGION_NAME"),
 		HistoryStore:         historyStore,
 		ConfigStore:          configStore,

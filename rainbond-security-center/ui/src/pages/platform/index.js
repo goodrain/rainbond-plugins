@@ -32,6 +32,7 @@ import {
   fetchEnterpriseTeamContext,
   fetchConsoleComponentInfo,
   fetchPlatformReport,
+  fetchDatabaseStatus,
   fetchTeamSummaries,
   fetchSecurityIssues,
   fetchScanHistory,
@@ -42,6 +43,7 @@ import {
 } from '../../api'
 import { isStrictEmptyTeamContext } from '../../api/teamContext'
 import scanPolling from './scanPolling'
+import { getDatabaseStatusPresentation } from './databaseStatus'
 import { buildComponentRoute, buildK8sResourceRoute, getRouteAppID } from './routeHelpers'
 import {
   collectConsoleComponentQueries,
@@ -149,6 +151,8 @@ export default class PlatformSecurityCenter extends Component {
   state = {
     loading: true,
     report: null,
+    databaseStatus: null,
+    databaseStatusLoading: true,
     teamSummary: { items: [] },
     issues: { total: 0, items: [] },
     issuePage: 1,
@@ -177,6 +181,8 @@ export default class PlatformSecurityCenter extends Component {
 
   scanPollTimer = null
 
+  databaseStatusRequestID = 0
+
   scanPollDeadline = 0
 
   isExportingReport = false
@@ -192,6 +198,7 @@ export default class PlatformSecurityCenter extends Component {
   }
 
   componentWillUnmount() {
+    this.databaseStatusRequestID += 1
     this.clearScanPollTimer()
   }
 
@@ -483,6 +490,7 @@ export default class PlatformSecurityCenter extends Component {
   loadDashboard = (options = {}) => {
     const { baseInfo } = this.props
     const { report: knownReport, silent } = options
+    this.loadDatabaseStatus()
     if (!silent) {
       this.setState({ loading: true })
     }
@@ -518,6 +526,23 @@ export default class PlatformSecurityCenter extends Component {
           message.error('安全报告加载失败')
           this.setState({ loading: false })
         }
+      })
+  }
+
+  loadDatabaseStatus = () => {
+    const requestID = ++this.databaseStatusRequestID
+    this.setState({ databaseStatusLoading: true })
+    return fetchDatabaseStatus(this.props.baseInfo)
+      .then(databaseStatus => {
+        if (requestID !== this.databaseStatusRequestID) return
+        this.setState({ databaseStatus, databaseStatusLoading: false })
+      })
+      .catch(() => {
+        if (requestID !== this.databaseStatusRequestID) return
+        this.setState({
+          databaseStatus: { status: 'unavailable', message: '暂时无法读取漏洞库信息，请稍后刷新状态' },
+          databaseStatusLoading: false
+        })
       })
   }
 
@@ -952,6 +977,32 @@ export default class PlatformSecurityCenter extends Component {
           <span>数据来源：{report.scan_trust.source}</span>
           <em>{report.scan_trust.sync_text}</em>
         </div>
+      </section>
+    )
+  }
+
+  renderDatabaseStatus() {
+    const { databaseStatus, databaseStatusLoading } = this.state
+    const view = getDatabaseStatusPresentation(databaseStatus, databaseStatusLoading)
+    return (
+      <section className={styles.databaseStatus} aria-label="漏洞库状态">
+        <div className={styles.databaseStatusDetails}>
+          <Tooltip title="当前在用漏洞库的数据更新时间，按北京时间显示；与最近扫描时间不同。">
+            <span>漏洞库最新更新时间：<strong>{view.updatedAt}</strong></span>
+          </Tooltip>
+          <Tooltip title="当前扫描服务最近成功下载该漏洞库的时间，按北京时间显示。">
+            <span>本地同步时间：<strong>{view.downloadedAt}</strong></span>
+          </Tooltip>
+          <Tooltip title={view.message}>
+            <Tag color={view.color}>{view.label}</Tag>
+          </Tooltip>
+          <Button type="link" size="small" loading={databaseStatusLoading} onClick={this.loadDatabaseStatus}>
+            刷新状态
+          </Button>
+        </div>
+        {!databaseStatusLoading && view.label !== '已读取' && (
+          <div className={styles.databaseStatusMessage} role="status">{view.message}</div>
+        )}
       </section>
     )
   }
@@ -1527,6 +1578,7 @@ export default class PlatformSecurityCenter extends Component {
         {this.renderScanProgress()}
         <Spin spinning={this.state.loading}>
           {this.renderOverview()}
+          {this.renderDatabaseStatus()}
           {this.renderTeamSummary()}
           {this.renderIssues()}
         </Spin>

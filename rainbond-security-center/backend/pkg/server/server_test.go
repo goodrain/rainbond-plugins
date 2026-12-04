@@ -229,6 +229,20 @@ func TestAPIRequiresGateApproval(t *testing.T) {
 	}
 }
 
+func TestDatabaseStatusRequiresGateApproval(t *testing.T) {
+	srv := New(Config{
+		Gate: stubGate{allowed: false, message: "blocked"},
+		APIHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Error("database metadata handler must not run without gate approval")
+		}),
+	})
+	rec := httptest.NewRecorder()
+	srv.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/database-status", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rec.Code)
+	}
+}
+
 func TestAPIRoutesToConfiguredHandlerWhenAllowed(t *testing.T) {
 	srv := New(Config{
 		Addr:     ":0",

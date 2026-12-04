@@ -521,6 +521,10 @@ type pagedExportSecurityService struct {
 	issueQueries []model.IssueQuery
 }
 
+func (s *pagedExportSecurityService) GetDatabaseStatus(context.Context) model.DatabaseStatus {
+	return model.DatabaseStatus{Status: "unknown"}
+}
+
 func newPagedExportSecurityService(total int) *pagedExportSecurityService {
 	issues := make([]model.SecurityIssue, 0, total)
 	for index := 1; index <= total; index++ {

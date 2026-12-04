@@ -124,6 +124,7 @@ kubectl apply -f deploy/rbdplugin-enterprise.yaml
 | `GET /static/main.js` | 返回嵌入的前端 JS（free 直接返回，enterprise 需授权） |
 | `GET /healthz` | 健康检查（free 返回 200；enterprise 授权有效返回 200，否则 503） |
 | `GET /api/v1/security-reports/platform` | 平台级安全报告 |
+| `GET /api/v1/database-status` | 当前 Trivy Server 实际在用漏洞库的更新时间、本地下载时间及读取状态 |
 | `GET /api/v1/security-reports/teams` | 团队安全汇总 |
 | `GET /api/v1/security-reports/component` | 组件安全报告 |
 | `GET /api/v1/security-issues` | 安全问题清单，支持团队和组件过滤 |
@@ -134,6 +135,14 @@ kubectl apply -f deploy/rbdplugin-enterprise.yaml
 | `PUT /api/v1/config` | 保存基础配置 |
 
 ## 数据和权限
+
+漏洞库状态通过 Trivy Server 的只读 `/version` 接口读取，不需要额外 Kubernetes 权限。
+默认连接 `http://trivy-service.<插件运行命名空间>:4954`；使用其他扫描服务时，通过插件后端的
+`TRIVY_SERVER_URL` 环境变量覆盖该地址。该地址只接受部署配置，不接受浏览器请求传入。
+读取超时或元信息缺失时显示未知/读取失败，不使用报告时间或当前时间代替。
+`updated_at` 是当前库版本的数据更新时间，`downloaded_at` 是扫描服务的本地同步时间；
+所有界面时间按北京时间显示。`update_due` 仅表示已经到达 Trivy 元信息的 `NextUpdate`，
+不能据此认定下载失败，也不能证明已经与上游最新数据库完成比对。
 
 后端不会写数据库，当前持久化只使用 Kubernetes ConfigMap：
 

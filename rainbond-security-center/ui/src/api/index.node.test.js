@@ -58,6 +58,7 @@ module.exports = {
   fetchEnterpriseAppComponents,
   fetchConsoleComponentInfo,
   fetchScanHistory,
+  fetchDatabaseStatus,
   startComponentScan
 }`, { filename })
   script.runInNewContext(sandbox)
@@ -303,7 +304,21 @@ async function testStartComponentScanForwardsKubernetesNamespace() {
   assert.strictEqual(calls[0].options.data.namespace, 'zqh')
 }
 
+async function testFetchDatabaseStatusUsesIndependentReadOnlyEndpoint() {
+  const calls = []
+  const api = loadApi((url, options) => {
+    calls.push({ url, options })
+    return ok({ data: { status: 'unknown' } })
+  })
+  const result = await api.fetchDatabaseStatus({ region_name: 'test-region' })
+  assert.strictEqual(calls[0].url, '/console/regions/test-region/backend/plugins/rainbond-security-center/api/v1/database-status')
+  assert.strictEqual(calls[0].options.method, 'get')
+  assert.strictEqual(result.status, 'unknown')
+  assert.strictEqual(result.updated_at, undefined)
+}
+
 Promise.resolve()
+  .then(testFetchDatabaseStatusUsesIndependentReadOnlyEndpoint)
   .then(testEnterpriseTeamsEmptyDoesNotFallbackToMyTeamsScope)
   .then(testEnterpriseTeamsFailureDoesNotFallbackToMyTeamsScope)
   .then(testMergeMyTeamsOnlyEnrichesEnterpriseTeams)
