@@ -14,12 +14,11 @@
  * limitations under the License.
  *
  */
-import React, { useContext, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
+import { Select } from 'antd';
+import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import classNames from 'classnames';
-import { SettingOutlined } from '@ant-design/icons';
 import PageLayout from '@/components/pageLayout';
-import BusinessGroup, { getCleanBusinessGroupIds } from '@/components/BusinessGroup';
 import BlankBusinessPlaceholder from '@/components/BlankBusinessPlaceholder';
 import { CommonStateContext } from '@/App';
 import List from './List';
@@ -29,45 +28,45 @@ import './locale';
 import './style.less';
 
 export { Add, Edit };
-
 const N9E_ALERT_NODE_ID = 'N9E_ALERT_NODE_ID';
 
-export default function index() {
-  const { businessGroup } = useContext(CommonStateContext);
-  const { t } = useTranslation('alertRules');
-  const [gids, setGids] = useState<string | undefined>(localStorage.getItem(N9E_ALERT_NODE_ID) || businessGroup.ids); // -2: 所有告警策略
-
+export default function AlertRules() {
+  const { businessGroup, businessGroupOnChange, busiGroups } = useContext(CommonStateContext);
+  const { t } = useTranslation('alarmWorkflow');
+  const { search } = useLocation();
+  useEffect(() => {
+    const id = new URLSearchParams(search).get('ids');
+    if (id && busiGroups.some((group) => String(group.id) === id)) {
+      businessGroupOnChange(id);
+      setAll(false);
+      localStorage.removeItem(N9E_ALERT_NODE_ID);
+    }
+  }, [search]);
+  const [all, setAll] = useState(localStorage.getItem(N9E_ALERT_NODE_ID) === '-2' || !businessGroup.isLeaf);
+  const selected = all ? '-2' : String(businessGroup.id || busiGroups[0]?.id || '');
   return (
-    <PageLayout title={t('title')} icon={<SettingOutlined />}>
+    <PageLayout title={t('rules')}>
       <div className='alert-rules-container'>
-        <BusinessGroup
-          renderHeadExtra={() => {
-            return (
-              <div>
-                <div className='n9e-biz-group-container-group-title'>{t('default_filter.title')}</div>
-                <div
-                  className={classNames({
-                    'n9e-biz-group-item': true,
-                    active: gids === '-2',
-                  })}
-                  onClick={() => {
-                    setGids('-2');
-                    localStorage.setItem(N9E_ALERT_NODE_ID, '-2');
-                  }}
-                >
-                  {t('default_filter.all')}
-                </div>
-              </div>
-            );
-          }}
-          showSelected={gids !== '-2'}
-          onSelect={(key) => {
-            const ids = getCleanBusinessGroupIds(key);
-            setGids(ids);
-            localStorage.removeItem(N9E_ALERT_NODE_ID);
-          }}
-        />
-        {businessGroup.ids ? <List gids={gids === '-2' ? undefined : gids} /> : <BlankBusinessPlaceholder text={t('title')} />}
+        <div className='alarm-rule-scope'>
+          <label htmlFor='alarm-business-group'>{t('chooseBusiness')}</label>
+          <Select
+            id='alarm-business-group'
+            showSearch
+            optionFilterProp='label'
+            style={{ minWidth: 220 }}
+            value={selected}
+            options={[{ value: '-2', label: t('allBusiness') }, ...busiGroups.map((group) => ({ value: String(group.id), label: group.name }))]}
+            onChange={(value) => {
+              setAll(value === '-2');
+              if (value === '-2') localStorage.setItem(N9E_ALERT_NODE_ID, '-2');
+              else {
+                localStorage.removeItem(N9E_ALERT_NODE_ID);
+                businessGroupOnChange(value);
+              }
+            }}
+          />
+        </div>
+        {busiGroups.length ? <List gids={all ? undefined : selected} /> : <BlankBusinessPlaceholder text={t('rules')} />}
       </div>
     </PageLayout>
   );

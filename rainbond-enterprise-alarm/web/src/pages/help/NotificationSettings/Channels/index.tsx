@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Table, Switch, Space, Button, Popconfirm, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import _ from 'lodash';
+import { channelLabel } from '@/components/AlarmWorkflow/locale';
 import { getNotifyChannels, putNotifyChannels } from '../services';
 import { ChannelType } from '../types';
 import AddModal from './AddModal';
@@ -53,6 +54,7 @@ export default function Channels() {
             title: t('channels.name'),
             dataIndex: 'name',
             key: 'name',
+            render: (_, record) => channelLabel({ key: record.ident, label: record.name }),
           },
           {
             title: t('channels.ident'),

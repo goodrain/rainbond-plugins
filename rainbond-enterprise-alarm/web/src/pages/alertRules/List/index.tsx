@@ -14,15 +14,15 @@
  * limitations under the License.
  *
  */
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, Link } from 'react-router-dom';
 import _ from 'lodash';
 import moment from 'moment';
-import { Table, Tag, Switch, Modal, Space, Button, Row, Col, message, Select, Tooltip } from 'antd';
+import { Input, Empty, Table, Tag, Switch, Modal, Space, Button, Row, Col, message, Select, Tooltip } from 'antd';
 import { ColumnType } from 'antd/lib/table';
 import RefreshIcon from '@/components/RefreshIcon';
-import SearchInput from '@/components/BaseSearchInput';
+import { useAlarmPermissions, useWritableGroups } from '@/components/AlarmWorkflow/Permissions';
 import usePagination from '@/components/usePagination';
 import { getBusiGroupsAlertRules, updateAlertRules, deleteStrategy } from '@/services/warning';
 import { CommonStateContext } from '@/App';
@@ -48,14 +48,41 @@ interface Filter {
 export default function List(props: ListProps) {
   const { businessGroup, busiGroups } = useContext(CommonStateContext);
   const { gids } = props;
+  const { can } = useAlarmPermissions();
   const { t } = useTranslation('alertRules');
+  const { t: workflow } = useTranslation('alarmWorkflow');
   const history = useHistory();
   const { datasourceList } = useContext(CommonStateContext);
   const pagination = usePagination({ PAGESIZE_KEY: 'alert-rules-pagesize' });
-  const [filter, setFilter] = useState<Filter>({});
+  const scopeKey = `alarm-rule-list:${gids || 'all'}`;
+  const readSaved = () => {
+    try {
+      return JSON.parse(sessionStorage.getItem(scopeKey) || '{}');
+    } catch {
+      return {};
+    }
+  };
+  const [filter, setFilter] = useState<Filter>(() => readSaved().filter || {});
+  const [current, setCurrent] = useState<number>(() => readSaved().current || 1);
+  const requestVersion = useRef(0);
+  const updateFilter = (value: Filter) => {
+    setFilter(value);
+    setCurrent(1);
+  };
+  useEffect(() => {
+    const saved = readSaved();
+    setFilter(saved.filter || {});
+    setCurrent(saved.current || 1);
+    setSelectedRows([]);
+    setSelectRowKeys([]);
+  }, [scopeKey]);
+  useEffect(() => {
+    sessionStorage.setItem(scopeKey, JSON.stringify({ filter, current }));
+  }, [scopeKey, filter, current]);
   const [selectRowKeys, setSelectRowKeys] = useState<React.Key[]>([]);
   const [selectedRows, setSelectedRows] = useState<AlertRuleType<any>[]>([]);
   const [data, setData] = useState<AlertRuleType<any>[]>([]);
+  const canWrite = useWritableGroups([...data.map((rule) => rule.group_id), businessGroup.id || 0]);
   const [loading, setLoading] = useState(false);
   const columns: ColumnType<AlertRuleType<any>>[] = _.concat(
     businessGroup.isLeaf && gids !== undefined // TODO 如果是全部规则筛选是显示 业务组 列
@@ -103,6 +130,7 @@ export default function List(props: ListProps) {
       {
         title: t('name_severities_appendtags'),
         dataIndex: 'name',
+        width: 320,
         sorter: (a, b) => {
           return localeCompare(a.name, b.name);
         },
@@ -172,6 +200,7 @@ export default function List(props: ListProps) {
         dataIndex: 'notify_groups_obj',
         width: 140,
         render: (data) => {
+          if (!data?.length) return <span>{workflow('none')}</span>;
           return (
             <Tags
               width={110}
@@ -204,6 +233,7 @@ export default function List(props: ListProps) {
         width: 65,
         render: (disabled, record) => (
           <Switch
+            disabled={!can('/alert-rules/put') || !canWrite(record.group_id)}
             checked={disabled === AlertRuleStatus.Enable}
             size='small'
             onChange={() => {
@@ -233,6 +263,7 @@ export default function List(props: ListProps) {
                 size='small'
                 type='link'
                 danger
+                disabled={!can('/alert-rules/del') || !canWrite(record.group_id)}
                 style={{
                   padding: 0,
                 }}
@@ -294,11 +325,13 @@ export default function List(props: ListProps) {
     });
   };
   const fetchData = async () => {
+    const version = ++requestVersion.current;
     setLoading(true);
-    const { success, dat } = await getBusiGroupsAlertRules(gids);
-    if (success) {
-      setData(dat || []);
-      setLoading(false);
+    try {
+      const { success, dat } = await getBusiGroupsAlertRules(gids);
+      if (success && version === requestVersion.current) setData(dat || []);
+    } finally {
+      if (version === requestVersion.current) setLoading(false);
     }
   };
 
@@ -310,9 +343,9 @@ export default function List(props: ListProps) {
 
   return (
     <div className='n9e-border-base alert-rules-list-container' style={{ height: '100%', overflowY: 'auto' }}>
-      <Row justify='space-between'>
-        <Col span={20}>
-          <Space>
+      <div className='alarm-rules-toolbar'>
+        <div>
+          <Space wrap>
             <RefreshIcon
               onClick={() => {
                 fetchData();
@@ -322,7 +355,7 @@ export default function List(props: ListProps) {
               style={{ width: 90 }}
               value={filter.prod}
               onChange={(val) => {
-                setFilter({
+                updateFilter({
                   ...filter,
                   prod: val,
                 });
@@ -333,7 +366,7 @@ export default function List(props: ListProps) {
               filterKey='alertRule'
               value={filter.datasourceIds}
               onChange={(val) => {
-                setFilter({
+                updateFilter({
                   ...filter,
                   datasourceIds: val,
                 });
@@ -346,7 +379,7 @@ export default function List(props: ListProps) {
               maxTagCount='responsive'
               value={filter.severities}
               onChange={(val) => {
-                setFilter({
+                updateFilter({
                   ...filter,
                   severities: val,
                 });
@@ -356,10 +389,12 @@ export default function List(props: ListProps) {
               <Select.Option value={2}>S2</Select.Option>
               <Select.Option value={3}>S3</Select.Option>
             </Select>
-            <SearchInput
+            <Input.Search
+              value={filter.search || ''}
+              onChange={(event) => updateFilter({ ...filter, search: event.target.value })}
               placeholder={t('search_placeholder')}
               onSearch={(val) => {
-                setFilter({
+                updateFilter({
                   ...filter,
                   search: val,
                 });
@@ -368,30 +403,32 @@ export default function List(props: ListProps) {
               style={{ width: 300 }}
             />
           </Space>
-        </Col>
-        {businessGroup.isLeaf && gids && (
-          <Col>
-            <Space>
-              <Button
-                type='primary'
-                onClick={() => {
-                  history.push(`/alert-rules/add/${businessGroup.id}`);
-                }}
-                className='strategy-table-search-right-create'
-              >
-                {t('common:btn.add')}
-              </Button>
-              {businessGroup.id && <MoreOperations bgid={businessGroup.id} selectRowKeys={selectRowKeys} selectedRows={selectedRows} getAlertRules={fetchData} />}
-            </Space>
-          </Col>
-        )}
-      </Row>
+        </div>
+        <div>
+          <Space>
+            <Button
+              type='primary'
+              disabled={!businessGroup.isLeaf || !gids || !can('/alert-rules/add') || !canWrite(businessGroup.id || 0)}
+              title={!gids ? workflow('groupRequired') : undefined}
+              onClick={() => {
+                history.push(`/alert-rules/add/${businessGroup.id}`);
+              }}
+              className='strategy-table-search-right-create'
+            >
+              {t('common:btn.add')}
+            </Button>
+            {businessGroup.isLeaf && gids && !!businessGroup.id && canWrite(businessGroup.id) && (
+              <MoreOperations bgid={businessGroup.id} selectRowKeys={selectRowKeys} selectedRows={selectedRows} getAlertRules={fetchData} />
+            )}
+          </Space>
+        </div>
+      </div>
       <Table
         className='mt8'
         tableLayout='fixed'
         size='small'
         rowKey='id'
-        pagination={pagination}
+        pagination={{ ...pagination, current, onChange: (page) => setCurrent(page) }}
         loading={loading}
         dataSource={filteredData}
         rowSelection={{
@@ -402,6 +439,8 @@ export default function List(props: ListProps) {
           },
         }}
         columns={columns}
+        scroll={{ x: 1220 }}
+        locale={{ emptyText: <Empty description={workflow('noRules')} /> }}
       />
     </div>
   );

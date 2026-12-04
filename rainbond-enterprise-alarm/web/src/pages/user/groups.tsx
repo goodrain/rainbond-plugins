@@ -18,7 +18,8 @@ import React, { useEffect, useState, useContext } from 'react';
 import moment from 'moment';
 import _ from 'lodash';
 import PageLayout from '@/components/pageLayout';
-import { Button, Table, Input, message, List, Row, Col, Modal, Space, Tree } from 'antd';
+import { Alert, Button, Table, Input, message, List, Row, Col, Modal, Space, Tree } from 'antd';
+import { useAlarmPermissions } from '@/components/AlarmWorkflow/Permissions';
 import { EditOutlined, DeleteOutlined, SearchOutlined, UserOutlined, InfoCircleOutlined, DownOutlined } from '@ant-design/icons';
 import UserInfoModal from './component/createModal';
 import { getTeamInfoList, getTeamInfo, deleteTeam, deleteMember } from '@/services/manage';
@@ -53,12 +54,14 @@ export function setLocaleExpandedKeys(nodes: string[]) {
   localStorage.setItem('team_tree_expanded_keys', JSON.stringify(nodes));
 }
 
-const Resource: React.FC = () => {
+const Resource: React.FC<{ embedded?: boolean; initialGroupId?: string; onChanged?: () => void }> = ({ embedded, initialGroupId, onChanged }) => {
   const { siteInfo } = useContext(CommonStateContext);
   const { t } = useTranslation('user');
   const [visible, setVisible] = useState<boolean>(false);
   const [action, setAction] = useState<ActionType>();
-  const [teamId, setTeamId] = useState<string>('');
+  const [teamId, setTeamId] = useState<string>(initialGroupId || '');
+  const { can } = useAlarmPermissions();
+  const { t: workflow } = useTranslation('alarmWorkflow');
   const [memberId, setMemberId] = useState<string>('');
   const [memberList, setMemberList] = useState<User[]>([]);
   const [allMemberList, setAllMemberList] = useState<User[]>([]);
@@ -99,6 +102,7 @@ const Resource: React.FC = () => {
       render: (text: string, record) => (
         <Button
           type='link'
+          disabled={!can('/user-groups/put')}
           className='p0'
           danger
           onClick={() => {
@@ -124,7 +128,7 @@ const Resource: React.FC = () => {
   ];
 
   useEffect(() => {
-    getList(true);
+    getList();
   }, []); //teamId变化触发
 
   useEffect(() => {
@@ -150,12 +154,13 @@ const Resource: React.FC = () => {
   // 获取团队详情
   const getTeamInfoDetail = (id: string) => {
     setMemberLoading(true);
-    getTeamInfo(id).then((data: TeamInfo) => {
-      setTeamInfo(data.user_group);
-      setMemberList(data.users);
-      setAllMemberList(data.users);
-      setMemberLoading(false);
-    });
+    getTeamInfo(id)
+      .then((data: TeamInfo) => {
+        setTeamInfo(data.user_group);
+        setMemberList(data.users);
+        setAllMemberList(data.users);
+      })
+      .finally(() => setMemberLoading(false));
   };
 
   const handleSearch = (type?: string, val?: string) => {
@@ -199,6 +204,7 @@ const Resource: React.FC = () => {
 
   // 弹窗关闭回调
   const handleClose = (isDeleteOrAdd: boolean | string = false) => {
+    onChanged?.();
     setVisible(false);
     if (searchValue) {
       handleSearch('team', searchValue);
@@ -214,7 +220,8 @@ const Resource: React.FC = () => {
   };
 
   return (
-    <PageLayout title={t('team.title')} icon={<UserOutlined />}>
+    <PageLayout title={t('team.title')} icon={<UserOutlined />} embedded={embedded}>
+      <Alert className='alarm-workflow-help' type='info' showIcon message={workflow('groupHelp')} />
       <div className='user-manage-content'>
         <div style={{ display: 'flex', gap: 10, height: '100%', background: 'unset' }}>
           <div className='left-tree-area'>
@@ -225,6 +232,7 @@ const Resource: React.FC = () => {
                   height: '30px',
                 }}
                 size='small'
+                disabled={!can('/user-groups/add')}
                 type='link'
                 onClick={() => {
                   handleClick(ActionType.CreateTeam);
@@ -305,31 +313,35 @@ const Resource: React.FC = () => {
                   }}
                 >
                   {teamInfo && teamInfo.name}
-                  <EditOutlined
-                    style={{
-                      marginLeft: '8px',
-                      fontSize: '14px',
-                    }}
-                    onClick={() => handleClick(ActionType.EditTeam, teamId)}
-                  ></EditOutlined>
-                  <DeleteOutlined
-                    style={{
-                      marginLeft: '8px',
-                      fontSize: '14px',
-                    }}
-                    onClick={() => {
-                      confirm({
-                        title: t('common:confirm.delete'),
-                        onOk: () => {
-                          deleteTeam(teamId).then((_) => {
-                            message.success(t('common:success.delete'));
-                            handleClose(true);
-                          });
-                        },
-                        onCancel: () => {},
-                      });
-                    }}
-                  />
+                  {can('/user-groups/put') && (
+                    <EditOutlined
+                      style={{
+                        marginLeft: '8px',
+                        fontSize: '14px',
+                      }}
+                      onClick={() => handleClick(ActionType.EditTeam, teamId)}
+                    ></EditOutlined>
+                  )}
+                  {can('/user-groups/del') && (
+                    <DeleteOutlined
+                      style={{
+                        marginLeft: '8px',
+                        fontSize: '14px',
+                      }}
+                      onClick={() => {
+                        confirm({
+                          title: t('common:confirm.delete'),
+                          onOk: () => {
+                            deleteTeam(teamId).then((_) => {
+                              message.success(t('common:success.delete'));
+                              handleClose(true);
+                            });
+                          },
+                          onCancel: () => {},
+                        });
+                      }}
+                    />
+                  )}
                 </Col>
                 <Col
                   style={{
@@ -363,6 +375,7 @@ const Resource: React.FC = () => {
                 </Col>
                 <Button
                   type='primary'
+                  disabled={!can('/user-groups/put')}
                   onClick={() => {
                     handleClick(ActionType.AddUser, teamId);
                   }}
@@ -380,7 +393,7 @@ const Resource: React.FC = () => {
               </p>
               <p>
                 {t('team.empty')}&nbsp;
-                <a onClick={() => handleClick(ActionType.CreateTeam)}>{t('team.create')}</a>
+                {can('/user-groups/add') ? <a onClick={() => handleClick(ActionType.CreateTeam)}>{t('team.create')}</a> : workflow('noPermission')}
               </p>
             </div>
           )}

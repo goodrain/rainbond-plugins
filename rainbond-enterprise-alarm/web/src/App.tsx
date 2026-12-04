@@ -33,7 +33,8 @@ import { getLicense } from '@/components/AdvancedWrap';
 import { getVersions } from '@/components/pageLayout/Version/services';
 import { getCleanBusinessGroupIds, getDefaultBusinessGroupKey } from '@/components/BusinessGroup';
 import { getN9eConfig } from '@/pages/siteSettings/services';
-import HeaderMenu from './components/menu/SideMenu';
+import { AlarmPermissionsProvider } from './components/AlarmWorkflow/Permissions';
+import './components/menu/SideMenu/menu.less';
 import Content from './routers';
 import Empty from '../public/image/Empty.png';
 
@@ -208,7 +209,7 @@ function App() {
           }
           const defaultBusiId = commonState.curBusiId || busiGroups?.[0]?.id;
           window.localStorage.setItem('curBusiId', String(defaultBusiId));
-          const defaultBusinessGroupKey = commonState.businessGroup.key || busiGroups?.[0]?.id;
+          const defaultBusinessGroupKey = String(commonState.businessGroup.key || busiGroups?.[0]?.id || '');
           window.localStorage.setItem('businessGroupKey', defaultBusinessGroupKey);
           initialized.current = true;
           setCommonState((state) => {
@@ -216,6 +217,12 @@ function App() {
               ...state,
               profile,
               busiGroups,
+              businessGroup: {
+                key: defaultBusinessGroupKey,
+                ids: getCleanBusinessGroupIds(defaultBusinessGroupKey),
+                id: Number(getCleanBusinessGroupIds(defaultBusinessGroupKey)?.split(',')[0]) || undefined,
+                isLeaf: !defaultBusinessGroupKey.startsWith('group,'),
+              },
               // busiGroups: _.sortBy(busiGroups, 'name'),
               datasourceCateOptions: getAuthorizedDatasourceCates(feats, isPlus),
               groupedDatasourceList: _.groupBy(datasourceList, 'plugin_type'),
@@ -230,7 +237,7 @@ function App() {
             };
           });
         } else {
-          const curHashPath = (location.hash.replace(/^#/, '') || '/');
+          const curHashPath = location.hash.replace(/^#/, '') || '/';
           const datasourceList = !_.some(['/login', '/callback'], (route) => curHashPath.startsWith(route)) ? await getDatasourceBriefList() : [];
           initialized.current = true;
           setCommonState((state) => {
@@ -272,7 +279,7 @@ function App() {
   }
   const customizeRenderEmpty = () => (
     <div style={{ textAlign: 'center', padding: 24 }}>
-      <img src={Empty} alt="" style={{ width: 180, height: 100 }} />
+      <img src={Empty} alt='' style={{ width: 180, height: 100 }} />
       <p style={{ fontSize: 12, color: '#A8A8A8' }}>-暂无数据-</p>
     </div>
   );
@@ -280,16 +287,17 @@ function App() {
     <div className='App'>
       <CommonStateContext.Provider value={commonState}>
         <ConfigProvider renderEmpty={customizeRenderEmpty} locale={i18n.language == 'en_US' ? enUS : zhCN}>
-          <Router>
-            <Switch>
-              <Route exact path='/job-task/:busiId/output/:taskId/:outputType' component={TaskOutput} />
-              <Route exact path='/job-task/:busiId/output/:taskId/:host/:outputType' component={TaskHostOutput} />
-              <>
-                <HeaderMenu />
-                <Content />
-              </>
-            </Switch>
-          </Router>
+          <AlarmPermissionsProvider>
+            <Router>
+              <Switch>
+                <Route exact path='/job-task/:busiId/output/:taskId/:outputType' component={TaskOutput} />
+                <Route exact path='/job-task/:busiId/output/:taskId/:host/:outputType' component={TaskHostOutput} />
+                <>
+                  <Content />
+                </>
+              </Switch>
+            </Router>
+          </AlarmPermissionsProvider>
         </ConfigProvider>
       </CommonStateContext.Provider>
       {/* {import.meta.env.VITE_IS_ENT !== 'true' && import.meta.env.VITE_IS_PRO === 'true' && <CustomerServiceFloatButton />} */}

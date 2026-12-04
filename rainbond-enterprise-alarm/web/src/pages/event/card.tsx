@@ -9,6 +9,7 @@ import queryString from 'query-string';
 import { useTranslation } from 'react-i18next';
 import { getAlertCards, getCardDetail } from '@/services/warning';
 import { CommonStateContext } from '@/App';
+import EmptyEvents from '@/components/AlarmWorkflow/EmptyEvents';
 import { parseRange } from '@/components/TimeRangePicker';
 import { SeverityColor, deleteAlertEventsModal } from './index';
 import CardLeft from './cardLeft';
@@ -254,6 +255,7 @@ function Card(props: Props, ref) {
       <CardLeft onRefreshRule={setRule} />
       <div className='n9e-border-base' style={{ flex: 1, padding: 16, overflowY: 'auto' }}>
         {header}
+        {cardList && cardList.length === 0 && <EmptyEvents />}
         <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
           {cardList?.map((card, i) => (
             <Col span={span} key={i}>

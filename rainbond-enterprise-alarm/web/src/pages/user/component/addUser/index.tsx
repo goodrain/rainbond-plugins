@@ -70,6 +70,7 @@ const AddUser: React.FC<TeamProps> = (props: TeamProps) => {
     let newId = newList.map((item) => item.id);
     setSelectedUserRows(newList);
     setSelectedUser(newId);
+    onSelect(newId);
   };
 
   const onSelectChange = (newKeys: [], newRows: []) => {
@@ -101,10 +102,12 @@ const AddUser: React.FC<TeamProps> = (props: TeamProps) => {
 
   return (
     <div>
-      <div>
-        <span>{t('team.name')}：</span>
-        {teamInfo && teamInfo.name}
-      </div>
+      {teamId && (
+        <div>
+          <span>{t('team.name')}：</span>
+          {teamInfo && teamInfo.name}
+        </div>
+      )}
       <div
         style={{
           margin: '20px 0 16px',

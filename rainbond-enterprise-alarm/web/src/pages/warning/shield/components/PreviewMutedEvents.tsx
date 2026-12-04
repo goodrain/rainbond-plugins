@@ -1,12 +1,12 @@
 import React, { useState, useContext } from 'react';
-import { Button, Modal, Tooltip, Tag, Table } from 'antd';
+import { Alert, Button, Modal, Tooltip, Tag, Table } from 'antd';
 import { useTranslation } from 'react-i18next';
 import _ from 'lodash';
 import moment from 'moment';
 import { Link } from 'react-router-dom';
 import { previewMutedEvents } from '@/services/shield';
 import { CommonStateContext } from '@/App';
-import { deleteAlertEventsModal, SeverityColor } from '@/pages/event';
+import { SeverityColor } from '@/pages/event';
 import { processFormValues } from './utils';
 
 interface Props {
@@ -15,11 +15,12 @@ interface Props {
 
 export default function PreviewMutedEvents(props: Props) {
   const { t } = useTranslation('AlertCurEvents');
+  const { t: workflow } = useTranslation('alarmWorkflow');
   const { groupedDatasourceList } = useContext(CommonStateContext);
   const { form } = props;
   const [visible, setVisible] = useState(false);
   const [data, setData] = useState<any[]>([]);
-  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+  const [loading, setLoading] = useState(false);
   const columns = [
     {
       title: t('prod'),
@@ -79,9 +80,12 @@ export default function PreviewMutedEvents(props: Props) {
     },
   ];
   const fetchData = (values) => {
-    previewMutedEvents(processFormValues(values), values.group_id).then((res) => {
-      setData(res.dat || []);
-    });
+    setLoading(true);
+    previewMutedEvents(processFormValues(values), values.group_id)
+      .then((res) => {
+        setData(res.dat || []);
+      })
+      .finally(() => setLoading(false));
   };
 
   return (
@@ -94,10 +98,10 @@ export default function PreviewMutedEvents(props: Props) {
           });
         }}
       >
-        屏蔽预览
+        {workflow('previewMute')}
       </Button>
       <Modal
-        title='屏蔽预览'
+        title={workflow('previewMute')}
         visible={visible}
         footer={[
           <Button
@@ -106,24 +110,7 @@ export default function PreviewMutedEvents(props: Props) {
               setVisible(false);
             }}
           >
-            取消
-          </Button>,
-          <Button
-            key='delete'
-            type='primary'
-            disabled={selectedRowKeys.length === 0}
-            onClick={() => {
-              deleteAlertEventsModal(
-                selectedRowKeys,
-                () => {
-                  setSelectedRowKeys([]);
-                  fetchData(form.getFieldsValue());
-                },
-                t,
-              );
-            }}
-          >
-            删除
+            {workflow('close')}
           </Button>,
         ]}
         onCancel={() => {
@@ -131,6 +118,7 @@ export default function PreviewMutedEvents(props: Props) {
         }}
         width={800}
       >
+        <Alert className='alarm-workflow-help' type='info' showIcon message={workflow('previewHelp')} />
         <Table
           size='small'
           tableLayout='fixed'
@@ -140,12 +128,7 @@ export default function PreviewMutedEvents(props: Props) {
           rowClassName={(record: { severity: number; is_recovered: number }) => {
             return SeverityColor[record.is_recovered ? 3 : record.severity - 1] + '-left-border';
           }}
-          rowSelection={{
-            selectedRowKeys: selectedRowKeys,
-            onChange(selectedRowKeys: number[]) {
-              setSelectedRowKeys(selectedRowKeys);
-            },
-          }}
+          loading={loading}
           pagination={false}
           scroll={{
             y: 450,

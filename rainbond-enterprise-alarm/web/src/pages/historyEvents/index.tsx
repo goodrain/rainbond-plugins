@@ -26,6 +26,7 @@ import queryString from 'query-string';
 import PageLayout from '@/components/pageLayout';
 import RefreshIcon from '@/components/RefreshIcon';
 import { CommonStateContext } from '@/App';
+import EmptyEvents from '@/components/AlarmWorkflow/EmptyEvents';
 import { getProdOptions } from '@/pages/alertRules/Form/components/ProdSelect';
 import DatasourceSelect from '@/components/DatasourceSelect/DatasourceSelect';
 import TimeRangePicker, { IRawTimeRange, parseRange, getDefaultValue } from '@/components/TimeRangePicker';
@@ -87,7 +88,7 @@ const Event: React.FC = () => {
             <Tag
               color='#4D73b1'
               key={item}
-              style={{'marginBottom': '5px'}}
+              style={{ marginBottom: '5px' }}
               onClick={(e) => {
                 if (!filter.queryContent.includes(item)) {
                   setFilter({
@@ -103,9 +104,7 @@ const Event: React.FC = () => {
         return (
           <>
             <div>
-              <div>
-                {title}
-              </div>
+              <div>{title}</div>
             </div>
             <div>
               <span className='event-tags'>{content}</span>
@@ -320,6 +319,7 @@ const Event: React.FC = () => {
             size='small'
             columns={columns}
             {...tableProps}
+            locale={{ emptyText: <EmptyEvents /> }}
             rowClassName={(record: { severity: number; is_recovered: number }) => {
               return SeverityColor[record.is_recovered ? 3 : record.severity - 1] + '-left-border';
             }}

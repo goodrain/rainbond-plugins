@@ -160,7 +160,7 @@ export const importStrategy = function (data: any[], busiId: number) {
   });
 };
 
-export const EditStrategy = function (data: any[], busiId: number, strategyId: number) {
+export const EditStrategy = function (data: object, busiId: number, strategyId: number) {
   return request(`/api/n9e/busi-group/${busiId}/alert-rule/${strategyId}`, {
     method: RequestMethod.Put,
     data: data,
@@ -188,7 +188,7 @@ export const prometheusQuery = function (data, datasourceValue): Promise<any> {
   });
 };
 
-export const validateRule = function (data: any[]) {
+export const validateRule = function (data: object) {
   return request(`/api/n9e/busi-group/alert-rule/validate`, {
     method: RequestMethod.Put,
     data: data,

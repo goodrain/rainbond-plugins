@@ -1,12 +1,25 @@
 .alert-rules-container {
   display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 .alert-rules-list-container {
   width: 100%;
+  min-width: 0;
   padding: 10px;
   .table-text {
     line-height: 1.4;
     display: inline-block;
-    word-break: break-all;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+  .ant-table-thead > tr > th {
+    white-space: nowrap;
+  }
+  .alarm-rules-toolbar {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
   }
 }

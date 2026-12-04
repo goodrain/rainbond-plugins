@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Tabs } from 'antd';
+import { Alert, Button, Space, Tabs } from 'antd';
 import { useLocation, useHistory } from 'react-router-dom';
 import queryString from 'query-string';
 import PageLayout from '@/components/pageLayout';
@@ -16,15 +16,40 @@ import './locale';
 
 export default function index() {
   const { t } = useTranslation('notificationSettings');
+  const { t: workflow } = useTranslation('alarmWorkflow');
   const { search, pathname } = useLocation();
   const query = queryString.parse(search);
   const history = useHistory();
-  const [activeKey, setActiveKey] = React.useState((query.tab as string) || 'webhooks');
+  const [activeKey, setActiveKey] = React.useState((query.tab as string) || 'overview');
+  React.useEffect(() => {
+    setActiveKey((query.tab as string) || 'overview');
+  }, [search]);
   const panes = [
+    {
+      key: 'overview',
+      tab: workflow('notifications'),
+      content: (
+        <>
+          <Alert className='alarm-workflow-help' type='info' showIcon message={workflow('notificationIntro')} />
+          <Space wrap>
+            <Button type='primary' onClick={() => history.push('/user-groups')}>
+              {workflow('groups')}
+            </Button>
+            <Button onClick={() => history.push('/users')}>{workflow('members')}</Button>
+            <Button onClick={() => history.push('/account/profile/info')}>{workflow('myContacts')}</Button>
+          </Space>
+        </>
+      ),
+    },
     {
       key: 'webhooks',
       tab: t('webhooks.title'),
-      content: <Webhooks />,
+      content: (
+        <>
+          <Alert className='alarm-workflow-help' type='warning' showIcon message={workflow('integrationHelp')} />
+          <Webhooks />
+        </>
+      ),
     },
     {
       key: 'script',
@@ -39,7 +64,12 @@ export default function index() {
     {
       key: 'contacts',
       tab: t('contacts.title'),
-      content: <Contacts />,
+      content: (
+        <>
+          <Alert className='alarm-workflow-help' type='info' message={workflow('fieldHelp')} />
+          <Contacts />
+        </>
+      ),
     },
     {
       key: 'smtp',

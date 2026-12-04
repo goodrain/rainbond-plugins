@@ -17,7 +17,7 @@
 import React, { useState, useContext } from 'react';
 import moment from 'moment';
 import _ from 'lodash';
-import { Button, Input, message, Row, Modal, Table, Space } from 'antd';
+import { Alert, Button, Input, message, Row, Modal, Table, Space } from 'antd';
 import { SearchOutlined, UserOutlined } from '@ant-design/icons';
 import { ColumnsType } from 'antd/lib/table';
 import { useTranslation } from 'react-i18next';
@@ -35,6 +35,7 @@ const { confirm } = Modal;
 
 const Resource: React.FC = () => {
   const { t } = useTranslation('user');
+  const { t: workflow } = useTranslation('alarmWorkflow');
   const [visible, setVisible] = useState<boolean>(false);
   const [action, setAction] = useState<ActionType>();
   const [userId, setUserId] = useState<string>('');
@@ -168,6 +169,7 @@ const Resource: React.FC = () => {
 
   return (
     <PageLayout title={t('user.title')} icon={<UserOutlined />}>
+      <Alert className='alarm-workflow-help' type='info' showIcon message={workflow('memberHelp')} />
       <div className='user-manage-content'>
         <div className='user-content n9e-border-base'>
           <Row className='event-table-search'>
@@ -178,7 +180,7 @@ const Resource: React.FC = () => {
               {profile.roles?.includes('Admin') && (
                 <div className='user-manage-operate'>
                   <Button type='primary' onClick={() => handleClick(ActionType.CreateUser)}>
-                    {t('common:btn.add')}
+                    {workflow('createAccount')}
                   </Button>
                 </div>
               )}

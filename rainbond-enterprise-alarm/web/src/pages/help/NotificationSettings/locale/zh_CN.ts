@@ -1,9 +1,9 @@
 const zh_CN = {
-  title: '通知设置',
+  title: '通知高级设置',
   webhooks: {
     help_content:
       '回调机制，用于和其他系统之间的集成。产生告警事件之后，会推送给各个回调地址，您可以自己开发一个 HTTP API 配置到这里，接收告警事件，进而做一些自动化的、定制化的逻辑。回调时使用的 HTTP 方法是 POST，会把告警事件的内容以 JSON 格式放到 HTTP Request Body 中，事件数据结构请参考这里。您可以找一台和网络互通的机器（假设其 IP 是 10.1.2.3），在上面用 nc 起一个端口，比如 `nc -k -l 4321` 即可用 nc 监听在 4321 端口，然后您把 `http://10.1.2.3:4321` 配置到回调地址里，然后去创建个告警规则，一旦触发，就会回调这个地址，您就可以在 nc 命令的输出中看到回调过来的详细数据格式了。',
-    title: '回调地址',
+    title: '全局事件回调',
     enable: '启用',
     note: '备注',
     url: 'URL',
@@ -31,7 +31,7 @@ const zh_CN = {
     content: '脚本内容',
   },
   channels: {
-    title: '通知媒介',
+    title: '通知渠道',
     name: '名称',
     ident: '标识',
     ident_msg1: '标识只能包含字母、数字、下划线和中划线',
@@ -43,9 +43,9 @@ const zh_CN = {
     enabled: '启用',
   },
   contacts: {
-    title: '联系方式',
-    add_title: '添加联系方式',
-    edit_title: '编辑联系方式',
+    title: '联系方式字段定义',
+    add_title: '添加联系方式字段',
+    edit_title: '编辑联系方式字段',
   },
   smtp: {
     title: 'SMTP 设置',

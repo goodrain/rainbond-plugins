@@ -47,7 +47,7 @@ const EventDetailPage: React.FC = () => {
   const { busiGroups, datasourceList } = commonState;
   const handleNavToWarningList = (id) => {
     if (busiGroups.find((item) => item.id === id)) {
-      window.open(`/alert-rules?ids=${id}&isLeaf=true`);
+      history.push(`/alert-rules?ids=${id}&isLeaf=true`);
     } else {
       message.error(t('detail.buisness_not_exist'));
     }
@@ -271,7 +271,7 @@ const EventDetailPage: React.FC = () => {
   }, [busiId, eventId]);
 
   return (
-    <PageLayout title={t('detail.title')} showBack backPath='/alert-his-events'>
+    <PageLayout title={t('detail.title')} showBack backPath={isHistory ? '/alert-his-events' : '/alert-cur-events'}>
       <div className='event-detail-container'>
         <Spin spinning={!eventDetail}>
           <Card

@@ -128,13 +128,7 @@ export default function Info() {
           }}
         >
           <Col span={20}>
-            <Form.Item
-              label={
-                <Space>
-                  {t('account:profile.contact')}
-                </Space>
-              }
-            >
+            <Form.Item label={<Space>{t('account:profile.contact')}</Space>}>
               <Form.List name='contacts'>
                 {(fields, { add, remove }) => (
                   <>
@@ -180,7 +174,7 @@ export default function Info() {
                             },
                           ]}
                         >
-                          <Input />
+                          <Input.Password autoComplete='off' />
                         </Form.Item>
                         <MinusCircleOutlined className='control-icon-normal' onClick={() => remove(name)} />
                       </Space>

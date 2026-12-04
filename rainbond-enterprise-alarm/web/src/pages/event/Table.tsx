@@ -23,6 +23,7 @@ import _ from 'lodash';
 import queryString from 'query-string';
 import { useAntdTable } from 'ahooks';
 import { CommonStateContext } from '@/App';
+import EmptyEvents from '@/components/AlarmWorkflow/EmptyEvents';
 import { parseRange } from '@/components/TimeRangePicker';
 import { getEvents } from './services';
 import { deleteAlertEventsModal } from './index';
@@ -232,6 +233,7 @@ export default function TableCpt(props: IProps) {
           rowKey={(record) => record.id}
           columns={columns}
           {...tableProps}
+          locale={{ emptyText: <EmptyEvents /> }}
           rowClassName={(record: { severity: number; is_recovered: number }) => {
             return SeverityColor[record.is_recovered ? 3 : record.severity - 1] + '-left-border';
           }}

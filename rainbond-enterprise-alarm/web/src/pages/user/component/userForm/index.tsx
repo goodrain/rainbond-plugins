@@ -154,13 +154,7 @@ const UserForm = React.forwardRef<ReactNode, UserAndPasswordFormProps>((props, r
       <Form.Item label={t('account:profile.phone')} name='phone'>
         <Input />
       </Form.Item>
-      <Form.Item
-        label={
-          <Space>
-            {t('account:profile.contact')}
-          </Space>
-        }
-      >
+      <Form.Item label={<Space>{t('account:profile.contact')}</Space>}>
         <Form.List name='contacts'>
           {(fields, { add, remove }) => (
             <>
@@ -206,7 +200,7 @@ const UserForm = React.forwardRef<ReactNode, UserAndPasswordFormProps>((props, r
                       },
                     ]}
                   >
-                    <Input />
+                    <Input.Password autoComplete='off' />
                   </Form.Item>
                   <MinusCircleOutlined className='control-icon-normal' onClick={() => remove(name)} />
                 </Space>

@@ -30,14 +30,6 @@ export default function index() {
 
   return (
     <Card {...panelBaseProps} title={t('effective_configs')}>
-      <div style={{ marginBottom: 10 }}>
-        <Space>
-          <span>{t('enable_status')}</span>
-          <Form.Item name='enable_status' valuePropName='checked' noStyle>
-            <Switch />
-          </Form.Item>
-        </Space>
-      </div>
       <Form.List name='effective_time'>
         {(fields, { add, remove }) => (
           <>

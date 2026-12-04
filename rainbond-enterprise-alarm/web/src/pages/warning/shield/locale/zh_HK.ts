@@ -1,5 +1,5 @@
 const zh_HK = {
-  title: '屏蔽規則',
+  title: '靜默規則',
   search_placeholder: '搜尋標籤、屏蔽原因',
   datasource_type: '數據源類型',
   datasource_id: '數據源',

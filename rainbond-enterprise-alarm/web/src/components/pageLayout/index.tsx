@@ -14,19 +14,12 @@
  * limitations under the License.
  *
  */
-import React, { ReactNode, useContext, useState, useEffect } from 'react';
-import { useHistory, Link } from 'react-router-dom';
+import React, { ReactNode } from 'react';
+import { useHistory } from 'react-router-dom';
 import { RollbackOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import { Menu, Dropdown, Space, Drawer } from 'antd';
-import { DownOutlined } from '@ant-design/icons';
-import { Logout } from '@/services/login';
-import AdvancedWrap, { License } from '@/components/AdvancedWrap';
-import { CommonStateContext } from '@/App';
-import { AccessTokenKey, IS_ENT } from '@/utils/constant';
-import DarkModeSelect from '@/components/DarkModeSelect';
-import Version from './Version';
-import SideMenuColorSetting from './SideMenuColorSetting';
+import { Button, Space } from 'antd';
+import Navigation from '@/components/AlarmWorkflow/Navigation';
 import './index.less';
 import './locale';
 
@@ -40,62 +33,32 @@ interface IPageLayoutProps {
   showBack?: Boolean;
   backPath?: string;
   docFn?: Function;
+  embedded?: boolean;
 }
 
-const i18nMap = {
-  zh_CN: '简体',
-  zh_HK: '繁體',
-  en_US: 'En',
-};
-
-const PageLayout: React.FC<IPageLayoutProps> = ({ icon, title, rightArea, introIcon, children, customArea, showBack, backPath, docFn }) => {
-  const { t, i18n } = useTranslation('pageLayout');
+const PageLayout: React.FC<IPageLayoutProps> = ({ icon, title, rightArea, children, customArea, showBack, backPath, embedded }) => {
+  const { t } = useTranslation('pageLayout');
   const history = useHistory();
-  const { profile, siteInfo } = useContext(CommonStateContext);
-  const embed = localStorage.getItem('embed') === '1' && window.self !== window.top;
-  const [curLanguage, setCurLanguage] = useState(i18nMap[i18n.language] || '中文');
-  const [themeVisible, setThemeVisible] = useState(false);
-  useEffect(() => {
-    setCurLanguage(i18nMap[i18n.language] || '中文');
-  }, [i18n.language]);
-
-  const menu = (
-    <Menu>
-      <Menu.Item
-        onClick={() => {
-          history.push('/account/profile/info');
-        }}
-      >
-        {t('profile')}
-      </Menu.Item>
-      {!IS_ENT && (
-        <Menu.Item
-          onClick={() => {
-            setThemeVisible(true);
-          }}
-        >
-          {t('themeSetting')}
-        </Menu.Item>
-      )}
-      <Menu.Item
-        onClick={() => {
-          Logout().then(() => {
-            localStorage.removeItem(AccessTokenKey);
-            localStorage.removeItem('refresh_token');
-            localStorage.removeItem('curBusiId');
-            history.push('/login');
-          });
-          document.body.className = ''; // 登录页不需要主题，退出登录是清空
-        }}
-      >
-        {t('logout')}
-      </Menu.Item>
-    </Menu>
-  );
-
+  if (embedded) return <div className='alarm-embedded-page'>{children}</div>;
   return (
-    <div className={'page-wrapper'}>
-      {children && children}
+    <div className='page-wrapper'>
+      <Navigation />
+      {(title || showBack || rightArea) && (
+        <header className='alarm-page-heading'>
+          <Space>
+            {showBack && (
+              <Button icon={<RollbackOutlined />} onClick={() => (backPath ? history.push(backPath) : history.goBack())}>
+                {t('common:btn.back', { defaultValue: '返回' })}
+              </Button>
+            )}
+            {icon}
+            <h2>{title}</h2>
+          </Space>
+          {rightArea}
+        </header>
+      )}
+      {customArea}
+      <div className='alarm-page-body'>{children}</div>
     </div>
   );
 };
