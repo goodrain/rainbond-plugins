@@ -214,6 +214,7 @@ var resourceIdentitySources = []resourceIdentitySource{
 }
 
 type TrivyServiceOptions struct {
+	DatabaseStatusReader DatabaseStatusReader
 	RegionName           string
 	HistoryStore         ScanHistoryStore
 	ConfigStore          SecurityConfigStore

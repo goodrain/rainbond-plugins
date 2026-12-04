@@ -1,5 +1,18 @@
 package model
 
+import "time"
+
+// DatabaseStatus describes the database actually loaded by the scanning service.
+// UpdatedAt is the database publication time; DownloadedAt is the local sync time.
+type DatabaseStatus struct {
+	Status         string     `json:"status"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+	DownloadedAt   *time.Time `json:"downloaded_at,omitempty"`
+	NextUpdate     *time.Time `json:"next_update,omitempty"`
+	ScannerVersion string     `json:"scanner_version,omitempty"`
+	Message        string     `json:"message"`
+}
+
 type SeveritySummary struct {
 	Total    int `json:"total"`
 	Critical int `json:"critical"`

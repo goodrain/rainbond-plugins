@@ -34,6 +34,7 @@ const (
 func New(securitySvc service.SecurityService) http.Handler {
 	h := handler{security: securitySvc}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/database-status", h.handleDatabaseStatus)
 	mux.HandleFunc("/api/v1/security-reports/platform", h.handlePlatformReport)
 	mux.HandleFunc("/api/v1/security-reports/teams", h.handleTeamSummaries)
 	mux.HandleFunc("/api/v1/security-reports/component", h.handleComponentReport)
@@ -44,6 +45,15 @@ func New(securitySvc service.SecurityService) http.Handler {
 	mux.HandleFunc("/api/v1/scans", h.handleScans)
 	mux.HandleFunc("/api/v1/config", h.handleConfig)
 	return mux
+}
+
+func (h handler) handleDatabaseStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: h.security.GetDatabaseStatus(r.Context())})
 }
 
 func (h handler) handlePlatformReport(w http.ResponseWriter, r *http.Request) {

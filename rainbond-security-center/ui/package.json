@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "插件体系模板文件",
   "scripts": {
+    "test": "node scripts/run-node-tests.js",
     "dev": "cross-env NODE_ENV=development webpack serve --config ./build/webpack.dev.config.js --open",
     "build": "cross-env NODE_ENV=production webpack --config ./build/webpack.prod.config.js",
     "dev:watch": "cross-env NODE_ENV=production webpack --watch --config ./build/webpack.watch.config.js",

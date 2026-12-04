@@ -11,6 +11,7 @@ import (
 )
 
 type SecurityService interface {
+	GetDatabaseStatus(context.Context) model.DatabaseStatus
 	GetPlatformReport(context.Context) (model.PlatformReport, error)
 	ListTeamSummaries(context.Context) (model.TeamSummaryList, error)
 	ListIssues(context.Context, model.IssueQuery) (model.IssueList, error)

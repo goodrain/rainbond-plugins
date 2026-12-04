@@ -308,6 +308,12 @@ export async function fetchPlatformReport(baseInfo, options = {}) {
   }).then(unwrap)
 }
 
+export async function fetchDatabaseStatus(baseInfo) {
+  return request(`${getBasePath(baseInfo)}/api/v1/database-status`, {
+    method: 'get'
+  }).then(unwrap)
+}
+
 export async function fetchTeamSummaries(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/teams`, {
     method: 'get',
