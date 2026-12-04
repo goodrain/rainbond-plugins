@@ -1,5 +1,4 @@
   import React, { Component } from 'react'
-  import { Menu } from 'antd';
   import Cookies from 'js-cookie';
   import { buildIframeSrc, buildIframeStyle, formatIframeBaseUrl } from './iframeUrl'
   import styles from './index.less'
@@ -8,21 +7,8 @@
     constructor(props) {
       super(props)
       this.state = {
-        activeKey: 'rules',
-        routerKey: '#/alert-rules',
         iframeUrl: null,
         iframeKey: Date.now()
-      }
-      this.mapList = {
-        rules: '#/alert-rules',
-        cur: '#/alert-cur-events',
-        mutes: '#/alert-mutes',
-        his: '#/alert-his-events',
-        settings: '#/help/notification-settings',
-        tpls: '#/help/notification-tpls',
-        data: '#/help/source',
-        info: '#/account/profile/info',
-        user: '#/users'
       }
     }
 
@@ -66,54 +52,23 @@
       }
     }
 
-    handleClick = (e) => {
-      const newRouterKey = this.mapList[e.key]
-      this.setState({
-        activeKey: e.key,
-        routerKey: newRouterKey,
-        iframeKey: Date.now()
-      })
-    }
-
     formatDataIframeUrl = (url) => {
       return formatIframeBaseUrl(url)
     }
 
     render() {
-      const { activeKey, routerKey, iframeUrl, iframeKey } = this.state
+      const { iframeUrl, iframeKey } = this.state
       const domainUrl = iframeUrl && this.formatDataIframeUrl(iframeUrl)
-      const iframeSrc = domainUrl && buildIframeSrc(domainUrl, routerKey, Cookies.get('token'))
+      const iframeSrc = domainUrl && buildIframeSrc(domainUrl, '#/alert-rules', Cookies.get('token'))
       const iframeStyle = buildIframeStyle()
-
-      const items = [
-        { label: '告警规则', key: 'rules' },
-        { label: '活跃告警', key: 'cur' },
-        { label: '屏蔽规则', key: 'mutes' },
-        { label: '历史告警', key: 'his' },
-        { label: '通知设置', key: 'settings' },
-        { label: '通知模版', key: 'tpls' },
-        { label: '数据源', key: 'data' },
-        { label: '联系方式', key: 'info' },
-        { label: '告警用户', key: 'user' }
-      ]
 
       return (
         <div className={styles.container}>
-          <div className={styles.sidebar}>
-            <div className={styles.sidebarItem}>
-              <Menu
-                selectedKeys={[activeKey]}
-                mode="inline"
-                items={items}
-                onClick={this.handleClick}
-              />
-            </div>
-          </div>
-          <div className={styles.content}>
             {domainUrl &&
               <iframe
                 key={iframeKey}
-                id={routerKey}
+                id="alarm-workflow"
+                title="告警中心"
                 src={iframeSrc}
                 style={iframeStyle}
                 sandbox="allow-same-origin allow-scripts allow-popups allow-forms allow-downloads"
@@ -124,7 +79,6 @@
                 marginHeight="0"
               />
             }
-          </div>
         </div>
       )
     }
