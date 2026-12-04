@@ -1,8 +1,9 @@
-import { useState, useRef } from 'react';
-import { Plus, GripVertical, Pencil, Check, X, Trash2, Clock, Package, Zap, Settings, ArrowDown, Layers } from 'lucide-react';
+import { useState } from 'react';
+import { Rocket, Bell, UserCheck, GitBranch, RotateCcw, Plus, GripVertical, Pencil, Check, X, Trash2, Clock, Package, Zap, Settings, ArrowDown, Layers } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { WorkflowStage, WorkflowTrigger, TriggerType, StageTaskLayout, WorkflowTask } from '@/types/workflow';
 import { TriggerDialog } from './TriggerDialog';
+import { CanvasViewport } from './CanvasViewport';
 import { Badge } from '@/components/ui/badge';
 import {
   DndContext,
@@ -40,6 +41,7 @@ interface FlowCanvasProps {
   onConfigTrigger: (trigger: WorkflowTrigger) => void;
   onReorderTasks: (stageId: string, tasks: WorkflowTask[]) => void;
   zoom: number;
+  onZoomChange: (zoom: number) => void;
   isEditMode: boolean;
 }
 
@@ -93,11 +95,9 @@ interface SortableTaskProps {
   isLastTask: boolean;
   isSerial: boolean;
   selectedTaskId: string | null;
-  hoveredTaskId: string | null;
   isEditMode: boolean;
   onTaskSelect: (stageId: string, taskId: string | null) => void;
   onDeleteTask: (stageId: string, taskId: string) => void;
-  setHoveredTaskId: (id: string | null) => void;
 }
 
 function SortableTask({
@@ -106,11 +106,9 @@ function SortableTask({
   isLastTask,
   isSerial,
   selectedTaskId,
-  hoveredTaskId,
   isEditMode,
   onTaskSelect,
   onDeleteTask,
-  setHoveredTaskId,
 }: SortableTaskProps) {
   const {
     attributes,
@@ -121,6 +119,7 @@ function SortableTask({
     isDragging,
   } = useSortable({ id: task.id, disabled: !isEditMode || !isSerial });
 
+  const TaskIcon = { deploy: Rocket, notification: Bell, approval: UserCheck, canary: GitBranch, 'canary-rollback': RotateCcw }[task.type];
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
@@ -131,44 +130,47 @@ function SortableTask({
       {/* Task card */}
       <div
         className={cn(
-          'w-full min-w-[100px]',
-          'relative group rounded-lg transition-all cursor-pointer border',
+          'w-full min-w-0',
+          'pipeline-task relative group transition-colors cursor-pointer',
           isDragging && 'opacity-50 shadow-lg z-50',
           selectedTaskId === task.id
-            ? 'bg-primary/5 border-primary shadow-md ring-1 ring-primary/20'
-            : 'bg-background border-border hover:border-muted-foreground/50 hover:shadow-sm'
+            ? 'pipeline-task-selected'
+            : ''
         )}
         onClick={(e) => {
           e.stopPropagation();
           onTaskSelect(stageId, task.id);
         }}
-        onMouseEnter={() => setHoveredTaskId(task.id)}
-        onMouseLeave={() => setHoveredTaskId(null)}
       >
-        <div className="px-4 py-2.5 flex items-center gap-2">
+        <div className="px-2 py-2 flex items-center gap-1">
           {/* Drag handle - only for serial mode in edit mode */}
           {isEditMode && isSerial && (
-            <div
+            <button
+              aria-label={`拖动任务 ${task.name}`}
               {...attributes}
               {...listeners}
               className="cursor-grab active:cursor-grabbing p-0.5 -ml-1 text-muted-foreground/50 hover:text-muted-foreground"
             >
               <GripVertical className="w-3.5 h-3.5" />
-            </div>
+            </button>
           )}
-          <span className="text-sm font-medium text-foreground truncate flex-1 text-center">
-            {task.name || '未配置'}
-          </span>
+          <button aria-label={`配置任务 ${task.name}`} aria-pressed={selectedTaskId === task.id} title={task.name} className="flex items-center gap-2 min-w-0 flex-1 text-left py-1" onClick={(event) => { event.stopPropagation(); onTaskSelect(stageId, task.id); }}>
+            <span className={cn('p-1.5 rounded shrink-0', task.type === 'deploy' ? 'bg-blue-50 text-blue-600' : task.type === 'approval' ? 'bg-amber-50 text-amber-600' : 'bg-violet-50 text-violet-600')}>
+              <TaskIcon className="w-4 h-4" />
+            </span>
+            <span className="text-sm font-medium truncate">{task.name || '未配置'}</span>
+          </button>
         </div>
         
         {/* Delete button */}
-        {isEditMode && hoveredTaskId === task.id && (
+        {isEditMode && (
           <button
             onClick={(e) => {
               e.stopPropagation();
               onDeleteTask(stageId, task.id);
             }}
-            className="absolute -top-2 -right-2 p-1 bg-destructive text-destructive-foreground rounded-full shadow-sm hover:bg-destructive/90 transition-colors"
+            aria-label={`删除任务 ${task.name}`}
+            className="pipeline-node-delete absolute -top-2 -right-2 p-1 bg-card border text-muted-foreground rounded-full shadow-sm hover:text-destructive transition-colors"
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -210,13 +212,11 @@ export function FlowCanvas({
   onConfigTrigger,
   onReorderTasks,
   zoom,
+  onZoomChange,
   isEditMode,
 }: FlowCanvasProps) {
-  const canvasRef = useRef<HTMLDivElement>(null);
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
-  const [hoveredTaskId, setHoveredTaskId] = useState<string | null>(null);
-  const [hoveredTriggerId, setHoveredTriggerId] = useState<string | null>(null);
   const [triggerDialogOpen, setTriggerDialogOpen] = useState(false);
 
   const sensors = useSensors(
@@ -243,7 +243,7 @@ export function FlowCanvas({
 
   const handleCanvasClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
-    if (target.hasAttribute('data-canvas-bg') || target === canvasRef.current) {
+    if (target.hasAttribute('data-canvas-bg') || target.getAttribute('role') === 'region') {
       onStageSelect(null);
       onTaskSelect('', null);
     }
@@ -268,22 +268,10 @@ export function FlowCanvas({
   };
 
   return (
-    <div
-      ref={canvasRef}
-      className="absolute inset-0 bg-muted/20 overflow-auto"
-      data-canvas-bg
-      onClick={handleCanvasClick}
-    >
-      <div
-        className="relative p-8 min-h-full min-w-max"
-        style={{
-          transform: `scale(${zoom})`,
-          transformOrigin: 'top left',
-        }}
-      >
-        <div className="flex items-start gap-0 py-8 px-4">
+    <CanvasViewport zoom={zoom} onZoomChange={onZoomChange} onBackgroundClick={handleCanvasClick}>
+        <div className="flex items-start gap-0" data-canvas-bg>
           {/* Start node with triggers below */}
-          <div className="flex flex-col items-center shrink-0">
+          <div className="flex flex-col items-center shrink-0 mt-4">
             {/* Start button */}
             <div className="px-4 py-1.5 bg-foreground text-background text-xs font-medium rounded-full shadow-sm">
               开始
@@ -300,8 +288,6 @@ export function FlowCanvas({
                     <div
                       key={trigger.id}
                       className="relative mb-2"
-                      onMouseEnter={() => setHoveredTriggerId(trigger.id)}
-                      onMouseLeave={() => setHoveredTriggerId(null)}
                     >
                       <button
                         onClick={(e) => {
@@ -321,12 +307,13 @@ export function FlowCanvas({
                           <Settings className="w-3 h-3 opacity-50" />
                         )}
                       </button>
-                      {isEditMode && hoveredTriggerId === trigger.id && (
+                      {isEditMode && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
                             onDeleteTrigger(trigger.id);
                           }}
+                          aria-label={`删除触发器 ${trigger.name}`}
                           className="absolute -top-1.5 -right-1.5 p-0.5 bg-destructive text-destructive-foreground rounded-full shadow-sm hover:bg-destructive/90 transition-colors"
                         >
                           <X className="w-2.5 h-2.5" />
@@ -366,8 +353,8 @@ export function FlowCanvas({
           </div>
 
           {/* Connector from start to stages */}
-          <div className="flex items-center shrink-0 self-start mt-1">
-            <div className="w-6 h-px bg-border" />
+          <div className="flex items-center shrink-0 self-start mt-8">
+            <div className="w-6 h-px bg-slate-300" />
           </div>
 
           {/* Stages */}
@@ -380,9 +367,9 @@ export function FlowCanvas({
                 {/* Stage container */}
                 <div
                   className={cn(
-                    'relative bg-background border rounded-xl shadow-sm transition-all flex flex-col min-w-[160px]',
+                    'pipeline-stage relative flex flex-col',
                     selectedStageId === stage.id
-                      ? 'border-primary shadow-md'
+                      ? '!border-primary'
                       : 'border-border hover:border-muted-foreground/40'
                   )}
                   onClick={(e) => {
@@ -391,11 +378,9 @@ export function FlowCanvas({
                   }}
                 >
                   {/* Stage header */}
-                  <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-                    <div className="flex items-center gap-2">
-                      {isEditMode && (
-                        <GripVertical className="w-3.5 h-3.5 text-muted-foreground/50 cursor-grab" />
-                      )}
+                  <div className="pipeline-stage-header flex flex-col items-stretch gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs text-primary font-semibold tabular-nums">{String(stageIndex + 1).padStart(2, '0')}</span>
                       
                       {isEditing && isEditMode ? (
                         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
@@ -426,12 +411,12 @@ export function FlowCanvas({
                       ) : (
                         <div 
                           className={cn(
-                            "flex items-center gap-1.5",
+                            "flex items-center gap-1.5 min-w-0 flex-1",
                             isEditMode && "cursor-pointer group"
                           )}
                           onClick={(e) => isEditMode && startEditingStageName(stage.id, stage.name || `阶段 ${stageIndex + 1}`, e)}
                         >
-                          <span className="text-xs font-semibold text-foreground">
+                          <span title={stage.name} className="text-sm font-semibold text-foreground truncate">
                             {stage.name || `阶段 ${stageIndex + 1}`}
                           </span>
                           {isEditMode && (
@@ -440,12 +425,12 @@ export function FlowCanvas({
                         </div>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 ml-2">
-                      <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 gap-0.5">
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className="text-xs px-1.5 py-0 h-5 gap-1 bg-white border-0 font-normal">
                         <LayoutIcon className="w-2.5 h-2.5" />
                         {getLayoutLabel(stage.taskLayout)}
                       </Badge>
-                      <span className="text-[10px] text-muted-foreground">
+                      <span className="text-xs text-muted-foreground">
                         {stage.tasks.length} 任务
                       </span>
                       {isEditMode && (
@@ -454,8 +439,8 @@ export function FlowCanvas({
                             e.stopPropagation();
                             onDeleteStage(stage.id);
                           }}
-                          className="p-0.5 hover:bg-destructive/10 rounded text-muted-foreground/50 hover:text-destructive transition-colors"
-                          title="删除阶段"
+                          className="p-0.5 hover:bg-destructive/10 rounded text-muted-foreground/50 hover:text-destructive transition-colors ml-auto"
+                          aria-label={`删除阶段 ${stage.name}`} title="删除阶段"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -474,7 +459,7 @@ export function FlowCanvas({
                           }}
                           className={cn(
                             'w-full py-8 flex flex-col items-center justify-center gap-2 rounded-lg',
-                            'border-2 border-dashed border-muted-foreground/20',
+                            'border border-dashed border-muted-foreground/25',
                             'text-muted-foreground hover:text-primary hover:border-primary/50 hover:bg-primary/5',
                             'transition-all'
                           )}
@@ -506,11 +491,9 @@ export function FlowCanvas({
                                 isLastTask={taskIndex === stage.tasks.length - 1}
                                 isSerial={stage.taskLayout === 'serial'}
                                 selectedTaskId={selectedTaskId}
-                                hoveredTaskId={hoveredTaskId}
                                 isEditMode={isEditMode}
                                 onTaskSelect={onTaskSelect}
                                 onDeleteTask={onDeleteTask}
-                                setHoveredTaskId={setHoveredTaskId}
                               />
                             ))}
 
@@ -523,14 +506,14 @@ export function FlowCanvas({
                                     onAddTask(stage.id);
                                   }}
                                   className={cn(
-                                    'w-6 h-6 flex items-center justify-center rounded-full',
+                                    'px-3 h-8 gap-1 flex items-center justify-center rounded-md',
                                     'border border-dashed border-muted-foreground/25',
-                                    'text-muted-foreground/40 hover:text-primary hover:border-primary hover:bg-primary/5',
+                                    'text-muted-foreground hover:text-primary hover:border-primary hover:bg-primary/5',
                                     'transition-all'
                                   )}
                                   title="添加任务"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
+                                  <Plus className="w-3.5 h-3.5" /><span className="text-xs">添加任务</span>
                                 </button>
                               </div>
                             )}
@@ -543,7 +526,7 @@ export function FlowCanvas({
 
                 {/* Add stage button between stages - only in edit mode */}
                 {isEditMode ? (
-                  <div className="flex items-center px-1.5">
+                  <div className="flex items-center px-1.5 self-start mt-5">
                     <div className="w-3 h-px bg-border" />
                     <button
                       onClick={(e) => {
@@ -563,7 +546,7 @@ export function FlowCanvas({
                     <div className="w-3 h-px bg-border" />
                   </div>
                 ) : (
-                  <div className="w-6 h-px bg-border mx-1" />
+                  <div className="w-8 h-px bg-slate-300 mx-1 self-start mt-8" />
                 )}
               </div>
             );
@@ -589,13 +572,12 @@ export function FlowCanvas({
           )}
 
           {/* End */}
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center shrink-0 mt-4">
             <div className="px-4 py-1.5 bg-muted text-muted-foreground text-xs font-medium rounded-full">
               结束
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </CanvasViewport>
   );
 }

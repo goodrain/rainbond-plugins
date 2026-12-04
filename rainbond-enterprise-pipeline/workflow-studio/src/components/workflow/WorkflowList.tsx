@@ -40,16 +40,16 @@ export function WorkflowList({
   onViewYaml,
 }: WorkflowListProps) {
   return (
-    <div className="bg-card rounded-lg border shadow-sm">
-      <Table>
+    <div className="pipeline-table">
+      <Table className="min-w-[960px] table-fixed">
         <TableHeader>
           <TableRow>
             <TableHead className="w-[200px]">流水线名称</TableHead>
-            <TableHead className="w-[250px]">描述</TableHead>
+            <TableHead>描述</TableHead>
             <TableHead className="w-[140px]">执行状态</TableHead>
             <TableHead className="w-[140px]">最近执行时间</TableHead>
             <TableHead className="w-[140px]">创建时间</TableHead>
-            <TableHead className="w-[160px] text-right">操作</TableHead>
+            <TableHead className="w-[190px] text-right">操作</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -59,13 +59,14 @@ export function WorkflowList({
                 <button
                   disabled={disabled}
                   onClick={() => onEdit(workflow)}
-                  className="font-medium text-foreground hover:text-primary transition-colors text-left"
+                  className="font-medium text-primary hover:underline transition-colors text-left max-w-full truncate"
+                  title={workflow.name}
                 >
                   {workflow.name}
                 </button>
               </TableCell>
               <TableCell>
-                <span className="text-muted-foreground text-sm line-clamp-1">
+                <span title={workflow.description} className="text-muted-foreground text-sm line-clamp-1">
                   {workflow.description || '-'}
                 </span>
               </TableCell>

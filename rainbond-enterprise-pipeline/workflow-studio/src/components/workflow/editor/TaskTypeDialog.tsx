@@ -79,11 +79,11 @@ export function TaskTypeDialog({ open, onOpenChange, onSelect }: TaskTypeDialogP
               {filteredTasks.map((task) => {
                 const Icon = getTaskIcon(task.type);
                 return (
-                  <div
+                  <button
                     key={task.type}
                     onClick={() => handleSelect(task.type)}
                     className={cn(
-                      'p-4 rounded-lg border border-border cursor-pointer',
+                      'w-full text-left p-4 rounded-lg border border-border cursor-pointer',
                       'hover:border-primary/50 hover:bg-primary/5 transition-all'
                     )}
                   >
@@ -100,7 +100,7 @@ export function TaskTypeDialog({ open, onOpenChange, onSelect }: TaskTypeDialogP
                         </p>
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
 

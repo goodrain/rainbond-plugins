@@ -30,6 +30,7 @@ export default function WorkflowMonitor() {
   const [reload, setReload] = useState(0);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
+  const [canvasZoom, setCanvasZoom] = useState(1);
   const [logPanelOpen, setLogPanelOpen] = useState(true);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [logSearch, setLogSearch] = useState('');
@@ -146,8 +147,8 @@ export default function WorkflowMonitor() {
   }
 
   return (
-    <AppLayout>
-      <div className="h-full flex flex-col bg-background">
+    <AppLayout workspace>
+      <div className="h-full min-h-0 flex flex-col bg-card">
         <div className="min-h-14 bg-card border-b border-border flex flex-wrap items-center justify-between gap-3 px-4 py-2 shrink-0">
           <div><h1 className="font-semibold">{execution?.workflowName || '流水线执行监控'}</h1><span className="text-sm text-muted-foreground">执行ID: {executionId || '-'}</span></div>
           <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -164,9 +165,9 @@ export default function WorkflowMonitor() {
         {cancelRequested && active && <p role="status" className="p-3 text-muted-foreground">取消请求已提交或结果未确认，正在等待实际状态，请勿重复提交。</p>}
         {execution?.status === 'unknown' && <p role="status" className="p-3 text-muted-foreground">执行状态未知（{execution.phase || '-'}），自动刷新已暂停，可手动刷新。</p>}
         {execution && !error && <>
-          <div className="flex-1 flex overflow-hidden min-h-0">
-            <div className="flex-1 relative min-w-0">{stages.length ? <MonitorCanvas stages={stages} selectedTaskId={selectedTaskId} onTaskSelect={setSelectedTaskId} zoom={1} /> : <p className="p-4 text-muted-foreground">该执行记录暂无阶段配置</p>}</div>
-            {logPanelOpen ? <div className="w-80 max-w-[45%] bg-card border-l border-border flex flex-col shrink-0 min-h-0">
+          <div className="pipeline-editor-body relative flex-1 flex overflow-hidden min-h-0">
+            <div className="flex-1 relative min-w-0">{stages.length ? <MonitorCanvas stages={stages} selectedTaskId={selectedTaskId} onTaskSelect={setSelectedTaskId} zoom={canvasZoom} onZoomChange={setCanvasZoom} /> : <p className="p-4 text-muted-foreground">该执行记录暂无阶段配置</p>}</div>
+            {logPanelOpen ? <div className="pipeline-config-panel">
               <div className="p-3 border-b border-border flex items-center justify-between"><h2 className="font-semibold text-sm">执行日志</h2><Button aria-label="收起执行日志" variant="ghost" size="icon" onClick={() => setLogPanelOpen(false)}><ChevronRight className="h-4 w-4" /></Button></div>
               {selectedTask && <p className="px-3 pt-2 text-xs text-muted-foreground">选中任务：{selectedTask.name}；以下为本次执行完整日志。</p>}
               <div className="p-2 border-b border-border relative"><Search className="absolute left-4 top-5 h-4 w-4 text-muted-foreground" /><Input aria-label="搜索日志" placeholder="搜索日志..." value={logSearch} onChange={(event) => setLogSearch(event.target.value)} className="pl-8 h-8" /></div>
