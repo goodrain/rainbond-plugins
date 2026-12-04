@@ -2,8 +2,26 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const os = require('os');
 const babel = require('@babel/core');
 const ReactDomServer = require('react-dom/server');
+const { getEmbeddedWebVersion } = require('../build/embeddedWebVersion');
+const embeddedWebVersion = getEmbeddedWebVersion();
+assert.match(embeddedWebVersion, /^[0-9a-f]{16}$/);
+const versionFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'alarm-web-version-'));
+try {
+  const fixtureFile = path.join(versionFixture, 'statik.go');
+  fs.writeFileSync(fixtureFile, 'embedded fixture content');
+  const firstVersion = getEmbeddedWebVersion(fixtureFile);
+  fs.utimesSync(fixtureFile, new Date(0), new Date(0));
+  assert.strictEqual(getEmbeddedWebVersion(fixtureFile), firstVersion, 'mtime changes do not invalidate identical web content');
+  fs.appendFileSync(fixtureFile, ' updated');
+  assert.notStrictEqual(getEmbeddedWebVersion(fixtureFile), firstVersion, 'changed embedded content invalidates the document');
+  fs.writeFileSync(fixtureFile, '');
+  assert.throws(() => getEmbeddedWebVersion(fixtureFile), /bundle is empty/);
+} finally {
+  fs.rmSync(versionFixture, { recursive: true, force: true });
+}
 
 function loadSource(relativePath) {
   const filename = path.resolve(__dirname, '..', relativePath);
@@ -26,6 +44,7 @@ function loadSource(relativePath) {
     window: { location: { hash: '#/plugins/alarm?regionName=fixture-region' } },
     Date,
     URLSearchParams,
+    __ALARM_WEB_VERSION__: embeddedWebVersion,
   }, { filename });
   return loaded.exports;
 }
@@ -45,15 +64,18 @@ content.componentDidUpdate();
 let frame = content.render().props.children;
 assert.strictEqual(frame.type, 'iframe', 'the production shell directly contains one iframe');
 assert.strictEqual(frame.props.title, '告警中心');
-assert.strictEqual(frame.props.src, '/console/regions/fixture-region/backend/plugins/rainbond-enterprise-alarm/?token=fixture-session#/alert-rules');
+assert.strictEqual(frame.props.src, `/console/regions/fixture-region/backend/plugins/rainbond-enterprise-alarm/?token=fixture-session&web_version=${embeddedWebVersion}#/alert-rules`);
 assert.strictEqual(frame.props.sandbox, 'allow-same-origin allow-scripts allow-popups allow-forms allow-downloads');
 assert.strictEqual(frame.props.scrolling, 'auto');
 
 const originalFrameKey = frame.key;
+const originalFrameSrc = frame.props.src;
 const initialUpdates = updates;
+content.props = { baseInfo: { ...content.props.baseInfo, currentLocale: 'en' } };
 content.componentDidUpdate();
 assert.strictEqual(updates, initialUpdates, 'ordinary host updates do not reset in-frame navigation or drafts');
 assert.strictEqual(content.render().props.children.key, originalFrameKey);
+assert.strictEqual(content.render().props.children.props.src, originalFrameSrc, 'host props do not invalidate the document cache key');
 
 const html = ReactDomServer.renderToStaticMarkup(content.render());
 assert.strictEqual((html.match(/<iframe/g) || []).length, 1);

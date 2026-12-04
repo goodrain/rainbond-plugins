@@ -4,6 +4,7 @@ const MiniCssExtractPlugin = require("mini-css-extract-plugin")
 const ESLintPlugin = require('eslint-webpack-plugin')
 const TerserPlugin = require("terser-webpack-plugin");
 const { getEntryFile, getPluginId } = require('./utils');
+const { getEmbeddedWebVersion } = require('./embeddedWebVersion');
 
 const NODE_ENV = process.env.NODE_ENV
 
@@ -68,6 +69,9 @@ module.exports = {
     ]
   },
   plugins: [
+    new webpack.DefinePlugin({
+      __ALARM_WEB_VERSION__: JSON.stringify(getEmbeddedWebVersion()),
+    }),
     new ESLintPlugin({
       extensions: ['js', 'jsx']
     }),

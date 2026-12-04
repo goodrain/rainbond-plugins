@@ -1,3 +1,4 @@
+  /* global __ALARM_WEB_VERSION__ */
   import React, { Component } from 'react'
   import Cookies from 'js-cookie';
   import { buildIframeSrc, buildIframeStyle, formatIframeBaseUrl } from './iframeUrl'
@@ -59,7 +60,7 @@
     render() {
       const { iframeUrl, iframeKey } = this.state
       const domainUrl = iframeUrl && this.formatDataIframeUrl(iframeUrl)
-      const iframeSrc = domainUrl && buildIframeSrc(domainUrl, '#/alert-rules', Cookies.get('token'))
+      const iframeSrc = domainUrl && buildIframeSrc(domainUrl, '#/alert-rules', Cookies.get('token'), __ALARM_WEB_VERSION__)
       const iframeStyle = buildIframeStyle()
 
       return (

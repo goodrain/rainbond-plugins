@@ -6,11 +6,13 @@ export function formatIframeBaseUrl(url = '') {
   return normalizedUrl
 }
 
-export function buildIframeSrc(baseUrl, routerKey, token) {
+export function buildIframeSrc(baseUrl, routerKey, token, webVersion) {
   const normalizedBaseUrl = formatIframeBaseUrl(baseUrl)
   const hashRoute = routerKey || ''
-  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
-  return `${normalizedBaseUrl}/${tokenQuery}${hashRoute}`
+  const query = []
+  if (token) query.push(`token=${encodeURIComponent(token)}`)
+  if (webVersion) query.push(`web_version=${encodeURIComponent(webVersion)}`)
+  return `${normalizedBaseUrl}/${query.length ? `?${query.join('&')}` : ''}${hashRoute}`
 }
 
 export function buildIframeStyle() {

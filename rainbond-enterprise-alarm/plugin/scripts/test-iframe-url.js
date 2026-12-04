@@ -54,3 +54,22 @@ assert.strictEqual(
     border: 'none',
   }),
 );
+
+const versioned = new URL(buildIframeSrc('/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm', '#/user-groups', 'fixture session', 'web-build-a'), 'http://fixture.invalid');
+assert.strictEqual(versioned.searchParams.get('token'), 'fixture session');
+assert.strictEqual(versioned.searchParams.get('web_version'), 'web-build-a');
+assert.strictEqual(versioned.hash, '#/user-groups');
+assert.strictEqual(versioned.searchParams.getAll('web_version').length, 1);
+assert.strictEqual(
+  buildIframeSrc('/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/', '#/alert-rules', undefined, 'web-build-a'),
+  '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/?web_version=web-build-a#/alert-rules',
+);
+assert.notStrictEqual(
+  buildIframeSrc('/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm', '#/alert-rules', undefined, 'web-build-a'),
+  buildIframeSrc('/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm', '#/alert-rules', undefined, 'web-build-b'),
+  'changed embedded content must use a different document cache key',
+);
+assert.strictEqual(
+  buildIframeSrc('/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm', '#/user-groups?from=rule'),
+  '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/#/user-groups?from=rule',
+);
