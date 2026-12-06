@@ -95,9 +95,28 @@ func (s *Service) GetAddons(ctx context.Context) ([]*model.Addon, error) {
 		addons = append(addons, addon)
 	}
 
-	return mono.FilterThenSort(addons, filterSupportedAddons, func(a, b *model.Addon) bool {
-		return a.Type < b.Type
-	}), nil
+	return mono.FilterThenSort(addons, filterSupportedAddons, databaseDisplayLess), nil
+}
+
+// Prefer common databases in the creation picker; keep other supported engines
+// in a deterministic order after the preferred entries.
+var databaseDisplayOrder = map[string]int{
+	"mysql": 0, "redis": 1, "postgresql": 2, "mongodb": 3, "rabbitmq": 4,
+	"kafka": 5, "elasticsearch": 6, "minio": 7, "clickhouse": 8,
+}
+
+func databaseDisplayLess(a, b *model.Addon) bool {
+	priority := func(name string) int {
+		if rank, ok := databaseDisplayOrder[name]; ok {
+			return rank
+		}
+		return len(databaseDisplayOrder)
+	}
+	left, right := priority(a.Type), priority(b.Type)
+	if left != right {
+		return left < right
+	}
+	return a.Type < b.Type
 }
 
 // GetClusterPort 返回指定数据库在 KubeBlocks service 中的目标端口
