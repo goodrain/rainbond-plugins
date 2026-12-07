@@ -579,63 +579,12 @@ func TestTrivySecurityServiceCoalescesConcurrentDashboardCacheMisses(t *testing.
 	}
 }
 
-func TestTrivySecurityServiceReturnsExpiredCacheWhileRefreshing(t *testing.T) {
-	client := newTestTrivyDynamicClient(
-		trivyVulnerabilityReport("team-a", "fresh-report", "gateway", "registry.example.com/base/nginx", "1.22", "svc-gateway", []map[string]string{
-			{"id": "CVE-2026-0002", "pkg": "glibc", "severity": "HIGH"},
-		}),
-	)
-	refreshStarted := make(chan struct{})
-	releaseRefresh := make(chan struct{})
-	client.PrependReactor("list", vulnerabilityReportGVR.Resource, func(action ktesting.Action) (bool, runtime.Object, error) {
-		close(refreshStarted)
-		<-releaseRefresh
-		return false, nil, nil
-	})
-	svc := NewTrivySecurityService(client, TrivyServiceOptions{})
-	svc.reportCache = trivyReportCache{
-		reports: []trivyReport{{
-			namespace: "team-a",
-			teamName:  "team-a",
-			name:      "cached-report",
-			findings: []trivyFinding{{
-				id:       "CVE-2026-0001",
-				category: "openssl",
-				severity: "CRITICAL",
-			}},
-		}},
-		expiresAt: time.Now().Add(-time.Minute),
-	}
-
-	result := make(chan model.IssueList, 1)
-	errors := make(chan error, 1)
-	go func() {
-		issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
-		result <- issues
-		errors <- err
-	}()
-
-	select {
-	case issues := <-result:
-		if issues.Total != 1 || issues.Items[0].CVE != "CVE-2026-0001" {
-			t.Fatalf("expected expired cached report while refresh runs, got %+v", issues)
-		}
-	case <-time.After(250 * time.Millisecond):
-		close(releaseRefresh)
-		t.Fatal("expected expired cache to return without waiting for Kubernetes")
-	}
-	if err := <-errors; err != nil {
-		t.Fatalf("list cached issues: %v", err)
-	}
-	<-refreshStarted
-	close(releaseRefresh)
-	waitForCachedReport(t, svc, "fresh-report")
+func TestTrivySecurityServiceRefreshesExpiredCacheBeforeReturning(t *testing.T) {
+	svc := newTestTrivySecurityService(trivyVulnerabilityReport("team-a", "fresh-report", "gateway", "registry.example.com/base/nginx", "1.22", "svc-gateway", []map[string]string{{"id": "CVE-fresh", "pkg": "glibc", "severity": "HIGH"}}))
+	svc.reportCache = trivyReportCache{reports: []trivyReport{{name: "cached-report"}}, expiresAt: time.Now().Add(-time.Minute)}
 	issues, err := svc.ListIssues(context.Background(), model.IssueQuery{Page: 1, PageSize: 20})
-	if err != nil {
-		t.Fatalf("list refreshed issues: %v", err)
-	}
-	if issues.Total != 1 || issues.Items[0].CVE != "CVE-2026-0002" {
-		t.Fatalf("expected refreshed report after background load, got %+v", issues)
+	if err != nil || issues.Total != 1 || issues.Items[0].CVE != "CVE-fresh" {
+		t.Fatalf("want fresh data after expiry: %+v %v", issues, err)
 	}
 }
 
@@ -1034,7 +983,7 @@ func TestTrivySecurityServiceCompletesGlobalScanWithFewerStableReports(t *testin
 	}
 }
 
-func TestTrivySecurityServiceCompletesGlobalScanAfterAllReportsFail(t *testing.T) {
+func TestTrivySecurityServiceKeepsGlobalScanPendingAfterAllReportsFail(t *testing.T) {
 	previous := []trivyReport{{
 		namespace: "team-a",
 		name:      "previous-report",
@@ -1048,8 +997,8 @@ func TestTrivySecurityServiceCompletesGlobalScanAfterAllReportsFail(t *testing.T
 	for attempt := 0; attempt < trivyReportStableHits; attempt++ {
 		reports, complete = svc.updateActiveScanCandidate(nil, false)
 	}
-	if !complete || len(reports) != 1 || reports[0].name != "previous-report" {
-		t.Fatalf("expected failed scan to settle on the previous report, complete=%v reports=%+v", complete, reports)
+	if complete || !svc.scanInProgress() || len(reports) != 1 || reports[0].name != "previous-report" {
+		t.Fatalf("empty scan must remain pending with previous evidence, complete=%v reports=%+v", complete, reports)
 	}
 }
 
@@ -1549,7 +1498,20 @@ func TestTrivySecurityServiceCompletesGlobalScanWithoutBrowserRefreshRequests(t 
 	if _, err := svc.StartScan(ctx, model.ScanRequest{Scope: "global"}); err != nil {
 		t.Fatalf("start global scan: %v", err)
 	}
+	// Simulate the operator publishing a new report after the reset.
 	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		_, err := svc.client.Resource(vulnerabilityReportGVR).Namespace("team-a").Get(ctx, "gateway-report", metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	fresh := trivyVulnerabilityReport("team-a", "gateway-report", "gateway", "registry.example.com/base/nginx", "1.21", "svc-gateway", nil)
+	if _, err := svc.client.Resource(vulnerabilityReportGVR).Namespace("team-a").Create(ctx, fresh, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(time.Second)
 	for svc.scanInProgress() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
@@ -1700,10 +1662,11 @@ func TestTrivySecurityServiceUsesChineseNamesForBuiltinTeams(t *testing.T) {
 	for _, item := range summaries.Items {
 		displayByTeam[item.TeamName] = item.TeamDisplayName
 	}
+	if len(summaries.Items) != 1 {
+		t.Fatalf("system namespaces must be excluded: %+v", summaries)
+	}
 	expected := map[string]string{
-		"rbd-system":  "系统工作空间",
-		"rbd-plugins": "平台插件",
-		"default":     "默认团队",
+		"default": "默认团队",
 	}
 	for teamName, displayName := range expected {
 		if displayByTeam[teamName] != displayName {
@@ -1928,7 +1891,7 @@ func TestTrivySecurityServiceInfersMissingRuntimeResourceKind(t *testing.T) {
 	jobLabels["trivy-operator.resource.name"] = "247ca484-aaa-9a33-mysql-backup-xtrabackup"
 	jobReport.SetLabels(jobLabels)
 
-	serviceReport := trivyConfigAuditReport("rbd-plugins", "service-curl-collector", "", "", []map[string]string{
+	serviceReport := trivyConfigAuditReport("business-plugins", "service-curl-collector", "", "", []map[string]string{
 		{"id": "AVD-KSV-SVC", "title": "Service exposes plain port", "severity": "MEDIUM"},
 	})
 	serviceLabels := serviceReport.GetLabels()
@@ -1947,7 +1910,7 @@ func TestTrivySecurityServiceInfersMissingRuntimeResourceKind(t *testing.T) {
 		serviceReport,
 		clusterRoleReport,
 		kubernetesResource("batch/v1", "Job", "admin", "247ca484-aaa-9a33-mysql-backup-xtrabackup", nil),
-		kubernetesResource("v1", "Service", "rbd-plugins", "curl-collector-clusterip", nil),
+		kubernetesResource("v1", "Service", "business-plugins", "curl-collector-clusterip", nil),
 		kubernetesResource("rbac.authorization.k8s.io/v1", "ClusterRole", "", "admin-wildcard", nil),
 	)
 
@@ -2456,19 +2419,19 @@ func TestTrivySecurityServiceIncludesVulnerabilityDetailFields(t *testing.T) {
 }
 
 func TestTrivySecurityServiceEnrichesCheckReportFromTrivyTargetPod(t *testing.T) {
-	configReport := trivyConfigAuditReport("rbd-plugins", "replicaset-aqzx-security-684bb788d9", "", "", []map[string]string{
+	configReport := trivyConfigAuditReport("business-plugins", "replicaset-aqzx-security-684bb788d9", "", "", []map[string]string{
 		{"id": "AVD-KSV-0014", "severity": "HIGH", "title": "Root file system is not read-only"},
 	})
 	labels := configReport.GetLabels()
 	labels["trivy-operator.resource.kind"] = "ReplicaSet"
 	labels["trivy-operator.resource.name"] = "aqzx-security-684bb788d9"
-	labels["trivy-operator.resource.namespace"] = "rbd-plugins"
+	labels["trivy-operator.resource.namespace"] = "business-plugins"
 	configReport.SetLabels(labels)
 
 	const actualServiceID = "d3906d4b96dbc71cf18e5461e955fd5f"
 	svc := newTestTrivySecurityService(
 		configReport,
-		rainbondPod("rbd-plugins", "aqzx-security-684bb788d9-drgvc", "goodrain.me/rbd-plugins-aqzx-security:20260703172402", map[string]string{
+		rainbondPod("business-plugins", "aqzx-security-684bb788d9-drgvc", "goodrain.me/rbd-plugins-aqzx-security:20260703172402", map[string]string{
 			"service_id":    actualServiceID,
 			"service_alias": "gr55fd5f",
 			"tenant_name":   "ie0wlhx4",

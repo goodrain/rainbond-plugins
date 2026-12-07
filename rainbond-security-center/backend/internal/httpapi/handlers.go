@@ -76,9 +76,24 @@ func (h handler) handleExportReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := securityRequestContext(r)
+	// Bind every summary and issue page to a single immutable report set.
+	if source, ok := h.security.(interface {
+		SnapshotContext(context.Context) (context.Context, error)
+	}); ok {
+		snapshotCtx, err := source.SnapshotContext(ctx)
+		if err != nil {
+			writeAPIError(w, err)
+			return
+		}
+		ctx = snapshotCtx
+	}
 	report, err := h.security.GetPlatformReport(ctx)
 	if err != nil {
 		writeAPIError(w, err)
+		return
+	}
+	if expected := r.URL.Query().Get("snapshot_id"); expected != "" && expected != report.ScanTrust.SnapshotID {
+		writeError(w, http.StatusConflict, "报告快照已变化，请刷新页面后重新导出")
 		return
 	}
 	teams, err := h.security.ListTeamSummaries(ctx)
@@ -225,6 +240,10 @@ func (h handler) handleIssues(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, err)
 		return
 	}
+	if expected := query.Get("snapshot_id"); expected != "" && expected != issues.SnapshotID {
+		writeError(w, http.StatusConflict, "报告快照已变化，请刷新报告")
+		return
+	}
 	writeJSON(w, http.StatusOK, apiResponse{Code: http.StatusOK, Message: "success", Data: issues})
 }
 
@@ -357,10 +376,19 @@ func writeJSON(w http.ResponseWriter, status int, payload apiResponse) {
 func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryList, issues model.IssueList) string {
 	var builder strings.Builder
 	builder.WriteString("# 安全中心报告\n\n")
-	builder.WriteString(fmt.Sprintf("- 安全评分：%d 分（%s）\n", report.Score, report.ScoreLevel))
+	builder.WriteString(fmt.Sprintf("- 报告快照：%s\n", fallbackText(report.ScanTrust.SnapshotID, "未知")))
+	builder.WriteString(fmt.Sprintf("- 报告状态：%s\n", report.ScanTrust.Status))
+	builder.WriteString("- 统计口径：摘要为严重/高危/中危/低危资源命中次数，清单按问题聚合；仅覆盖已读取报告，不代表全部资产或当前漏洞库下已完成扫描。\n")
+	builder.WriteString("- 覆盖口径：镜像按报告中的镜像引用去重，组件按团队/组件标识去重；不等于运行 Pod 数或镜像 digest 数。\n")
+	builder.WriteString("- 默认排除命名空间：rbd-plugins、rbd-system、kube-system、kube-public、kube-node-lease。\n")
+	if report.ScanTrust.Status == "暂无数据" {
+		builder.WriteString("- 安全评分：未知（尚无报告）\n")
+	} else {
+		builder.WriteString(fmt.Sprintf("- 安全评分：%d 分（%s，仅基于已有报告）\n", report.Score, report.ScoreLevel))
+	}
 	builder.WriteString(fmt.Sprintf("- 问题总数：%d\n", report.Summary.Total))
 	builder.WriteString(fmt.Sprintf("- 严重：%d，高危：%d，中危：%d，低危：%d\n", report.Summary.Critical, report.Summary.High, report.Summary.Medium, report.Summary.Low))
-	builder.WriteString(fmt.Sprintf("- 覆盖镜像：%d，覆盖资源：%d，网络隔离策略：%d\n", report.CoveredImages, report.CoveredServices, report.NetworkPolicies))
+	builder.WriteString(fmt.Sprintf("- 覆盖镜像引用：%d，覆盖组件标识：%d，网络隔离策略：%d\n", report.CoveredImages, report.CoveredServices, report.NetworkPolicies))
 	builder.WriteString(fmt.Sprintf("- 最近扫描：%s，数据来源：%s\n\n", fallbackText(report.ScanTrust.LastFinishedAt, "-"), fallbackText(report.ScanTrust.Source, "-")))
 
 	builder.WriteString("## 安全域概览\n\n")
@@ -381,7 +409,7 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 	builder.WriteString("| 排名 | 团队 | 问题总数 | 影响资源 | 级别分布 |\n")
 	builder.WriteString("| --- | --- | --- | --- | --- |\n")
 	for _, team := range teams.Items {
-		builder.WriteString(fmt.Sprintf("| %d | %s | %d | %d 镜像 / %d 资源 | 严重 %d / 高危 %d / 中危 %d / 低危 %d |\n",
+		builder.WriteString(fmt.Sprintf("| %d | %s | %d | %d 镜像引用 / %d 组件标识 | 严重 %d / 高危 %d / 中危 %d / 低危 %d |\n",
 			team.Rank,
 			escapeMarkdownTable(fallbackText(team.TeamDisplayName, team.TeamName)),
 			team.Total,
@@ -406,6 +434,19 @@ func renderMarkdownReport(report model.PlatformReport, teams model.TeamSummaryLi
 			issueResourceCount(issue),
 			escapeMarkdownTable(issue.Suggestion),
 		))
+	}
+	builder.WriteString("\n## 扫描证据与资源明细\n\n")
+	builder.WriteString("| 问题 | 包 | 团队 | 资源 | 报告命名空间/名称 | 报告时间 UTC | 扫描 digest | 资源状态 | 当前版本 | 修复版本 |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, issue := range issues.Items {
+		for _, resource := range issue.Resources {
+			for _, evidence := range resource.Evidence {
+				fields := []string{issue.CVE, issue.PackageName, resource.TeamName, resource.ResourceKind + "/" + resource.ResourceName, evidence.Namespace + "/" + evidence.ReportName, evidence.UpdatedAt, evidence.ImageDigest, evidence.ResourceStatus, evidence.InstalledVersion, evidence.FixedVersion}
+				for i := range fields {
+					fields[i] = escapeMarkdownTable(fields[i])
+				}
+				builder.WriteString("| " + strings.Join(fields, " | ") + " |\n")
+			}
+		}
 	}
 	return builder.String()
 }

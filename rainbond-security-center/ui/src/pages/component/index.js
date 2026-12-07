@@ -1197,7 +1197,9 @@ export default class ComponentSecurityReport extends Component {
     if (!selectedIssue) {
       return null
     }
-    const fixedVersion = selectedIssue.fixed_version || '暂无明确修复版本'
+    const evidence = selectedIssue.evidence || []
+    const versions = key => [...new Set(evidence.map(item => item[key]).filter(Boolean))].join('；')
+    const fixedVersion = versions('fixed_version') || selectedIssue.fixed_version || '暂无明确修复版本'
     const impactRows = this.getIssueImpactRows(selectedIssue)
     const imageVerification = selectedIssue.image_verification || {}
     return (
@@ -1218,7 +1220,7 @@ export default class ComponentSecurityReport extends Component {
           </div>
           <div className={styles.detailGrid}>
             {this.renderDetailItem('影响包', selectedIssue.package_name)}
-            {this.renderDetailItem('安装版本', selectedIssue.installed_version)}
+            {this.renderDetailItem('安装版本', versions('installed_version') || selectedIssue.installed_version)}
             {this.renderDetailItem('修复版本', fixedVersion)}
             {this.renderDetailItem('影响数量', selectedIssue.count)}
             {this.renderDetailItem('影响镜像', selectedIssue.image)}
@@ -1234,6 +1236,12 @@ export default class ComponentSecurityReport extends Component {
               description="当前漏洞报告扫描的是工作负载规格镜像，实际运行镜像不同，请按镜像摘要重新核验后再处置。"
             />
           )}
+          <div className={styles.detailSection}>
+            <strong>扫描证据</strong>
+            <p>含历史和已完成任务；未核验 digest 时不能确认当前运行镜像。不同安装版本请逐条核对。</p>
+            {evidence.map((item, index) => <p key={index} style={{ overflowWrap: 'anywhere' }}>{item.namespace}/{item.report_name} · {item.resource_status} · {item.updated_at} · digest {item.image_digest || '未知'} · 安装 {item.installed_version || '-'} / 修复 {item.fixed_version || '-'}</p>)}
+            {!evidence.length && <p>尚无可追溯的报告来源。</p>}
+          </div>
           <div className={styles.detailSection}>
             <strong>修复建议</strong>
             <div className={styles.suggestionText}>
@@ -1588,6 +1596,7 @@ export default class ComponentSecurityReport extends Component {
           </Button>
         }
       >
+        {report && report.scan_trust && report.scan_trust.status === '扫描中' && <Alert type="info" message="检测中，当前显示上次已读取报告；不能视为本轮检测结果" />}
         <div className={styles.reportSummary}>
           {this.getSummaryCards().map(this.renderSummaryCard)}
         </div>

@@ -55,6 +55,8 @@ type TeamScope struct {
 }
 
 type ScanTrust struct {
+	SnapshotID     string `json:"snapshot_id,omitempty"`
+	Coverage       string `json:"coverage,omitempty"`
 	Status         string `json:"status"`
 	LastFinishedAt string `json:"last_finished_at"`
 	Duration       string `json:"duration"`
@@ -105,10 +107,23 @@ type TeamSummary struct {
 }
 
 type TeamSummaryList struct {
-	Items []TeamSummary `json:"items"`
+	SnapshotID string        `json:"snapshot_id,omitempty"`
+	Items      []TeamSummary `json:"items"`
+}
+
+type ReportEvidence struct {
+	Namespace        string `json:"namespace"`
+	ReportName       string `json:"report_name"`
+	ReportType       string `json:"report_type"`
+	UpdatedAt        string `json:"updated_at"`
+	ImageDigest      string `json:"image_digest,omitempty"`
+	ResourceStatus   string `json:"resource_status"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	FixedVersion     string `json:"fixed_version,omitempty"`
 }
 
 type SecurityIssue struct {
+	Evidence             []ReportEvidence        `json:"evidence,omitempty"`
 	ID                   string                  `json:"id"`
 	CVE                  string                  `json:"cve"`
 	PackageName          string                  `json:"package_name"`
@@ -150,6 +165,7 @@ type ImageVerification struct {
 }
 
 type SecurityIssueResource struct {
+	Evidence             []ReportEvidence   `json:"evidence,omitempty"`
 	TeamName             string             `json:"team_name"`
 	TeamDisplayName      string             `json:"team_display_name,omitempty"`
 	RegionName           string             `json:"region_name"`
@@ -166,8 +182,9 @@ type SecurityIssueResource struct {
 }
 
 type IssueList struct {
-	Total int             `json:"total"`
-	Items []SecurityIssue `json:"items"`
+	SnapshotID string          `json:"snapshot_id,omitempty"`
+	Total      int             `json:"total"`
+	Items      []SecurityIssue `json:"items"`
 }
 
 type IssueQuery struct {
@@ -259,6 +276,7 @@ type ScanTask struct {
 }
 
 type ScanHistoryItem struct {
+	SnapshotID string          `json:"snapshot_id,omitempty"`
 	ScanID     string          `json:"scan_id"`
 	FinishedAt string          `json:"finished_at"`
 	Score      int             `json:"score"`

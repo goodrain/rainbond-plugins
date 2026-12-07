@@ -151,6 +151,7 @@ export default class PlatformSecurityCenter extends Component {
   state = {
     loading: true,
     report: null,
+    reportError: false,
     databaseStatus: null,
     databaseStatusLoading: true,
     teamSummary: { items: [] },
@@ -496,7 +497,7 @@ export default class PlatformSecurityCenter extends Component {
     }
     this.getTeamContext()
       .then(teamContext => Promise.all([
-        knownReport ? Promise.resolve(knownReport) : fetchPlatformReport(baseInfo, { teamContext }),
+        knownReport ? Promise.resolve(knownReport) : fetchPlatformReport(baseInfo, { teamContext, refresh: !!options.refresh }),
         fetchTeamSummaries(baseInfo, { teamContext }),
         fetchSecurityIssues(baseInfo, this.getIssueParams(), { teamContext })
       ]).then(([report, teamSummary, issues]) => ({
@@ -511,9 +512,12 @@ export default class PlatformSecurityCenter extends Component {
           issues
         })))
       .then(({ report, teamSummary, issues, teamContext }) => {
+        const snapshotID = report.scan_trust && report.scan_trust.snapshot_id
+        if (snapshotID && ((teamSummary.snapshot_id && teamSummary.snapshot_id !== snapshotID) || (issues.snapshot_id && issues.snapshot_id !== snapshotID))) throw new Error('report snapshot changed')
         this.setState(
           {
             report,
+            reportError: false,
             teamSummary: this.normalizeTeamSummary(teamSummary, teamContext),
             issues,
             loading: false
@@ -522,9 +526,10 @@ export default class PlatformSecurityCenter extends Component {
         )
       })
       .catch(() => {
+        this.setState({ reportError: true, teamSummary: {items: []}, issues: {total: 0, items: []}, issuesError: true })
         if (!silent) {
           message.error('安全报告加载失败')
-          this.setState({ loading: false })
+          this.setState({ loading: false, reportError: true })
         }
       })
   }
@@ -591,7 +596,10 @@ export default class PlatformSecurityCenter extends Component {
     return this.teamContextPromise
   }
 
+  issueRequestID = 0
+
   loadIssues = (extra = {}) => {
+    const requestID = ++this.issueRequestID
     const { baseInfo } = this.props
     const nextState = {
       issuePage: extra.page || this.state.issuePage,
@@ -612,11 +620,16 @@ export default class PlatformSecurityCenter extends Component {
         team: nextState.teamFilter,
         severity: nextState.severityFilter,
         type: nextState.activeIssueType,
-        keyword: nextState.issueSearch
+        keyword: nextState.issueSearch,
+        snapshot_id: this.state.report && this.state.report.scan_trust && this.state.report.scan_trust.snapshot_id
       }, { teamContext }))
       .then(issues => this.enrichIssuesWithConsoleComponents(issues))
-      .then(issues => this.setState({ issues }))
-      .catch(() => message.error('安全问题清单加载失败'))
+      .then(issues => { if (requestID === this.issueRequestID) this.setState({ issues, issuesError: false }) })
+      .catch(error => {
+        if (requestID !== this.issueRequestID) return
+        this.setState({ issues: {total: 0, items: []}, issuesError: true })
+        message.error(error && error.response && error.response.status === 409 ? '报告已变化，请刷新报告' : '安全问题清单加载失败')
+      })
   }
 
   runGlobalScan = () => {
@@ -698,12 +711,18 @@ export default class PlatformSecurityCenter extends Component {
         if (!this.state.scanPolling) {
           return
         }
+        if (report.scan_trust && report.scan_trust.status === '扫描失败') {
+          this.finishScanPolling()
+          this.loadDashboard({ report, silent: true })
+          message.error(report.scan_trust.sync_text || '本轮扫描失败，保留上次报告')
+          return
+        }
         const scanLastCheckedAt = this.formatTime(new Date())
         const scanSettleState = createScanSettleState(this.state.scanSettleState, this.state.scanBaseline, report)
         if (scanSettleState.complete) {
           this.loadDashboard({ report: scanSettleState.report, silent: true })
           this.finishScanPolling()
-          message.success('扫描完成，已加载最新报告')
+          message.success('已读取本轮报告，请核对覆盖范围')
           return
         }
         if (Date.now() >= this.scanPollDeadline) {
@@ -804,7 +823,7 @@ export default class PlatformSecurityCenter extends Component {
       this.isExportingReport = false
       this.setState({ exportLoading: false })
     }
-    exportSecurityReport(this.props.baseInfo, { teamContext: this.state.teamContext })
+    exportSecurityReport(this.props.baseInfo, { teamContext: this.state.teamContext, snapshotID: this.state.report && this.state.report.scan_trust && this.state.report.scan_trust.snapshot_id })
       .then(response => {
         const blob = new Blob([response.data], { type: 'text/markdown;charset=utf-8' })
         const url = window.URL.createObjectURL(blob)
@@ -816,7 +835,7 @@ export default class PlatformSecurityCenter extends Component {
         document.body.removeChild(link)
         window.URL.revokeObjectURL(url)
       })
-      .catch(() => message.error('导出报告失败'))
+      .catch(error => message.error(error && error.response && error.response.status === 409 ? '报告已变化，请刷新页面后重新导出' : '导出报告失败'))
       .then(resetExportState, resetExportState)
   }
 
@@ -867,6 +886,7 @@ export default class PlatformSecurityCenter extends Component {
 
   renderDashboardActions = () => (
     <div className={styles.pageActions}>
+      <Button icon={<ReloadOutlined />} loading={this.state.loading} disabled={this.state.scanPolling} onClick={() => this.loadDashboard({ refresh: true })}>刷新报告</Button>
       <Button
         type="primary"
         icon={<ReloadOutlined />}
@@ -895,7 +915,7 @@ export default class PlatformSecurityCenter extends Component {
 
   renderOverview() {
     const { report } = this.state
-    if (!report) {
+    if (!report || this.state.reportError) {
       return (
         <section className={styles.hero}>
           <div className={`${styles.heroTop} ${styles.heroTopUnavailable}`}>
@@ -912,7 +932,7 @@ export default class PlatformSecurityCenter extends Component {
         </section>
       )
     }
-    const posture = getEnvironmentPosture(report.summary)
+    const posture = getEnvironmentPosture(report.summary, this.state.reportError ? { status: '暂无数据' } : report.scan_trust)
     const highPrioritySummary = getHighPrioritySummary(report.summary)
     return (
       <section className={styles.hero}>
@@ -971,12 +991,14 @@ export default class PlatformSecurityCenter extends Component {
           })}
         </div>
         <div className={styles.scanTrust}>
-          <Tag color="success">{report.scan_trust.status}</Tag>
-          <span>最近扫描：{report.scan_trust.last_finished_at}</span>
+          <Tag color={report.scan_trust.status === '已完成' ? 'default' : 'warning'}>{report.scan_trust.status === '已完成' ? '已读取报告' : report.scan_trust.status}</Tag>
+          <span>最新报告时间：{report.scan_trust.last_finished_at || '未知'}</span>
           <span>扫描耗时：{report.scan_trust.duration}</span>
           <span>数据来源：{report.scan_trust.source}</span>
           <em>{report.scan_trust.sync_text}</em>
         </div>
+        <Alert type="info" showIcon message="报告覆盖范围" description={report.scan_trust.coverage || '仅统计已读取报告，不代表全部资产已扫描；报告时间与漏洞库时间独立。'} />
+        {report.scan_trust.snapshot_id && <div className={styles.scanTrust}><span>报告快照：{report.scan_trust.snapshot_id}</span></div>}
       </section>
     )
   }
@@ -1042,7 +1064,7 @@ export default class PlatformSecurityCenter extends Component {
         title: '影响资源',
         key: 'covered',
         width: 180,
-        render: (_, row) => `${row.covered_images} 镜像 / ${row.covered_services} 资源`
+        render: (_, row) => `${row.covered_images} 镜像引用 / ${row.covered_services} 组件标识`
       },
       {
         title: '级别分布',
@@ -1139,10 +1161,12 @@ export default class PlatformSecurityCenter extends Component {
     })
     const resourceType = getResourceTypeLabel(resource, { hasComponentRoute: !!componentRoute })
     const resourceName = resourceObject.name || resource.resource_name || issue.resource_name || issue.component
-    const fixedVersion = issue.fixed_version || (issueType === 'image' ? '暂无明确修复版本' : '按建议调整配置')
+    const evidence = resource.evidence || []
+    const versions = key => [...new Set(evidence.map(item => item[key]).filter(Boolean))].join('；')
+    const fixedVersion = versions('fixed_version') || issue.fixed_version || (issueType === 'image' ? '暂无明确修复版本' : '按建议调整配置')
     const packageLabel = issueType === 'runtime' ? '问题类型' : '影响包'
     const imageLabel = issueType === 'runtime' ? '问题对象' : '影响镜像'
-    const imageVerification = resource.image_verification || issue.image_verification || {}
+    const imageVerification = resource.image_verification || {}
     const suggestion = issue.suggestion || issue.fix_suggestion ||
       (issueType === 'image'
         ? `升级 ${issue.package_name || '相关依赖'} 到可用修复版本，并重新构建镜像`
@@ -1170,7 +1194,7 @@ export default class PlatformSecurityCenter extends Component {
               <a className={styles.componentLink} href={resourceRoute}>{resourceName}</a>
             ) : resourceName)}
             {this.renderIssueDetailItem(packageLabel, issue.package_name)}
-            {this.renderIssueDetailItem('当前版本', issue.installed_version || '暂无版本信息')}
+            {this.renderIssueDetailItem('当前版本', versions('installed_version') || issue.installed_version || '暂无版本信息')}
             {this.renderIssueDetailItem('修复版本', fixedVersion)}
             {imageVerification.runtime_image && this.renderIssueDetailItem('实际运行镜像', imageVerification.runtime_image)}
           </div>
@@ -1184,7 +1208,13 @@ export default class PlatformSecurityCenter extends Component {
             />
           )}
           <div className={styles.issueDetailSection}>
-            <strong>修复建议</strong>
+            <strong>扫描证据</strong>
+            <p>报告记录包含历史和已完成任务；资源状态未确认时不能视为当前运行漏洞。镜像 digest 未核验时，结论仍待确认。</p>
+            {evidence.map((item, index) => <p key={index} style={{ overflowWrap: 'anywhere' }}>{item.namespace}/{item.report_name} · {item.resource_status} · {item.updated_at} · digest {item.image_digest || '未知'} · 安装 {item.installed_version || '-'} / 修复 {item.fixed_version || '-'}</p>)}
+            {!evidence.length && <p>报告来源未知，请刷新报告或核对扫描服务。</p>}
+          </div>
+          <div className={styles.issueDetailSection}>
+            <strong>修复建议（不同版本请逐条核对上方证据）</strong>
             <div className={styles.issueSuggestionText}>{suggestion}</div>
           </div>
           <div className={styles.issueDetailSection}>
@@ -1290,6 +1320,11 @@ export default class PlatformSecurityCenter extends Component {
         title: issueColumnTitle,
         dataIndex: 'image',
         render: value => (issueType === 'runtime' ? issue.package_name || '-' : value || '-')
+      },
+      {
+        title: '资源状态',
+        width: 180,
+        render: (_, row) => [...new Set((row.evidence || []).map(item => item.resource_status))].join('；') || '未确认'
       },
       {
         title: '操作',
@@ -1409,6 +1444,8 @@ export default class PlatformSecurityCenter extends Component {
     })
     return (
       <section className={`${styles.section} ${styles.issueSection}`}>
+        {this.state.reportError && <Alert type="error" message="报告读取失败，当前安全状态未知；请刷新报告" />}
+        {this.state.issuesError && <Alert type="error" message="清单读取失败，请刷新报告；不能按无漏洞处理" />}
         <div className={styles.sectionHeader}>
           <h2>安全问题清单</h2>
           <span className={styles.sectionMeta}>
@@ -1489,8 +1526,8 @@ export default class PlatformSecurityCenter extends Component {
         title: '环境状态',
         dataIndex: 'summary',
         width: 120,
-        render: summary => {
-          const posture = getEnvironmentPosture(summary)
+        render: (summary, row) => {
+          const posture = getEnvironmentPosture(summary, {status: row.status})
           return <Tag className={`${styles.historyPostureTag} ${styles[posture.tone] || ''}`}>{posture.label}</Tag>
         }
       },
