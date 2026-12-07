@@ -113,7 +113,7 @@ func TestOfflineRegistryInteroperabilityColdFirstInstall(t *testing.T) {
 	}
 	cache := t.TempDir()
 	runJob := func(parent, repo string) ([]byte, error) {
-		args := []string{"run", "--rm", "-v", parent + ":/cache", "--entrypoint", "/bin/sh"}
+		args := dockerInteropArgs("-v", parent+":/cache", "--entrypoint", "/bin/sh")
 		if runtime.GOOS == "linux" {
 			args = append(args, "--add-host", "host.docker.internal:host-gateway")
 		}
@@ -151,7 +151,7 @@ func TestOfflineRegistryInteroperabilityColdFirstInstall(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(failedCache, "bootstrap")); !os.IsNotExist(err) {
 		t.Fatal("failed first install promoted a partial library")
 	}
-	start := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--network", "none", "-v", cache+":/cache", image, "server", "--cache-dir", "/cache/bootstrap", "--skip-db-update", "--listen", "0.0.0.0:4954")
+	start := exec.CommandContext(ctx, "docker", dockerInteropArgs("-d", "--network", "none", "-v", cache+":/cache", image, "server", "--cache-dir", "/cache/bootstrap", "--skip-db-update", "--listen", "0.0.0.0:4954")...)
 	output, err := start.CombinedOutput()
 	if err != nil {
 		t.Fatalf("offline first server: %v %s", err, output)
