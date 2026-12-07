@@ -44,9 +44,13 @@ type loadedVersion struct {
 }
 type activationOperationKey struct{}
 type activationSnapshot struct {
-	OperationID    string        `json:"operation_id"`
-	StatefulSetUID types.UID     `json:"statefulset_uid"`
-	OldVersion     loadedVersion `json:"old_version"`
+	FirstInstall     bool          `json:"first_install,omitempty"`
+	ServerReplicas   *int32        `json:"server_replicas,omitempty"`
+	OperatorReplicas *int32        `json:"operator_replicas,omitempty"`
+	OperatorUID      types.UID     `json:"operator_uid,omitempty"`
+	OperationID      string        `json:"operation_id"`
+	StatefulSetUID   types.UID     `json:"statefulset_uid"`
+	OldVersion       loadedVersion `json:"old_version"`
 
 	Initializer        *corev1.Container  `json:"initializer,omitempty"`
 	ServerContainer    corev1.Container   `json:"-"`
@@ -110,69 +114,16 @@ func (a *KubeActivator) Activate(ctx context.Context, b *Bundle) error {
 	if e = atomicFile(filepath.Join(a.JournalDir, "activation.json"), raw); e != nil {
 		return errors.New("无法保存回退配置，更新未开始")
 	}
-	target := a.RegistryHost + "/security/" + b.ID
-	settings := map[string]string{}
-	for k, v := range old.Trivy {
-		if v != nil {
-			settings[k] = *v
-		}
-	}
-	var config map[string]interface{}
-	if settings["trivy.configFile"] != "" {
-		if e = yaml.Unmarshal([]byte(settings["trivy.configFile"]), &config); e != nil {
-			os.Remove(filepath.Join(a.JournalDir, "activation.json"))
-			return errors.New("现有扫描器配置无法解析，更新未开始")
-		}
-	}
-	if config == nil {
-		config = map[string]interface{}{}
-	}
-	scan, _ := config["scan"].(map[string]interface{})
-	if scan == nil {
-		scan = map[string]interface{}{}
-	}
-	scan["offline"] = true
-	scan["skip-version-check"] = true
-	scan["disable-telemetry"] = true
-	config["scan"] = scan
-	conf, e := yaml.Marshal(config)
-	if e != nil {
-		return e
-	}
 	cacheDir := "/home/scanner/.cache/trivy/managed/slot-a"
 	for _, env := range old.ServerEnv {
 		if env.Name == "TRIVY_CACHE_DIR" && strings.HasSuffix(env.Value, "/slot-a") {
 			cacheDir = "/home/scanner/.cache/trivy/managed/slot-b"
 		}
 	}
-	initializer := &corev1.Container{Name: prepareContainerName, Image: old.ServerContainer.Image, ImagePullPolicy: old.ServerContainer.ImagePullPolicy,
-		Command: []string{"/bin/sh", "-ec"}, Args: []string{prepareDatabaseScript}, VolumeMounts: old.ServerContainer.VolumeMounts,
-		SecurityContext: old.ServerContainer.SecurityContext, Resources: old.ServerContainer.Resources,
-		Env: []corev1.EnvVar{{Name: "CACHE_DIR", Value: cacheDir}, {Name: "DATABASE_BUNDLE_ID", Value: b.ID}, {Name: "DB_REPOSITORY", Value: target + "/db:2"}, {Name: "NO_PROXY", Value: "*"}}}
-	next := activationSnapshot{
-		StatefulSetUID: old.StatefulSetUID,
-		Initializer:    initializer,
-		ServerEnv: []corev1.EnvVar{
-			{Name: "TRIVY_SKIP_DB_UPDATE", Value: "true"},
-			{Name: "TRIVY_DB_REPOSITORY", Value: target + "/db:2"},
-			{Name: "TRIVY_CACHE_DIR", Value: cacheDir},
-			{Name: "TRIVY_INSECURE", Value: "true"},
-		},
-		Trivy: values(map[string]string{
-			"trivy.dbRepository":           target + "/db:2",
-			"trivy.javaDbRepository":       target + "/java-db:1",
-			"trivy.dbRepositoryInsecure":   "true",
-			"trivy.skipJavaDBUpdate":       "false",
-			"trivy.offlineScan":            "true",
-			"trivy.configFile":             string(conf),
-			"trivy.useBuiltinRegoPolicies": "true",
-		}),
-		Operator: values(map[string]string{
-			"policies.bundle.oci.ref":  target + "/checks:2",
-			"policies.bundle.insecure": "true",
-		}),
-		ServerAnnotation:   &b.ID,
-		OperatorAnnotation: &b.ID,
+	next, e := a.activationSettings(old, b, cacheDir, prepareDatabaseScript)
+	if e != nil {
+		_ = a.Commit()
+		return e
 	}
 	if e = a.configure(ctx, next); e == nil {
 		if a.Verify != nil {
@@ -220,12 +171,21 @@ func (a *KubeActivator) Recover(ctx context.Context) error {
 			return a.Commit()
 		}
 	}
+	if old.FirstInstall {
+		if e = a.stopFirstInstall(ctx, old); e != nil {
+			return errors.New("首次启用中断，扫描服务尚未确认停止，请检查安装状态")
+		}
+		return a.Commit()
+	}
 	if e = a.restore(ctx, old); e != nil {
 		return errors.New("上次更新恢复未完成，请检查扫描服务权限与配置")
 	}
 	return a.Commit()
 }
 func (a *KubeActivator) snapshot(ctx context.Context) (activationSnapshot, error) {
+	return a.snapshotFor(ctx, 1)
+}
+func (a *KubeActivator) snapshotFor(ctx context.Context, replicas int32) (activationSnapshot, error) {
 	sts, e := a.Client.AppsV1().StatefulSets(a.Namespace).Get(ctx, "trivy-server", metav1.GetOptions{})
 	if e != nil {
 		return activationSnapshot{}, e
@@ -233,7 +193,7 @@ func (a *KubeActivator) snapshot(ctx context.Context) (activationSnapshot, error
 	if sts.UID == "" {
 		return activationSnapshot{}, errors.New("扫描服务缺少可确认的资源标识")
 	}
-	if sts.Spec.Replicas == nil || *sts.Spec.Replicas != 1 {
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas != replicas {
 		return activationSnapshot{}, errors.New("漏洞库更新需要单副本扫描服务")
 	}
 	if len(sts.Spec.Template.Spec.Containers) == 0 {
@@ -271,7 +231,7 @@ func (a *KubeActivator) snapshot(ctx context.Context) (activationSnapshot, error
 	}
 	mounted := false
 	for _, mount := range sts.Spec.Template.Spec.Containers[container].VolumeMounts {
-		if mount.Name == "trivy-cache" && mount.MountPath == "/home/scanner/.cache/trivy" && !mount.ReadOnly {
+		if mount.Name == "trivy-cache" && mount.MountPath == "/home/scanner/.cache/trivy" && !mount.ReadOnly && mount.SubPath == "" && mount.SubPathExpr == "" {
 			mounted = true
 		}
 	}
@@ -292,7 +252,7 @@ func (a *KubeActivator) snapshot(ctx context.Context) (activationSnapshot, error
 			initializer = init.DeepCopy()
 		}
 	}
-	return activationSnapshot{StatefulSetUID: sts.UID, Initializer: initializer, ServerContainer: *sts.Spec.Template.Spec.Containers[container].DeepCopy(), ServerEnv: selected, ServerAnnotation: getValue(sts.Spec.Template.Annotations, bundleAnnotation), OperatorAnnotation: getValue(dep.Spec.Template.Annotations, bundleAnnotation), Trivy: selectValues(tc.Data, trivyKeys), Operator: selectValues(oc.Data, operatorKeys)}, nil
+	return activationSnapshot{StatefulSetUID: sts.UID, OperatorUID: dep.UID, Initializer: initializer, ServerContainer: *sts.Spec.Template.Spec.Containers[container].DeepCopy(), ServerEnv: selected, ServerAnnotation: getValue(sts.Spec.Template.Annotations, bundleAnnotation), OperatorAnnotation: getValue(dep.Spec.Template.Annotations, bundleAnnotation), Trivy: selectValues(tc.Data, trivyKeys), Operator: selectValues(oc.Data, operatorKeys)}, nil
 }
 func (a *KubeActivator) configure(ctx context.Context, s activationSnapshot) error {
 	for _, cm := range []struct {
@@ -321,6 +281,17 @@ func (a *KubeActivator) configure(ctx context.Context, s activationSnapshot) err
 		}
 		if s.StatefulSetUID != "" && obj.UID != s.StatefulSetUID {
 			return errors.New("扫描服务资源标识已变化，停止修改")
+		}
+		if s.FirstInstall && s.ServerReplicas != nil && *s.ServerReplicas == 1 {
+			if obj.Spec.Replicas == nil || *obj.Spec.Replicas != 0 || obj.Status.Replicas != 0 || getValue(obj.Spec.Template.Annotations, bundleAnnotation) != nil {
+				return errors.New("首次启用目标已开始运行，停止修改")
+			}
+			if _, err := a.Client.CoreV1().Pods(a.Namespace).Get(ctx, "trivy-server-0", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+				return errors.New("首次启用前扫描Pod状态已变化")
+			}
+		}
+		if s.ServerReplicas != nil {
+			obj.Spec.Replicas = s.ServerReplicas
 		}
 		for i := range obj.Spec.Template.Spec.Containers {
 			c := &obj.Spec.Template.Spec.Containers[i]
@@ -364,6 +335,15 @@ func (a *KubeActivator) configure(ctx context.Context, s activationSnapshot) err
 		obj, e := a.Client.AppsV1().Deployments(a.Namespace).Get(ctx, "trivy-operator", metav1.GetOptions{})
 		if e != nil {
 			return e
+		}
+		if s.OperatorUID != "" && obj.UID != s.OperatorUID {
+			return errors.New("扫描控制器资源已变化，停止修改")
+		}
+		if s.FirstInstall && s.ServerReplicas != nil && *s.ServerReplicas == 1 && (obj.Spec.Replicas == nil || *obj.Spec.Replicas != 0) {
+			return errors.New("首次启用控制器已开始运行，停止修改")
+		}
+		if s.OperatorReplicas != nil {
+			obj.Spec.Replicas = s.OperatorReplicas
 		}
 		if obj.Spec.Template.Annotations == nil {
 			obj.Spec.Template.Annotations = map[string]string{}
@@ -595,4 +575,66 @@ func rollbackSettings(snapshot activationSnapshot) activationSnapshot {
 	}
 	snapshot.ServerEnv = append(env, corev1.EnvVar{Name: "TRIVY_SKIP_DB_UPDATE", Value: "true"})
 	return snapshot
+}
+
+func (a *KubeActivator) activationSettings(old activationSnapshot, b *Bundle, cacheDir, script string) (activationSnapshot, error) {
+	target := a.RegistryHost + "/security/" + b.ID
+	settings := map[string]string{}
+	for k, v := range old.Trivy {
+		if v != nil {
+			settings[k] = *v
+		}
+	}
+	var config map[string]interface{}
+	if settings["trivy.configFile"] != "" {
+		if e := yaml.Unmarshal([]byte(settings["trivy.configFile"]), &config); e != nil {
+			return activationSnapshot{}, errors.New("现有扫描器配置无法解析，更新未开始")
+		}
+	}
+	if config == nil {
+		config = map[string]interface{}{}
+	}
+	scan, _ := config["scan"].(map[string]interface{})
+	if scan == nil {
+		scan = map[string]interface{}{}
+	}
+	scan["offline"] = true
+	scan["skip-version-check"] = true
+	scan["disable-telemetry"] = true
+	config["scan"] = scan
+	conf, e := yaml.Marshal(config)
+	if e != nil {
+		return activationSnapshot{}, e
+	}
+	initializer := &corev1.Container{Name: prepareContainerName, Image: old.ServerContainer.Image, ImagePullPolicy: old.ServerContainer.ImagePullPolicy,
+		Command: []string{"/bin/sh", "-ec"}, Args: []string{script}, VolumeMounts: old.ServerContainer.VolumeMounts,
+		SecurityContext: old.ServerContainer.SecurityContext, Resources: old.ServerContainer.Resources,
+		Env: []corev1.EnvVar{{Name: "CACHE_DIR", Value: cacheDir}, {Name: "DATABASE_BUNDLE_ID", Value: b.ID}, {Name: "DB_REPOSITORY", Value: target + "/db:2"}, {Name: "NO_PROXY", Value: "*"}}}
+	next := activationSnapshot{
+		StatefulSetUID: old.StatefulSetUID,
+		OperatorUID:    old.OperatorUID,
+		Initializer:    initializer,
+		ServerEnv: []corev1.EnvVar{
+			{Name: "TRIVY_SKIP_DB_UPDATE", Value: "true"},
+			{Name: "TRIVY_DB_REPOSITORY", Value: target + "/db:2"},
+			{Name: "TRIVY_CACHE_DIR", Value: cacheDir},
+			{Name: "TRIVY_INSECURE", Value: "true"},
+		},
+		Trivy: values(map[string]string{
+			"trivy.dbRepository":           target + "/db:2",
+			"trivy.javaDbRepository":       target + "/java-db:1",
+			"trivy.dbRepositoryInsecure":   "true",
+			"trivy.skipJavaDBUpdate":       "false",
+			"trivy.offlineScan":            "true",
+			"trivy.configFile":             string(conf),
+			"trivy.useBuiltinRegoPolicies": "true",
+		}),
+		Operator: values(map[string]string{
+			"policies.bundle.oci.ref":  target + "/checks:2",
+			"policies.bundle.insecure": "true",
+		}),
+		ServerAnnotation:   &b.ID,
+		OperatorAnnotation: &b.ID,
+	}
+	return next, nil
 }

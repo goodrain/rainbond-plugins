@@ -25,19 +25,20 @@ type Activator interface {
 	Activate(context.Context, *Bundle) error
 }
 type State struct {
-	OperationID         string     `json:"operation_id,omitempty"`
-	ActiveOperationID   string     `json:"active_operation_id,omitempty"`
-	Previous            *Bundle    `json:"previous,omitempty"`
-	Enabled             bool       `json:"enabled"`
-	Phase               string     `json:"phase"`
-	Message             string     `json:"message,omitempty"`
-	UploadID            string     `json:"upload_id,omitempty"`
-	Offset              int64      `json:"offset"`
-	MaxChunkBytes       int64      `json:"max_chunk_bytes"`
-	Active              *Bundle    `json:"active,omitempty"`
-	Pending             *Bundle    `json:"pending,omitempty"`
-	AppliedAt           *time.Time `json:"applied_at,omitempty"`
-	OfficialDownloadURL string     `json:"official_download_url,omitempty"`
+	FirstInstallAvailable bool       `json:"first_install_available"`
+	OperationID           string     `json:"operation_id,omitempty"`
+	ActiveOperationID     string     `json:"active_operation_id,omitempty"`
+	Previous              *Bundle    `json:"previous,omitempty"`
+	Enabled               bool       `json:"enabled"`
+	Phase                 string     `json:"phase"`
+	Message               string     `json:"message,omitempty"`
+	UploadID              string     `json:"upload_id,omitempty"`
+	Offset                int64      `json:"offset"`
+	MaxChunkBytes         int64      `json:"max_chunk_bytes"`
+	Active                *Bundle    `json:"active,omitempty"`
+	Pending               *Bundle    `json:"pending,omitempty"`
+	AppliedAt             *time.Time `json:"applied_at,omitempty"`
+	OfficialDownloadURL   string     `json:"official_download_url,omitempty"`
 }
 type Manager struct {
 	lockFile    *os.File
@@ -130,12 +131,13 @@ func (m *Manager) State() State {
 	raw, _ := json.Marshal(m.state)
 	var s State
 	json.Unmarshal(raw, &s)
+	s.FirstInstallAvailable = false
 	s.OfficialDownloadURL = m.downloadURL
 	return s
 }
 func (m *Manager) SetDownloadURL(url string) { m.mu.Lock(); defer m.mu.Unlock(); m.downloadURL = url }
 func (m *Manager) busy() bool {
-	return m.state.Phase == "uploading" || m.state.Phase == "validating" || m.state.Phase == "applying" || m.state.Phase == "downloading" || m.state.Phase == "recovering"
+	return m.state.Phase == "uploading" || m.state.Phase == "validating" || m.state.Phase == "applying" || m.state.Phase == "downloading" || m.state.Phase == "recovering" || m.state.Phase == "initializing"
 }
 func (m *Manager) save() error {
 	raw, e := json.Marshal(m.state)
@@ -315,7 +317,20 @@ func (m *Manager) fail(message string) {
 	m.state.UploadID = ""
 	m.save()
 }
-func (m *Manager) Apply() error {
+func (m *Manager) Status(ctx context.Context) State {
+	s := m.State()
+	if s.Active == nil && s.Previous == nil && (s.Phase == "idle" || s.Phase == "ready" || s.Phase == "failed") {
+		if installer, ok := m.activator.(interface{ CanInitialize(context.Context) error }); ok {
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			s.FirstInstallAvailable = installer.CanInitialize(check) == nil
+		}
+	}
+	return s
+}
+func (m *Manager) Initialize() error { return m.apply(true) }
+func (m *Manager) Apply() error      { return m.apply(false) }
+func (m *Manager) apply(first bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.busy() {
@@ -326,6 +341,16 @@ func (m *Manager) Apply() error {
 	}
 	if m.activator == nil {
 		return errors.New("扫描服务更新配置尚未就绪")
+	}
+	if first {
+		if m.state.Active != nil || m.state.Previous != nil {
+			return errors.New("已有在用或历史漏洞库，请使用正常更新")
+		}
+		if _, ok := m.activator.(interface {
+			Initialize(context.Context, *Bundle) error
+		}); !ok {
+			return errors.New("首次启用配置尚未就绪")
+		}
 	}
 	if m.state.Active != nil && m.state.Active.ID == m.state.Pending.ID {
 		if _, err := os.Stat(filepath.Join(m.root, "activation.json")); os.IsNotExist(err) {
@@ -342,6 +367,10 @@ func (m *Manager) Apply() error {
 	m.state.OperationID = operationID
 	m.state.Phase = "applying"
 	m.state.Message = "正在更新扫描服务并验证生效"
+	if first {
+		m.state.Phase = "initializing"
+		m.state.Message = "正在首次初始化扫描服务；没有旧库可回退"
+	}
 	if e := m.saveOperation(); e != nil {
 		return e
 	}
@@ -351,7 +380,15 @@ func (m *Manager) Apply() error {
 		defer m.wg.Done()
 		ctx, cancel := context.WithTimeout(context.WithValue(m.ctx, activationOperationKey{}, operationID), 10*time.Minute)
 		defer cancel()
-		if e := m.activator.Activate(ctx, &b); e != nil {
+		var activationErr error
+		if first {
+			activationErr = m.activator.(interface {
+				Initialize(context.Context, *Bundle) error
+			}).Initialize(ctx, &b)
+		} else {
+			activationErr = m.activator.Activate(ctx, &b)
+		}
+		if e := activationErr; e != nil {
 			m.fail(e.Error())
 			return
 		}
@@ -368,6 +405,9 @@ func (m *Manager) Apply() error {
 		m.state.AppliedAt = &now
 		m.state.Phase = "succeeded"
 		m.state.Message = "漏洞库更新成功；后续扫描使用新库，已有报告保持原样"
+		if first {
+			m.state.Message = "首次启用成功，扫描服务已就绪；后续可在本页面更新漏洞库"
+		}
 		if e := m.save(); e != nil {
 			m.state.Phase = "failed"
 			m.state.Message = "已启用新库，但更新状态保存失败，请检查存储"
@@ -570,6 +610,9 @@ func (m *Manager) StartRecovery(recoverer interface{ Recover(context.Context) er
 		if committed {
 			m.state.Phase = "succeeded"
 			m.state.Message = "漏洞库启用记录已核对"
+		} else if journal.FirstInstall {
+			m.state.Phase = "failed"
+			m.state.Message = "上次首次启用中断，扫描服务已停止，数据保留；可重试同一包，没有旧库可回退"
 		} else if m.state.Pending != nil {
 			m.state.Phase = "ready"
 			m.state.Message = "上次更新已回退，原漏洞库已确认恢复，可重新选择更新"

@@ -76,7 +76,7 @@ func NewDatabaseUpdateHandler(manager *database.Manager, consoleURL, enterpriseI
 		}
 		switch {
 		case route == "" && r.Method == http.MethodGet:
-			result(nil)
+			writeJSON(w, 200, apiResponse{Code: 200, Message: "success", Data: manager.Status(r.Context())})
 		case route == "/uploads" && r.Method == http.MethodPost:
 			_, err := manager.BeginUpload()
 			result(err)
@@ -106,6 +106,8 @@ func NewDatabaseUpdateHandler(manager *database.Manager, consoleURL, enterpriseI
 				return
 			}
 			writeError(w, 405, "method not allowed")
+		case route == "/initialize" && r.Method == http.MethodPost:
+			result(manager.Initialize())
 		case route == "/apply" && r.Method == http.MethodPost:
 			result(manager.Apply())
 		case route == "/online" && r.Method == http.MethodPost:

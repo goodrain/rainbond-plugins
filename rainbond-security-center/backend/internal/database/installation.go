@@ -18,11 +18,13 @@ type Installation struct{ EnterpriseID, ConsoleURL, RegistryHost, TrivyNamespace
 // This ConfigMap is installation data, never an application-template default.
 // Only trusted cluster/install administrators can supply identity or addresses.
 func LoadInstallation(ctx context.Context, client kubernetes.Interface, namespace string, getenv func(string) string) (Installation, error) {
+	// Optional overrides must not require extra ConfigMap privileges. Missing or
+	// forbidden means no override; trusted env/defaults and licensing still apply.
 	data := map[string]string{}
 	cm, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, InstallationConfigMap, metav1.GetOptions{})
 	if err == nil {
 		data = cm.Data
-	} else if !apierrors.IsNotFound(err) {
+	} else if !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) {
 		return Installation{}, errors.New("无法读取漏洞库安装配置")
 	}
 	value := func(key, def string) string {

@@ -15,11 +15,9 @@ import (
 	"testing"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 // A cold target has no Active/state/cache from another customer. Only the
@@ -104,11 +102,13 @@ func TestOfflineRegistryInteroperabilityColdFirstInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	container := job.Spec.Template.Spec.Containers[0]
+	container.Args = []string{firstInstallDatabaseScript}
+	container.Env = []corev1.EnvVar{{Name: "CACHE_DIR", Value: "/cache/bootstrap"}, {Name: "DATABASE_BUNDLE_ID", Value: bundle.ID}, {Name: "DB_REPOSITORY", Value: host + "/security/" + bundle.ID + "/db:2"}, {Name: "NO_PROXY", Value: "*"}}
 	if manager.State().Active != nil || len(container.Args) != 1 || job.Spec.Template.Spec.AutomountServiceAccountToken == nil || *job.Spec.Template.Spec.AutomountServiceAccountToken {
 		t.Fatal("first install inherited active state or cluster credentials")
 	}
 	if real == "" {
-		assertFirstInstallApplyTakeover(t, manager, stateful, loadedVersion{Version: ScannerVersion, VulnerabilityDB: Metadata{Version: 2, UpdatedAt: bundle.Artifacts["db"].UpdatedAt}})
+		assertProductFirstInstall(t, manager, bundle, loadedVersion{Version: ScannerVersion, VulnerabilityDB: Metadata{Version: 2, UpdatedAt: bundle.Artifacts["db"].UpdatedAt}})
 		return
 	}
 	cache := t.TempDir()
@@ -137,12 +137,17 @@ func TestOfflineRegistryInteroperabilityColdFirstInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = runJob(cache, ""); err == nil {
-		t.Fatal("first install overwrote a pre-existing library")
+	if output, err := runJob(cache, ""); err != nil {
+		t.Fatalf("same-bundle restart could not reuse the verified first library: %v %s", err, output)
 	}
+	container.Env[1].Value = strings.Repeat("b", 64)
+	if _, err = runJob(cache, ""); err == nil {
+		t.Fatal("different first bundle overwrote existing library")
+	}
+	container.Env[1].Value = bundle.ID
 	after, _, err := fileDigest(filepath.Join(cache, "bootstrap", "db", "trivy.db"))
 	if err != nil || before != after {
-		t.Fatal("refused reinitialization changed the existing database")
+		t.Fatal("first-library reuse/refusal changed the existing database")
 	}
 	failedCache := t.TempDir()
 	if _, err = runJob(failedCache, host+"/v2/missing/database:2"); err == nil {
@@ -178,69 +183,33 @@ func TestOfflineRegistryInteroperabilityColdFirstInstall(t *testing.T) {
 	if manager.State().Active != nil {
 		t.Fatal("seeding falsely claimed a managed update or old-library rollback")
 	}
-	assertFirstInstallApplyTakeover(t, manager, stateful, firstVersion)
-	t.Log("Cold empty cache + Pending package + trusted seed Job produced a healthy offline Server; overwrite/missing-package failures preserved data and never claimed rollback")
+	assertProductFirstInstall(t, manager, bundle, firstVersion)
+	t.Log("Cold empty cache + Pending package + trusted seed Job produced a healthy offline Server; same-bundle reuse/different-bundle refusal/missing-package failure preserved data without claiming rollback")
 }
 
-// The physical seed/version above is real when a real bundle is supplied. The
-// Kubernetes executor is deliberately simulated here to verify that the exact
-// renderer-accepted target declaration passes the production snapshot/Apply
-// contract and records a genuine seeded baseline before takeover.
-func assertFirstInstallApplyTakeover(t *testing.T, manager *Manager, declaration map[string]interface{}, initial loadedVersion) {
+// Physical seeding and /version are real with the optional package; controller
+// transitions are simulated by coldFixture while production Initialize verifies
+// both workload statuses, owned Pod and the supplied actual Server version.
+func assertProductFirstInstall(t *testing.T, manager *Manager, bundle *Bundle, actual loadedVersion) {
 	t.Helper()
-	pending := manager.State().Pending
-	if pending == nil || manager.State().Active != nil {
-		t.Fatal("takeover requires a pending first package without prior Active")
+	f := coldFixture(t)
+	f.a.JournalDir = manager.root
+	f.bundle = bundle
+	f.a.ReadVersion = func(context.Context) (loadedVersion, error) { return actual, nil }
+	manager.activator = f.a
+	if !manager.Status(context.Background()).FirstInstallAvailable {
+		t.Fatal("product did not expose first initialization")
 	}
-	data, _ := json.Marshal(declaration)
-	var sts appsv1.StatefulSet
-	if err := json.Unmarshal(data, &sts); err != nil {
+	if err := manager.Initialize(); err != nil {
 		t.Fatal(err)
 	}
-	one, zero := int32(1), int32(0)
-	sts.UID = "first-install-controller"
-	sts.Generation = 1
-	sts.Spec.Replicas = &one
-	sts.Status = statefulStatus()
-	// Exactly the documented post-seed step, not an invented source Active slot.
-	sts.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "TRIVY_CACHE_DIR", Value: "/home/scanner/.cache/trivy/bootstrap"}, {Name: "TRIVY_SKIP_DB_UPDATE", Value: "true"}}
-	ns := sts.Namespace
-	client := fake.NewSimpleClientset(&sts, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "trivy-operator", Namespace: ns, Generation: 1}, Spec: appsv1.DeploymentSpec{Replicas: &zero}, Status: appsv1.DeploymentStatus{ObservedGeneration: 1}}, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "trivy-operator-trivy-config", Namespace: ns}}, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "trivy-operator", Namespace: ns}})
-	activator := NewKubeActivator(client, ns, "security.cold-backend.svc:8080", "http://trivy-service."+ns+":4954", manager.root)
-	activator.ReadVersion = func(context.Context) (loadedVersion, error) { return initial, nil }
-	activator.Verify = func(_ context.Context, b *Bundle) error {
-		current, err := client.AppsV1().StatefulSets(ns).Get(context.Background(), "trivy-server", metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		if len(current.Spec.Template.Spec.InitContainers) != 1 || current.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim == nil || current.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != "trivy-cache-trivy-server-0" {
-			t.Error("first initialized claim was not kept during takeover")
-		}
-		raw, err := os.ReadFile(filepath.Join(manager.root, "activation.json"))
-		if err != nil {
-			return err
-		}
-		var checkpoint activationSnapshot
-		if err = json.Unmarshal(raw, &checkpoint); err != nil {
-			return err
-		}
-		if !checkpoint.HadDatabase || checkpoint.OperationID == "" || !checkpoint.OldVersion.VulnerabilityDB.UpdatedAt.Equal(initial.VulnerabilityDB.UpdatedAt) {
-			t.Error("takeover did not checkpoint the actual first healthy library")
-		}
-		return nil
+	state := waitState(t, manager, "succeeded")
+	if state.Active == nil || state.Active.ID != bundle.ID || state.Previous != nil || state.Pending != nil || state.ActiveOperationID == "" {
+		t.Fatal("product first initialization was not committed")
 	}
-	manager.activator = activator
-	if err := manager.Apply(); err != nil {
-		t.Fatal("renderer-accepted cold target could not enter normal Apply:", err)
-	}
-	active := waitState(t, manager, "succeeded")
-	if active.Active == nil || active.Active.ID != pending.ID || active.ActiveOperationID == "" || active.Pending != nil {
-		t.Fatal("first healthy library was not adopted into normal management")
-	}
-	cfg, _ := client.CoreV1().ConfigMaps(ns).Get(context.Background(), "trivy-operator-trivy-config", metav1.GetOptions{})
-	policies, _ := client.CoreV1().ConfigMaps(ns).Get(context.Background(), "trivy-operator", metav1.GetOptions{})
-	prefix := "security.cold-backend.svc:8080/security/" + pending.ID
-	if cfg.Data["trivy.javaDbRepository"] != prefix+"/java-db:1" || policies.Data["policies.bundle.oci.ref"] != prefix+"/checks:2" {
-		t.Fatal("first takeover did not bind Java/checks to the same internal package")
+	cfg, _ := f.client.CoreV1().ConfigMaps("ns").Get(context.Background(), "trivy-operator-trivy-config", metav1.GetOptions{})
+	policies, _ := f.client.CoreV1().ConfigMaps("ns").Get(context.Background(), "trivy-operator", metav1.GetOptions{})
+	if cfg.Data["trivy.javaDbRepository"] != "plugin:8080/security/"+bundle.ID+"/java-db:1" || policies.Data["policies.bundle.oci.ref"] != "plugin:8080/security/"+bundle.ID+"/checks:2" {
+		t.Fatal("first-init package references diverged")
 	}
 }
