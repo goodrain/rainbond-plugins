@@ -18,7 +18,7 @@ spec:
   plugin_type: JSInject
   version: "1.0.0"
   # rbd-api will fetch the frontend bundle from this address
-  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/0b63fe9898d72b50481d.js"
+  fronted_path: "http://rainbond-security-center.rbd-plugins.svc:8080/static/7fa1aefb5cae5150bb9f.js"
   backend_service: "http://rainbond-security-center.rbd-plugins.svc:8080"
 ---
 apiVersion: v1
@@ -154,6 +154,70 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: rainbond-security-center-trivy-reader
+subjects:
+- kind: ServiceAccount
+  name: rainbond-security-center
+  namespace: rbd-plugins
+
+---
+# Database updates are opt-in; permissions are limited to the scanner resources.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: security-center-database-updater
+  namespace: rbd-plugins
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  resourceNames: ["trivy-server-0"]
+  verbs: ["get", "delete"]
+- apiGroups: ["apps"]
+  resources: ["statefulsets"]
+  resourceNames: ["trivy-server"]
+  verbs: ["get", "update"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  resourceNames: ["trivy-operator"]
+  verbs: ["get", "update"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["trivy-operator", "trivy-operator-trivy-config"]
+  verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: security-center-database-updater
+  namespace: rbd-plugins
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: security-center-database-updater
+subjects:
+- kind: ServiceAccount
+  name: rainbond-security-center
+  namespace: rbd-plugins
+
+---
+# Read only this plugin's registered backend address, never arbitrary objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: security-center-registration-reader
+rules:
+- apiGroups: ["rainbond.io"]
+  resources: ["rbdplugins"]
+  resourceNames: ["rainbond-security-center"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: security-center-registration-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: security-center-registration-reader
 subjects:
 - kind: ServiceAccount
   name: rainbond-security-center

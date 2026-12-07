@@ -140,11 +140,18 @@ func (c *Checker) GetResult() *CheckResult {
 	return c.result
 }
 
-// IsValid returns whether the current license is valid (from cache).
-func (c *Checker) IsValid() bool {
-	r := c.GetResult()
-	return r != nil && r.Valid
+// usableResult reuses the verified signature/authorization result while checking
+// wall-clock expiry immediately, independently of the periodic refresh interval.
+func (c *Checker) usableResult() *CheckResult {
+	result := c.GetResult()
+	if result == nil || !result.Valid || result.Token == nil || result.Token.IsExpired() {
+		return nil
+	}
+	return result
 }
+
+// IsValid reports cached verification and current temporal validity together.
+func (c *Checker) IsValid() bool { return c.usableResult() != nil }
 
 // Allowed reports whether the checker currently allows access.
 func (c *Checker) Allowed() bool {
@@ -157,6 +164,9 @@ func (c *Checker) Message() string {
 	if result == nil || result.Message == "" {
 		return "not licensed"
 	}
+	if result.Valid && result.Token != nil && result.Token.IsExpired() {
+		return "license expired"
+	}
 	return result.Message
 }
 
@@ -164,4 +174,14 @@ func (c *Checker) setResult(result *CheckResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.result = result
+}
+
+// VerifiedEnterpriseID exposes only the scoped identity from an already checked,
+// valid license. It never exposes license credentials or accepts browser claims.
+func (c *Checker) VerifiedEnterpriseID() string {
+	result := c.usableResult()
+	if result == nil {
+		return ""
+	}
+	return result.Token.EnterpriseID
 }

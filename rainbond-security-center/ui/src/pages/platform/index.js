@@ -44,6 +44,7 @@ import {
 import { isStrictEmptyTeamContext } from '../../api/teamContext'
 import scanPolling from './scanPolling'
 import { getDatabaseStatusPresentation } from './databaseStatus'
+import DatabaseUpdates from './DatabaseUpdates'
 import { buildComponentRoute, buildK8sResourceRoute, getRouteAppID } from './routeHelpers'
 import {
   collectConsoleComponentQueries,
@@ -1008,6 +1009,7 @@ export default class PlatformSecurityCenter extends Component {
     const view = getDatabaseStatusPresentation(databaseStatus, databaseStatusLoading)
     return (
       <section className={styles.databaseStatus} aria-label="漏洞库状态">
+        <DatabaseUpdates baseInfo={this.props.baseInfo} currentDatabaseStatus={databaseStatus} open={!!this.state.databaseUpdateOpen} onClose={() => this.setState({ databaseUpdateOpen: false })} onUpdated={this.loadDatabaseStatus} />
         <div className={styles.databaseStatusDetails}>
           <Tooltip title="当前在用漏洞库的数据更新时间，按北京时间显示；与最近扫描时间不同。">
             <span>漏洞库最新更新时间：<strong>{view.updatedAt}</strong></span>
@@ -1018,6 +1020,7 @@ export default class PlatformSecurityCenter extends Component {
           <Tooltip title={view.message}>
             <Tag color={view.color}>{view.label}</Tag>
           </Tooltip>
+          <Button size="small" onClick={() => this.setState({ databaseUpdateOpen: true })}>漏洞库更新</Button>
           <Button type="link" size="small" loading={databaseStatusLoading} onClick={this.loadDatabaseStatus}>
             刷新状态
           </Button>

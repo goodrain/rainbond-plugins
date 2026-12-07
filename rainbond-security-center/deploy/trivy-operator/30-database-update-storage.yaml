@@ -1,0 +1,26 @@
+# Provision durable storage for the security-center backend before enabling uploads.
+# Merge the volume/env fragment documented in backend/README.md into its actual workload.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: security-center-database-updates
+  namespace: rbd-plugins
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 30Gi
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: trivy-server-cache
+  namespace: rbd-plugins
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 15Gi

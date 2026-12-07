@@ -31,9 +31,13 @@ const (
 	teamContextHeader   = "X-Rainbond-Team-Context"
 )
 
-func New(securitySvc service.SecurityService) http.Handler {
+func New(securitySvc service.SecurityService, databaseUpdates ...http.Handler) http.Handler {
 	h := handler{security: securitySvc}
 	mux := http.NewServeMux()
+	if len(databaseUpdates) > 0 && databaseUpdates[0] != nil {
+		mux.Handle("/api/v1/database-updates", databaseUpdates[0])
+		mux.Handle("/api/v1/database-updates/", databaseUpdates[0])
+	}
 	mux.HandleFunc("/api/v1/database-status", h.handleDatabaseStatus)
 	mux.HandleFunc("/api/v1/security-reports/platform", h.handlePlatformReport)
 	mux.HandleFunc("/api/v1/security-reports/teams", h.handleTeamSummaries)

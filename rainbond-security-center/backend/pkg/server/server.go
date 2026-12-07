@@ -22,11 +22,12 @@ type Server struct {
 
 // Config holds the server configuration.
 type Config struct {
-	Addr       string
-	Gate       accessgate.Gate
-	StaticFS   fs.FS
-	APIHandler http.Handler
-	Logger     *logrus.Logger
+	Addr             string
+	Gate             accessgate.Gate
+	StaticFS         fs.FS
+	APIHandler       http.Handler
+	DatabaseRegistry http.Handler
+	Logger           *logrus.Logger
 }
 
 // New creates a new plugin HTTP server.
@@ -44,6 +45,9 @@ func New(cfg Config) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/static/", s.handleStaticJS)
 	mux.HandleFunc("/healthz", s.handleHealthz)
+	if cfg.DatabaseRegistry != nil {
+		mux.Handle("/v2/", s.gateMiddleware(cfg.DatabaseRegistry))
+	}
 	if cfg.APIHandler != nil {
 		mux.Handle("/api/", s.gateMiddleware(cfg.APIHandler))
 	}
@@ -175,3 +179,6 @@ func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
 }
+
+// Unwrap lets ResponseController extend the deadline for large bundle downloads.
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
