@@ -5,6 +5,8 @@ import ssl
 import sys
 import unittest
 import urllib.error
+import urllib.request
+import urllib.response
 from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -1428,6 +1430,216 @@ class DeployStagingTest(unittest.TestCase):
         server = FakeServer(answers)
         with self.assertRaisesRegex(rainbond_release.RainbondError, "market 4 is not configured"):
             self.publish(server)
+
+
+class MarketCatalogProjectionTest(unittest.TestCase):
+    def setUp(self):
+        self.ctx = {"team_name": "arm-plugins", "region_name": "rainbond", "app_id": 27}
+        self.market = {"market_id": 4, "store_app_id": "arm-store-app", "arch": "arm64"}
+        self.market_config = {"ID": 4, "name": "enterprise", "url": "https://market.example",
+                              "domain": "enterprise", "access_key": "market-auth-fixture"}
+        self.projection = {
+            "plugin_id": "rainbond-databases", "app_key": "arm-store-app", "installed": True,
+            "team_name": "arm-plugins", "app_id": 27, "selected_arch": "arm64", "installed_arch": None,
+            "latest_version": "1.1.0", "installed_version": "1.1.0",
+        }
+        self.fresh = {"appKeyID": "arm-store-app", "plugin_id": "rainbond-databases",
+                      "latest_version": "1.1.1", "arch": "arm64"}
+        self.server = FakeServer({
+            "rainbond_list_platform_plugins": {"items": [self.projection]},
+            "rainbond_query_enterprises": {"items": [{"enterprise_id": "ent"}]},
+            "rainbond_query_cloud_markets": {"items": [self.market_config]},
+        })
+        self.client = rainbond_release.McpClient("http://staging", "console-auth-fixture", opener=self.server)
+
+    def verify(self, payload=None, error=None):
+        response = FakeResponse(json.dumps({"plugins": [self.fresh]}).encode() if payload is None else payload)
+        response.status = 200
+        with mock.patch.object(rainbond_release.urllib.request, "build_opener") as build_opener:
+            opener = build_opener.return_value
+            opener.open.side_effect = error
+            opener.open.return_value = response
+            rainbond_release.verify_market_plugin(
+                self.client, self.ctx, "rainbond-databases", "1.1.1", deadline=0,
+                store_app_id="arm-store-app", market=self.market, market_name="enterprise")
+        return build_opener, opener
+
+    def test_source_mismatch_requires_fresh_exact_platform_catalog_evidence(self):
+        build_opener, opener = self.verify()
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://market.example/app-server/openapi/apps/platform-plugins"
+                         "?marketDomain=enterprise&page=1&pageSize=-1")
+        self.assertEqual(request.get_header("Authorization"), self.market_config["access_key"])
+        self.assertNotEqual(request.get_header("Authorization"), self.client.token)
+        self.assertEqual(opener.open.call_args.kwargs["timeout"], 15)
+        self.assertIsNone(build_opener.call_args.args[0].redirect_request(None, None, 302, "", {}, "https://other"))
+        self.assertIn(("rainbond_query_cloud_markets", {"enterprise_id": "ent", "extend": False}), self.server.calls)
+
+    def test_ordinary_fast_path_makes_no_additional_requests(self):
+        self.projection["latest_version"] = "1.1.1"
+        build_opener, _ = self.verify()
+        build_opener.assert_not_called()
+        self.assertEqual([name for name, _ in self.server.calls], ["rainbond_list_platform_plugins"])
+
+    def test_publish_uses_fresh_catalog_after_completing_the_share_once(self):
+        target = {**self.ctx, "arch": "arm64", "platform_plugin_id": "rainbond-databases",
+                  "components": {"backend": "svc-backend"}, "plugin_views": [],
+                  "market": {**self.market, "app_name": "数据库-ARM64", "market_name": "enterprise"}}
+        answers = happy_answers()
+        answers["rainbond_list_app_version_snapshots"] = {"items": [
+            {"version_id": 105, "version": "1.1.1", "app_model_id": "staging-snapshot"}]}
+        answers["rainbond_get_app_version_snapshot_detail"] = {"detail": {"template": {
+            "arch": "arm64", "apps": [{"arch": "arm64"}]}}}
+        answers["rainbond_query_app_model_versions"] = {"app_model": {"arch": "arm64"},
+                                                       "items": [{"version": "1.1.0"}]}
+        self.projection.update({"plugin_type": "Iframe", "plugin_views": []})
+        answers["rainbond_list_platform_plugins"] = {"items": [self.projection]}
+        answers["rainbond_query_cloud_markets"] = {"items": [self.market_config]}
+        server = FakeServer(answers)
+        client = rainbond_release.McpClient("https://staging", "console-auth-fixture", opener=server)
+        response = FakeResponse(json.dumps({"plugins": [self.fresh]}).encode())
+        response.status = 200
+        with mock.patch.dict(os.environ, {"RELEASE_ARCHITECTURE": "arm64",
+                                         "PLUGIN_STAGING_TARGETS": json.dumps({"rainbond-kb": target})}), \
+                mock.patch.object(rainbond_release.urllib.request, "build_opener") as build_opener:
+            build_opener.return_value.open.return_value = response
+            self.assertEqual(rainbond_release.publish(client, "rainbond-kb", "1.1.1", sleep=lambda _: None),
+                             {"completed": True})
+        names = [name for name, _ in server.calls]
+        self.assertEqual(names.count("rainbond_create_app_share_record"), 1)
+        self.assertEqual(names.count("rainbond_complete_app_share"), 1)
+        self.assertNotIn("rainbond_giveup_app_share", names)
+        self.assertGreater(names.index("rainbond_query_cloud_markets"), names.index("rainbond_complete_app_share"))
+
+    def test_missing_catalog_never_uses_direct_market_as_a_substitute(self):
+        self.server.answers["rainbond_list_platform_plugins"] = {"items": []}
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+            self.verify()
+        self.assertEqual(len(self.server.calls), 1)
+
+    def test_only_explicit_source_mismatch_projection_can_use_fallback(self):
+        cases = [
+            {"catalog_available": False}, {"installed": False}, {"installed": "true"},
+            {"installed_arch": "arm64"}, {"installed_arch": ""}, {"selected_arch": "amd64"},
+            {"selected_arch": None}, {"app_key": "other-sku"}, {"plugin_id": "other-plugin"},
+            {"app_id": 28}, {"team_name": "other-team"}, {"installed_version": ""},
+            {"latest_version": "1.0.0"}, {"installed_version": "2.0.0", "latest_version": "2.0.0"},
+        ]
+        original = dict(self.projection)
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.projection.clear()
+                self.projection.update({**original, **changes})
+                self.server.calls.clear()
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+                    self.verify()
+                self.assertEqual(len(self.server.calls), 1)
+        self.projection.clear()
+        self.projection.update(original)
+        del self.projection["installed_arch"]
+        self.server.calls.clear()
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+            self.verify()
+        self.assertEqual(len(self.server.calls), 1)
+
+    def test_fresh_catalog_rejects_wrong_identity_architecture_or_version(self):
+        original = dict(self.fresh)
+        for changes in ({"appKeyID": "other-sku"}, {"plugin_id": "other-plugin"}, {"arch": "amd64"},
+                        {"arch": None}, {"latest_version": "1.1.0"}, {"latest_version": "1.1.2"}):
+            with self.subTest(changes=changes):
+                self.fresh.clear()
+                self.fresh.update({**original, **changes})
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+                    self.verify()
+
+    def test_cached_platform_row_cannot_validate_an_ordinary_new_market_version(self):
+        # The fresh platform endpoint omits a SKU whose newest RAM template
+        # lacks platform metadata, even when the Console still caches its old row.
+        with self.assertRaisesRegex(rainbond_release.RainbondError, "not discoverable"):
+            self.verify(payload=b'{"plugins": []}')
+        self.assertNotIn("rainbond_query_app_model_versions", [name for name, _ in self.server.calls])
+
+    def test_projection_waits_for_the_requested_version_in_the_fresh_directory(self):
+        clock = FakeClock()
+        with mock.patch.object(rainbond_release.time, "monotonic", side_effect=lambda: clock.now), \
+                mock.patch.object(rainbond_release, "read_market_platform_catalog",
+                                  side_effect=[[], [self.fresh]]) as read_catalog:
+            rainbond_release.verify_market_plugin(
+                self.client, self.ctx, "rainbond-databases", "1.1.1", deadline=25, sleep=clock.sleep,
+                store_app_id="arm-store-app", market=self.market, market_name="enterprise")
+        self.assertEqual(clock.sleeps, [10])
+        self.assertEqual(read_catalog.call_count, 2)
+
+    def test_market_configuration_must_match_both_id_and_name(self):
+        for changes in ({"ID": 9}, {"name": "other-market"}):
+            with self.subTest(changes=changes):
+                self.server.answers["rainbond_query_cloud_markets"] = {"items": [{**self.market_config, **changes}]}
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify fresh market"):
+                    self.verify()
+
+    def test_missing_market_credential_never_uses_the_console_token(self):
+        del self.market_config["access_key"]
+        error = urllib.error.HTTPError("https://market.example", 403, "rejected", {}, io.BytesIO())
+        with mock.patch.object(rainbond_release.urllib.request, "build_opener") as build_opener:
+            opener = build_opener.return_value
+            opener.open.side_effect = error
+            with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify fresh market"):
+                rainbond_release.read_market_platform_catalog(self.client, self.market, "enterprise")
+        self.assertIsNone(opener.open.call_args.args[0].get_header("Authorization"))
+
+    def test_invalid_market_credentials_are_rejected_before_network_access(self):
+        for access_key in ("invalid\nheader", "invalid\rheader", ["invalid-header"]):
+            with self.subTest(access_key_type=type(access_key).__name__):
+                self.market_config["access_key"] = access_key
+                with mock.patch.object(rainbond_release.urllib.request, "build_opener") as build_opener:
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify fresh market"):
+                        rainbond_release.read_market_platform_catalog(self.client, self.market, "enterprise")
+                build_opener.assert_not_called()
+
+    def test_invalid_market_urls_are_rejected_before_network_access(self):
+        for url in ("http://market.example", "ftp://market.example", "https:///missing-host",
+                    "https://user:password@market.example", "https://market.example?query=value",
+                    "https://market.example#fragment", "https://market.example:invalid", "https://market.example\n"):
+            with self.subTest(url=url):
+                self.market_config["url"] = url
+                with mock.patch.object(rainbond_release.urllib.request, "build_opener") as build_opener:
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify fresh market"):
+                        rainbond_release.read_market_platform_catalog(self.client, self.market, "enterprise")
+                build_opener.assert_not_called()
+
+    def test_catalog_read_errors_never_echo_credentials_or_remote_details(self):
+        sensitive_detail = "market-auth-fixture private-body https://market.example"
+        errors = [urllib.error.HTTPError("https://market.example", 403, sensitive_detail, {},
+                                        io.BytesIO(sensitive_detail.encode())),
+                  urllib.error.HTTPError("https://market.example", 302, sensitive_detail,
+                                        {"Location": "https://other"}, io.BytesIO()),
+                  urllib.error.URLError(sensitive_detail), TimeoutError(sensitive_detail)]
+        for error in errors:
+            with self.subTest(error_type=type(error).__name__):
+                with self.assertRaises(rainbond_release.RainbondError) as caught:
+                    self.verify(error=error)
+                self.assertEqual(str(caught.exception), "cannot verify fresh market platform plugin catalog")
+                self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_every_redirect_is_refused_without_another_request(self):
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                response = urllib.response.addinfourl(
+                    FakeResponse(b""), {"location": "https://other"}, "https://market.example", status)
+                response.msg = "redirect"
+                # Exercise the real opener's error/redirect processing, replacing
+                # only the HTTPS transport so no network connection is made.
+                with mock.patch.object(urllib.request.HTTPSHandler, "https_open", return_value=response) as transport:
+                    with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify fresh market"):
+                        rainbond_release.read_market_platform_catalog(self.client, self.market, "enterprise")
+                transport.assert_called_once()
+
+    def test_catalog_json_is_bounded_and_validated(self):
+        for payload in (b"x" * (2 * 1024 * 1024 + 1), b"not-json", b"\xff", b"[]", b"{}",
+                        b'{"plugins": {}}', b'{"plugins": [null]}'):
+            with self.subTest(size=len(payload), prefix=payload[:20]):
+                with self.assertRaisesRegex(rainbond_release.RainbondError, "cannot verify fresh market"):
+                    self.verify(payload=payload)
 
 
 class ClientTest(unittest.TestCase):

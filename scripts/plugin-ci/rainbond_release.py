@@ -45,6 +45,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TERMINAL_OK = "success"
@@ -780,7 +781,69 @@ def platform_plugin_config(client, plugin, target, ctx):
     }
 
 
-def verify_market_plugin(client, ctx, plugin_id, version, deadline, sleep=time.sleep, store_app_id=None):
+class NoMarketRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never forward a configured market's credentials to another location.
+        return None
+
+
+def read_market_platform_catalog(client, market, market_name):
+    """Read the original platform directory, bypassing Console's SKU projection.
+
+    Keep the market's own credential in memory and suppress all remote error
+    details: HTTP errors may otherwise include its URL, headers or body.
+    """
+    try:
+        configured = None
+        for enterprise in client.call("rainbond_query_enterprises", {}).get("items") or []:
+            markets = client.call("rainbond_query_cloud_markets", {
+                "enterprise_id": enterprise["enterprise_id"], "extend": False,
+            }).get("items") or []
+            configured = next((item for item in markets
+                               if str(item.get("ID")) == str(market["market_id"])
+                               and item.get("name") == market_name), None)
+            if configured:
+                break
+        if not configured:
+            raise ValueError
+        url = configured["url"]
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.port == 0
+                or parsed.username is not None or parsed.password is not None
+                or "?" in url or "#" in url or "\\" in url
+                or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
+            raise ValueError
+        domain = configured["domain"]
+        if not isinstance(domain, str) or not domain:
+            raise ValueError
+        headers = {"Accept": "application/json", "Cache-Control": "no-cache"}
+        access_key = configured.get("access_key")
+        if access_key:
+            if not isinstance(access_key, str) or "\r" in access_key or "\n" in access_key:
+                raise ValueError
+            headers["Authorization"] = access_key
+        query = urllib.parse.urlencode({"marketDomain": domain, "page": 1, "pageSize": -1})
+        request = urllib.request.Request(
+            url.rstrip("/") + "/app-server/openapi/apps/platform-plugins?" + query, headers=headers)
+        opener = urllib.request.build_opener(NoMarketRedirect())
+        with opener.open(request, timeout=15) as response:
+            if response.status != 200:
+                raise ValueError
+            limit = 2 * 1024 * 1024
+            body = response.read(limit + 1)
+        if len(body) > limit:
+            raise ValueError
+        result = json.loads(body.decode("utf-8"))
+        if (not isinstance(result, dict) or not isinstance(result.get("plugins"), list)
+                or any(not isinstance(item, dict) for item in result["plugins"])):
+            raise ValueError
+        return result["plugins"]
+    except Exception:
+        raise RainbondError("cannot verify fresh market platform plugin catalog") from None
+
+
+def verify_market_plugin(client, ctx, plugin_id, version, deadline, sleep=time.sleep, store_app_id=None,
+                         market=None, market_name=None):
     """A completed share is insufficient: require the platform market catalog."""
     deadline = min(deadline, time.monotonic() + 180)
     while True:
@@ -790,6 +853,33 @@ def verify_market_plugin(client, ctx, plugin_id, version, deadline, sleep=time.s
                and (store_app_id is None or item.get("app_key") == store_app_id) for item in items):
             log(f"platform plugin {plugin_id} {version} is discoverable in the market catalog")
             return
+        architecture = (market or {}).get("arch", "amd64")
+        # Console locks latest_version to installed_version when the installed
+        # app came from another source. Only that explicit projection may use
+        # the original market directory; an installed-only row is insufficient.
+        projected = (market and market_name and store_app_id
+                     and market.get("store_app_id") == store_app_id
+                     and architecture in {"amd64", "arm64"}
+                     and ctx.get("app_id") and ctx.get("team_name")
+                     and any(item.get("plugin_id") == plugin_id and item.get("catalog_available") is not False
+                             and item.get("app_key") == store_app_id and item.get("installed") is True
+                             and "installed_arch" in item and item["installed_arch"] is None
+                             and item.get("selected_arch") == architecture
+                             and item.get("app_id") == ctx["app_id"] and item.get("team_name") == ctx["team_name"]
+                             and item.get("latest_version") == item.get("installed_version")
+                             and parse_version(item.get("installed_version")) is not None
+                             and parse_version(version) is not None
+                             and parse_version(item["installed_version"]) < parse_version(version) for item in items))
+        if projected:
+            fresh = read_market_platform_catalog(client, market, market_name)
+            # is_plugin on an ordinary cloud version is not platform metadata.
+            # The original platform endpoint validates the newest RAM template;
+            # querying it directly also avoids pairing a new version with a
+            # cached Console row from an older valid platform template.
+            if any(item.get("appKeyID") == store_app_id and item.get("plugin_id") == plugin_id
+                   and item.get("latest_version") == version and item.get("arch") == architecture for item in fresh):
+                log(f"platform plugin {plugin_id} {version} is discoverable in the fresh market catalog")
+                return
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RainbondError(f"published {plugin_id} {version} is not discoverable in the platform plugin catalog")
@@ -878,7 +968,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
         })
         completed = True
         verify_market_plugin(client, ctx, platform_config["plugin_id"], version, deadline, sleep=sleep,
-                             store_app_id=market["store_app_id"])
+                             store_app_id=market["store_app_id"], market=market, market_name=market_name)
         return result
     finally:
         if not completed:
