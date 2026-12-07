@@ -198,6 +198,9 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--output-dir", default="dist")
     root.add_argument("--node-version", default="22")
     root.add_argument("--dry-run", action="store_true")
+    root.add_argument("--update", action="store_true", help="Update an existing frontend, preserving other metadata")
+    root.add_argument("--runtime-directory", help="Go runtime bundled into the frontend image")
+    root.add_argument("--release-enabled", action="store_true", help="Enable the centralized release workflow")
     return root
 
 
@@ -219,11 +222,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     plugins = catalog.get("plugins")
     if not isinstance(plugins, dict):
         raise RegistrationError("plugin catalog is missing the plugins object")
-    if args.plugin_id in plugins:
+    if args.plugin_id in plugins and not args.update:
         raise RegistrationError(f"plugin already exists: {args.plugin_id}")
+    if args.update and args.plugin_id not in plugins:
+        raise RegistrationError(f"plugin does not exist: {args.plugin_id}")
 
     if args.no_frontend:
-        if args.directory or args.type or args.package_manager:
+        if args.directory or args.type or args.package_manager or args.runtime_directory:
             raise RegistrationError("frontend arguments cannot be used with --no-frontend")
         frontend = {"enabled": False}
     else:
@@ -239,12 +244,30 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             args.node_version,
         )
 
+    if args.runtime_directory:
+        existing = plugins.get(args.plugin_id, {})
+        if existing.get('backends') or (existing.get('backend') or {}).get('enabled'):
+            raise RegistrationError("bundled runtime cannot also declare independent backends")
+        runtime = validate_relative_path(args.runtime_directory, "runtime directory")
+        if not runtime.startswith(args.plugin_id + '/'):
+            raise RegistrationError("runtime directory must belong to this plugin")
+        runtime_path = resolve_config_path(repo_root, runtime)
+        if args.type != "plugin-js" or args.distribution != "enterprise":
+            raise RegistrationError("bundled runtimes require an enterprise plugin-js frontend")
+        for name in ("go.mod", "go.sum", "Dockerfile", "public.pem", "cmd/plugin/main.go"):
+            if not (runtime_path / name).is_file():
+                raise RegistrationError(f"bundled runtime is missing {name}")
+        frontend["runtime_directory"] = runtime
+
     plugins[args.plugin_id] = {
+        **plugins.get(args.plugin_id, {}),
         "plugin_id": args.plugin_id,
         "display_name": display_name,
         "distribution": args.distribution,
         "frontend": frontend,
     }
+    if args.release_enabled:
+        plugins[args.plugin_id]["release"] = {"enabled": True}
     catalog["plugins"] = dict(sorted(plugins.items()))
     enabled_plugins = [
         plugin_id

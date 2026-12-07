@@ -14,6 +14,39 @@ SCRIPT = ROOT_DIR / "scripts" / "register-plugin-frontend.py"
 
 
 class RegisterPluginTest(unittest.TestCase):
+    def test_updates_frontend_and_preserves_release_metadata(self):
+        directory = self.create_frontend('rainbond-agent')
+        data = json.loads(self.catalog.read_text())
+        data['plugins']['rainbond-agent']['release'] = {'enabled': True}
+        self.catalog.write_text(json.dumps(data))
+        result = self.run_script('--plugin-id', 'rainbond-agent', '--display-name', 'Agent',
+                                 '--distribution', 'opensource', '--directory', directory,
+                                 '--type', 'plugin-js', '--update')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entry = json.loads(self.catalog.read_text())['plugins']['rainbond-agent']
+        self.assertEqual(entry['frontend']['directory'], directory)
+        self.assertEqual(entry['release'], {'enabled': True})
+
+    def test_rejects_runtime_outside_repository_without_writing(self):
+        directory = self.create_frontend()
+        before = self.catalog.read_bytes(), self.workflow.read_bytes()
+        result = self.run_script(*self.base_args(directory), '--runtime-directory', '../outside')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(before, (self.catalog.read_bytes(), self.workflow.read_bytes()))
+
+    def test_rejects_bundling_existing_independent_backend_atomically(self):
+        directory = self.create_frontend('rainbond-agent')
+        data = json.loads(self.catalog.read_text())
+        data['plugins']['rainbond-agent']['backend'] = {'enabled': True}
+        self.catalog.write_text(json.dumps(data))
+        before = self.catalog.read_bytes(), self.workflow.read_bytes()
+        result = self.run_script('--plugin-id', 'rainbond-agent', '--display-name', 'Agent',
+                                 '--distribution', 'enterprise', '--directory', directory,
+                                 '--type', 'plugin-js', '--runtime-directory', 'rainbond-agent/backend', '--update')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('independent backends', result.stderr)
+        self.assertEqual(before, (self.catalog.read_bytes(), self.workflow.read_bytes()))
+
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)

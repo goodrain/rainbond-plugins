@@ -1,0 +1,4 @@
+import React from 'react'
+import { HddOutlined, ClusterOutlined, ScanOutlined, WarningOutlined, FileSearchOutlined, LoadingOutlined, AppstoreOutlined, HistoryOutlined, ContainerOutlined, FileTextOutlined, FileZipOutlined, SettingOutlined, ArrowRightOutlined, InfoCircleOutlined } from '@ant-design/icons'
+const icons = { hdd: HddOutlined, cluster: ClusterOutlined, scan: ScanOutlined, warning: WarningOutlined, 'file-search': FileSearchOutlined, loading: LoadingOutlined, appstore: AppstoreOutlined, history: HistoryOutlined, container: ContainerOutlined, 'file-text': FileTextOutlined, 'file-zip': FileZipOutlined, setting: SettingOutlined, 'arrow-right': ArrowRightOutlined, 'info-circle': InfoCircleOutlined }
+export default function Icon({ type, ...props }) { const Component = icons[type] || InfoCircleOutlined; return <Component {...props} /> }

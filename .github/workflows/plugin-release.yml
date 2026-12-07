@@ -239,8 +239,8 @@ jobs:
             echo "version=${version}"
             echo "sha=${sha}"
             echo "components=$(jq -c '.components' <<<"${plan}")"
-            echo "backends=$(jq -c '[.components[] | select(.kind == "backend")]' <<<"${plan}")"
-            echo "has_backend=$(jq -r '[.components[] | select(.kind == "backend")] | length > 0' <<<"${plan}")"
+            echo "backends=$(jq -c '[.components[] | select(.kind == "backend" or .runtime_directory) | if .runtime_directory then .directory = .runtime_directory else . end]' <<<"${plan}")"
+            echo "has_backend=$(jq -r '[.components[] | select(.kind == "backend" or .runtime_directory)] | length > 0' <<<"${plan}")"
             echo "registry_host=${registry%%/*}"
           } >> "${GITHUB_OUTPUT}"
           {
@@ -277,6 +277,11 @@ jobs:
           go vet ./...
           go test -count=1 ./...
           go build ./...
+
+      - name: Bundled runtime delivery tests
+        if: matrix.runtime_directory != ''
+        working-directory: ${{ matrix.directory }}
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
   images:
     name: image (${{ matrix.component }})

@@ -61,6 +61,13 @@ resolved_tag="$(jq -r '.image_tag' <<<"${resolved}")"
 resolved_request_id="$(jq -r '.request_id' <<<"${resolved}")"
 
 project_dir="${ROOT_DIR}/${frontend_dir}"
+runtime_directory="$(jq -r '.frontend.runtime_directory // empty' <<<"${resolved}")"
+runtime_args=()
+if [[ -n "${runtime_directory}" ]]; then
+  [[ "${runtime_directory}" == "${plugin_id}/"* && "/${runtime_directory}/" != *"/../"* ]] \
+    || fail "invalid bundled runtime directory"
+  runtime_args=(--runtime-source "${ROOT_DIR}/${runtime_directory}")
+fi
 artifact_dir="${project_dir}/${output_dir}"
 [[ -d "${project_dir}" ]] || fail "frontend directory not found: ${frontend_dir}"
 
@@ -97,4 +104,5 @@ esac
   --version "${resolved_tag}" \
   --commit "${commit_sha}" \
   --request-id "${resolved_request_id}" \
-  --license "${license}"
+  --license "${license}" \
+  ${runtime_args[@]+"${runtime_args[@]}"}

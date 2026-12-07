@@ -19,6 +19,7 @@ version=""
 commit_sha=""
 request_id=""
 license="false"
+runtime_source=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -54,6 +55,10 @@ while [[ $# -gt 0 ]]; do
       license="${2:-}"
       shift 2
       ;;
+    --runtime-source)
+      runtime_source="${2:-}"
+      shift 2
+      ;;
     *)
       fail "unknown argument: $1"
       ;;
@@ -70,6 +75,7 @@ done
 [[ "${request_id}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || fail "invalid request ID"
 [[ "${license}" == "true" || "${license}" == "false" ]] || fail "--license must be true or false"
 [[ "${license}" == "false" || "${frontend_type}" == "plugin-js" ]] || fail "license gate only supports plugin-js frontends"
+[[ -z "${runtime_source}" || "${license}" == "true" ]] || fail "bundled runtime requires a license-gated frontend"
 [[ -f "${NGINX_CONFIG}" ]] || fail "nginx config not found: ${NGINX_CONFIG}"
 [[ -f "${DOCKERFILE}" ]] || fail "Dockerfile not found: ${DOCKERFILE}"
 
@@ -95,6 +101,22 @@ if [[ "${license}" == "true" ]]; then
     entry_files+=("${entry_file}")
   done < <(find "${source_dir}" -maxdepth 1 -type f -name '*.js' ! -name '*.map' -print | sort)
   [[ "${#entry_files[@]}" -eq 1 ]] || fail "expected exactly one top-level JavaScript entry, found ${#entry_files[@]}"
+
+  if [[ -n "${runtime_source}" ]]; then
+    # Copy only runtime sources; never package local state, credentials or caches.
+    for name in go.mod go.sum Dockerfile public.pem cmd internal pkg; do
+      [[ -e "${runtime_source}/${name}" ]] || fail "bundled runtime is missing ${name}"
+    done
+    mkdir -p "${destination_dir}"
+    for name in go.mod go.sum Dockerfile public.pem cmd internal pkg; do
+      cp -R "${runtime_source}/${name}" "${destination_dir}/${name}"
+    done
+    cp "${entry_files[0]}" "${destination_dir}/cmd/plugin/static/main.js"
+    printf '%s' "${version}" > "${destination_dir}/build-version"
+    write_build_metadata
+    printf 'Packaged %s frontend and Go runtime in %s\n' "${plugin_id}" "${destination_dir}"
+    exit 0
+  fi
 
   mkdir -p "${destination_dir}"
   cp -R "${LICENSE_DIR}/template" "${destination_dir}/template"

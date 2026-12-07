@@ -74,4 +74,32 @@ rg -q '^build$' "${call_log}" || fail "frontend build command was not used"
 [[ "$(jq -r '.plugin_id' "${destination}/build-metadata.json")" == "rainbond-test" ]] || fail "build metadata is wrong"
 [[ "$(jq -r '.request_id' "${destination}/build-metadata.json")" == "request-build" ]] || fail "build request ID is wrong"
 
+# A bundled runtime must receive this build's entry, rather than its checked-in JS.
+runtime_dir="${TEMP_DIR}/backend"
+mkdir -p "${runtime_dir}/cmd/plugin/static" "${runtime_dir}/internal" "${runtime_dir}/pkg"
+for file in go.mod go.sum Dockerfile public.pem; do
+  printf 'fixture\n' > "${runtime_dir}/${file}"
+done
+printf 'stale entry\n' > "${runtime_dir}/cmd/plugin/static/main.js"
+printf 'must not ship\n' > "${runtime_dir}/.env"
+jq --arg runtime "${runtime_dir#${ROOT_DIR}/}" \
+  '.plugins["rainbond-test"].distribution = "enterprise" |
+   .plugins["rainbond-test"].frontend.runtime_directory = $runtime' "${catalog}" > "${catalog}.new"
+mv "${catalog}.new" "${catalog}"
+# The runtime path must be owned by the plugin, as in a real catalog entry.
+mkdir -p "${ROOT_DIR}/rainbond-test"
+mv "${runtime_dir}" "${ROOT_DIR}/rainbond-test/runtime-test-$$"
+trap 'rm -rf "${TEMP_DIR}" "${ROOT_DIR}/rainbond-test/runtime-test-$$"; rmdir "${ROOT_DIR}/rainbond-test" 2>/dev/null || true' EXIT
+jq --arg runtime "rainbond-test/runtime-test-$$" \
+  '.plugins["rainbond-test"].frontend.runtime_directory = $runtime' "${catalog}" > "${catalog}.new"
+mv "${catalog}.new" "${catalog}"
+PATH="${fake_bin}:${PATH}" FAKE_YARN_LOG="${call_log}" PLUGIN_CATALOG="${catalog}" \
+  "${BUILD_SCRIPT}" --plugin rainbond-test --image-tag test-2 --commit deadbeef \
+    --request-id request-bundled --destination "${TEMP_DIR}/bundled"
+cmp "${project_dir}/dist/main.js" "${TEMP_DIR}/bundled/cmd/plugin/static/main.js" \
+  || fail "bundled runtime received stale frontend code"
+[[ ! -e "${TEMP_DIR}/bundled/.env" ]] || fail "runtime credentials were packaged"
+[[ "$(cat "${TEMP_DIR}/bundled/build-version")" == "test-2" ]] || fail "runtime version was lost"
+[[ -f "${TEMP_DIR}/bundled/Dockerfile" && -d "${TEMP_DIR}/bundled/internal" ]] || fail "runtime sources missing"
+
 printf 'build_frontend_test: passed\n'

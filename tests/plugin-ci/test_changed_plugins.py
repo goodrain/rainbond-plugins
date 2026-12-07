@@ -45,6 +45,31 @@ RUNTIMES = {
 
 
 class BuildMatrixTest(unittest.TestCase):
+    def test_bundled_runtime_is_checked_as_go_but_released_once(self):
+        from copy import deepcopy
+        catalog = deepcopy(CATALOG)
+        entry = catalog['rainbond-enterprise-base']
+        entry['frontend']['runtime_directory'] = 'rainbond-enterprise-base/backend'
+        entry['release'] = {'enabled': True}
+        matrix = changed_plugins.build_matrix(['rainbond-enterprise-base/ui/src/moudle.js'], catalog)
+        self.assertEqual(len(matrix['backend']), 1)
+        self.assertEqual(matrix['backend'][0]['directory'], 'rainbond-enterprise-base/backend')
+        plan = changed_plugins.release_plan('rainbond-enterprise-base', catalog, 'registry.example.com/plugins', '1.0.0')
+        self.assertEqual([c['component'] for c in plan['components']], ['frontend'])
+        self.assertEqual(plan['components'][0]['runtime_directory'], 'rainbond-enterprise-base/backend')
+
+    def test_bundled_runtime_rejects_cross_plugin_and_duplicate_backends(self):
+        from copy import deepcopy
+        for runtime, backend in [('other-plugin/backend', None),
+                                 ('rainbond-enterprise-base/../backend', None),
+                                 ('rainbond-enterprise-base/backend', {'enabled': True})]:
+            entry = deepcopy(CATALOG['rainbond-enterprise-base'])
+            entry['frontend']['runtime_directory'] = runtime
+            if backend:
+                entry['backend'] = backend
+            with self.subTest(runtime=runtime, backend=backend), self.assertRaises(ValueError):
+                changed_plugins.backend_entries('rainbond-enterprise-base', entry)
+
     def test_backend_and_frontend_changes_select_only_that_plugin(self):
         files = [
             "rainbond-observability/pkg/gateway/job.go",
@@ -135,7 +160,10 @@ class BuildMatrixTest(unittest.TestCase):
         for key, entry in CATALOG.items():
             names = [be["component"] for be in changed_plugins.backend_entries(key, entry)]
             self.assertEqual(len(names), len(set(names)), key)
-            self.assertNotIn("frontend", names, key)
+            if (entry.get('frontend') or {}).get('runtime_directory'):
+                self.assertEqual(names, ['frontend'], key)
+            else:
+                self.assertNotIn("frontend", names, key)
             for be in changed_plugins.backend_entries(key, entry):
                 if be.get("env"):
                     self.assertIn(be["env"]["component"], names, key)
@@ -279,7 +307,7 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertIsNone(components[0]["env"])
 
     def test_refuses_plugins_that_are_not_release_enabled(self):
-        for plugin in ("rainbond-enterprise-base", "rainbond-hub",
+        for plugin in ("rainbond-hub",
                        "rainbond-unknown"):
             with self.subTest(plugin=plugin):
                 with self.assertRaises(ValueError):

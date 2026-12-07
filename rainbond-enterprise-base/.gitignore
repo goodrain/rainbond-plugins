@@ -1,3 +1,8 @@
-node_modules
-dist
 .DS_Store
+.claude/
+.rainbond/
+ui/node_modules/
+ui/dist/
+backend/bin/
+backend/keys/
+**/__pycache__/
