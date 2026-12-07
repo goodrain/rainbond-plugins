@@ -102,7 +102,7 @@ func TestOfflineRegistryInteroperability(t *testing.T) {
 	repo := "host.docker.internal:" + port + "/security/" + b.ID
 	run := func(args ...string) []byte {
 		t.Helper()
-		base := []string{"run", "--rm", "-v", cache + ":/cache", "-v", fixture + ":/fixture:ro"}
+		base := dockerInteropArgs("-v", cache+":/cache", "-v", fixture+":/fixture:ro")
 		if runtime.GOOS == "linux" {
 			base = append(base, "--add-host", "host.docker.internal:host-gateway")
 		}
@@ -113,14 +113,14 @@ func TestOfflineRegistryInteroperability(t *testing.T) {
 		}
 		return out
 	}
-	prepare := []string{"run", "--rm", "-v", cache + ":/cache", "-e", "CACHE_DIR=/cache", "-e", "DATABASE_BUNDLE_ID=" + b.ID, "-e", "DB_REPOSITORY=" + repo + "/db:2", "-e", "NO_PROXY=*", "--entrypoint", "/bin/sh"}
+	prepare := dockerInteropArgs("-v", cache+":/cache", "-e", "CACHE_DIR=/cache", "-e", "DATABASE_BUNDLE_ID="+b.ID, "-e", "DB_REPOSITORY="+repo+"/db:2", "-e", "NO_PROXY=*", "--entrypoint", "/bin/sh")
 	if runtime.GOOS == "linux" {
 		prepare = append(prepare, "--add-host", "host.docker.internal:host-gateway")
 	}
 	if output, err := exec.CommandContext(ctx, "docker", append(prepare, image, "-ec", prepareDatabaseScript)...).CombinedOutput(); err != nil {
 		t.Fatalf("database initializer failed: %v %s", err, output)
 	}
-	warm := []string{"run", "--rm", "--network", "none", "-v", cache + ":/cache", "-e", "CACHE_DIR=/cache", "-e", "DATABASE_BUNDLE_ID=" + b.ID, "-e", "DB_REPOSITORY=unreachable.invalid/db:2", "--entrypoint", "/bin/sh", image, "-ec", prepareDatabaseScript}
+	warm := dockerInteropArgs("--network", "none", "-v", cache+":/cache", "-e", "CACHE_DIR=/cache", "-e", "DATABASE_BUNDLE_ID="+b.ID, "-e", "DB_REPOSITORY=unreachable.invalid/db:2", "--entrypoint", "/bin/sh", image, "-ec", prepareDatabaseScript)
 	if output, err := exec.CommandContext(ctx, "docker", warm...).CombinedOutput(); err != nil {
 		t.Fatalf("warm restart tried to download the database: %v %s", err, output)
 	}
@@ -136,7 +136,7 @@ func TestOfflineRegistryInteroperability(t *testing.T) {
 		t.Fatal("unexpected checks fallback")
 	}
 	// Scan a metadata-only JAR fixture without executing it or allowing network.
-	offline := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none", "-v", cache+":/cache", "-v", fixture+":/fixture:ro", image, "rootfs", "--quiet", "--cache-dir", "/cache", "--offline-scan", "--skip-db-update", "--skip-java-db-update", "--skip-check-update", "--skip-version-check", "--disable-telemetry", "--format", "json", "/fixture")
+	offline := exec.CommandContext(ctx, "docker", dockerInteropArgs("--network", "none", "-v", cache+":/cache", "-v", fixture+":/fixture:ro", image, "rootfs", "--quiet", "--cache-dir", "/cache", "--offline-scan", "--skip-db-update", "--skip-java-db-update", "--skip-check-update", "--skip-version-check", "--disable-telemetry", "--format", "json", "/fixture")...)
 	if report, err := offline.CombinedOutput(); err != nil || !bytes.Contains(report, []byte("CVE-2021-44228")) {
 		t.Fatalf("offline Java vulnerability matching failed: %v %s", err, report)
 	}
@@ -144,7 +144,7 @@ func TestOfflineRegistryInteroperability(t *testing.T) {
 	if out, e := sqlite.CombinedOutput(); e != nil {
 		t.Fatalf("Java DB not readable: %v %s", e, out)
 	}
-	start := exec.CommandContext(ctx, "docker", "run", "-d", "--rm", "--network", "none", "-v", cache+":/cache", image, "server", "--cache-dir", "/cache", "--skip-db-update", "--listen", "0.0.0.0:4954")
+	start := exec.CommandContext(ctx, "docker", dockerInteropArgs("-d", "--network", "none", "-v", cache+":/cache", image, "server", "--cache-dir", "/cache", "--skip-db-update", "--listen", "0.0.0.0:4954")...)
 	out, e := start.CombinedOutput()
 	if e != nil {
 		t.Fatalf("offline server start: %v %s", e, out)
@@ -170,4 +170,12 @@ func TestOfflineRegistryInteroperability(t *testing.T) {
 		t.Fatal("offline server did not load the imported database")
 	}
 	t.Logf("Real Trivy %s loaded main DB offline; Java SQLite and checks digest verified", ScannerVersion)
+}
+
+// Linux bind mounts preserve container ownership. Match the test process so
+// Trivy's private cache directories remain accessible to TempDir cleanup.
+// This changes test containers only; no host chmod/chown or product permissions.
+func dockerInteropArgs(args ...string) []string {
+	user := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
+	return append([]string{"run", "--rm", "--user", user, "-e", "HOME=/tmp"}, args...)
 }
