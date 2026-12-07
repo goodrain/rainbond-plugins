@@ -594,6 +594,21 @@ func (a *KubeActivator) activationSettings(old activationSnapshot, b *Bundle, ca
 	if config == nil {
 		config = map[string]interface{}{}
 	}
+	// Some runtimes discard compressed layers after unpacking. Prefer the
+	// original registry when no image-source policy was supplied; keep explicit
+	// local-only policies intact. Use the config file, not a baked environment
+	// default, so a customer's image.source remains authoritative.
+	image, ok := config["image"].(map[string]interface{})
+	if !ok && config["image"] != nil {
+		return activationSnapshot{}, errors.New("现有镜像读取配置无法解析，更新未开始")
+	}
+	if image == nil {
+		image = map[string]interface{}{}
+	}
+	if source, present := image["source"]; !present || source == nil {
+		image["source"] = []string{"remote", "docker", "containerd", "podman"}
+	}
+	config["image"] = image
 	scan, _ := config["scan"].(map[string]interface{})
 	if scan == nil {
 		scan = map[string]interface{}{}
