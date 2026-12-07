@@ -5,7 +5,7 @@ const source = fs.readFileSync(require('path').join(__dirname, 'databaseUpdates.
   .replace(/^import .*\n/gm, '').replace(/export const /g, 'const ').replace(/export async function /g, 'async function ')
 const load = (request, extras = {}) => {
   const sandbox = { request, pluginData: { id: 'rainbond-security-center' }, URLSearchParams, window: { location: { hash: '', search: '' } }, module: { exports: {} }, ...extras }
-  new vm.Script(`${source}\nmodule.exports = { uploadDatabasePackage, applyDatabasePackage, fetchOnlineDatabasePackage, downloadDatabasePackage }`).runInNewContext(sandbox)
+  new vm.Script(`${source}\nmodule.exports = { uploadDatabasePackage, initializeDatabasePackage, applyDatabasePackage, fetchOnlineDatabasePackage, downloadDatabasePackage }`).runInNewContext(sandbox)
   return sandbox.module.exports
 }
 const ok = data => Promise.resolve({ data: { code: 200, data } })
@@ -26,6 +26,9 @@ async function main() {
   assert(!calls.some(call => call.url.endsWith('/apply')), 'upload must require a separate activation')
   await api.applyDatabasePackage({ region_name: 'test-region' })
   assert(calls[calls.length - 1].url.endsWith('/apply'))
+  await api.initializeDatabasePackage({ regionName: 'test-region' })
+  assert(calls[calls.length - 1].url.endsWith('/initialize'))
+  assert.strictEqual(calls[calls.length - 1].options.method, 'post')
   let canceled = false
   const failing = load((url, options) => {
     if (options.method === 'put') return Promise.reject(new Error('offline'))

@@ -90,7 +90,7 @@ func TestDatabaseManagementErrorsAndCancellation(t *testing.T) {
 	for _, test := range []struct {
 		method, path string
 		want         int
-	}{{"GET", "/package", 404}, {"POST", "/apply", 409}, {"DELETE", "/uploads", 409}, {"GET", "/uploads", 405}, {"GET", "/unknown", 405}, {"PUT", "/uploads/unknown?offset=0", 409}, {"POST", "/uploads/unknown/complete", 409}, {"GET", "/uploads/unknown/extra", 405}, {"POST", "/uploads", 200}, {"DELETE", "/uploads", 200}} {
+	}{{"GET", "/package", 404}, {"POST", "/apply", 409}, {"POST", "/initialize", 409}, {"DELETE", "/uploads", 409}, {"GET", "/uploads", 405}, {"GET", "/unknown", 405}, {"PUT", "/uploads/unknown?offset=0", 409}, {"POST", "/uploads/unknown/complete", 409}, {"GET", "/uploads/unknown/extra", 405}, {"POST", "/uploads", 200}, {"DELETE", "/uploads", 200}} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(test.method, "/api/v1/database-updates"+test.path, nil)
 		r.Header.Set("Authorization", "GRJWT local-fixture")
@@ -128,5 +128,38 @@ func TestDatabaseManagementCanUseOnlyVerifiedEnterpriseFallback(t *testing.T) {
 		if w.Code != test.want {
 			t.Fatalf("identity %q: %d", test.identity, w.Code)
 		}
+	}
+}
+
+func TestFirstInitializationRequiresSameVerifiedAdministrator(t *testing.T) {
+	m, err := database.NewManager(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for _, admin := range []bool{false, true} {
+		console := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if admin {
+				w.Write([]byte(`{"code":200,"data":{"bean":{"is_enterprise_admin":true,"enterprise_id":"owner"}}}`))
+			} else {
+				w.Write([]byte(`{"code":200,"data":{"bean":{"is_enterprise_admin":false,"enterprise_id":"owner"}}}`))
+			}
+		}))
+		h := NewDatabaseUpdateHandler(m, console.URL, "owner")
+		r := httptest.NewRequest("POST", "/api/v1/database-updates/initialize", nil)
+		r.Header.Set("Authorization", "GRJWT local-fixture")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		want := 403
+		if admin {
+			want = 409
+		}
+		if w.Code != want {
+			t.Fatalf("admin=%v got=%d", admin, w.Code)
+		}
+		console.Close()
+	}
+	if m.State().Phase != "idle" {
+		t.Fatal("unauthorized or package-less initialization mutated state")
 	}
 }

@@ -19,6 +19,7 @@ const unwrap = response => {
 const call = (baseInfo, path, options = {}) => request(`${basePath(baseInfo)}${path}`, options).then(unwrap)
 export const fetchDatabaseUpdates = baseInfo => call(baseInfo, '', { method: 'get' })
 export const fetchOnlineDatabasePackage = baseInfo => call(baseInfo, '/online', { method: 'post' })
+export const initializeDatabasePackage = baseInfo => call(baseInfo, '/initialize', { method: 'post' })
 export const applyDatabasePackage = baseInfo => call(baseInfo, '/apply', { method: 'post' })
 export const cancelDatabaseUpload = baseInfo => call(baseInfo, '/uploads', { method: 'delete' })
 export async function uploadDatabasePackage(baseInfo, file, onProgress = () => {}) {

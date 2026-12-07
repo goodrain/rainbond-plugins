@@ -2,9 +2,14 @@ package database
 
 import (
 	"context"
+	"errors"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 	"testing"
 )
 
@@ -36,6 +41,33 @@ func TestBackendServiceDiscoveryAcceptsOnlyServiceRoots(t *testing.T) {
 	for _, address := range []string{"http://user:credential@host", "http://host/proxy", "http://host?query=1", "file:///tmp/file", "http://"} {
 		if _, err := BackendRegistryHost(address); err == nil {
 			t.Fatal("accepted", address)
+		}
+	}
+}
+
+func TestOptionalInstallationConfigForbiddenUsesTrustedDefaultsAndEnv(t *testing.T) {
+	for _, denied := range []bool{true, false} {
+		c := fake.NewSimpleClientset()
+		c.PrependReactor("get", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+			if denied {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, InstallationConfigMap, errors.New("not granted"))
+			}
+			return true, nil, errors.New("API unavailable")
+		})
+		cfg, err := LoadInstallation(context.Background(), c, "target", func(k string) string {
+			if k == "DATABASE_PACKAGE_DOWNLOAD_URL" {
+				return "https://example.invalid/official"
+			}
+			return ""
+		})
+		if !denied {
+			if err == nil {
+				t.Fatal("API failure hidden")
+			}
+			continue
+		}
+		if err != nil || cfg.EnterpriseID != "" || cfg.ConsoleURL != "http://rbd-app-ui.rbd-system.svc.cluster.local:7070" || cfg.DownloadURL != "https://example.invalid/official" || cfg.TrivyNamespace != "target" {
+			t.Fatalf("untrusted fallback %+v %v", cfg, err)
 		}
 	}
 }
