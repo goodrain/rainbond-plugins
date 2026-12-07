@@ -25,7 +25,13 @@ func NewDatabaseUpdateHandler(manager *database.Manager, consoleURL, enterpriseI
 			writeError(w, 503, "漏洞库更新尚未启用")
 			return
 		}
-		auth := r.Header.Get("Authorization")
+		// Console preserves the user's credential here before Region authentication
+		// replaces Authorization. This is still untrusted input: only the fixed
+		// Console response below can establish administrator and enterprise scope.
+		auth := strings.TrimSpace(r.Header.Get("X-Original-Authorization"))
+		if auth == "" {
+			auth = strings.TrimSpace(r.Header.Get("Authorization"))
+		}
 		if !validConsole || auth == "" || len(auth) > 16384 {
 			writeError(w, 403, "仅企业管理员可以管理漏洞库更新")
 			return
@@ -84,6 +90,12 @@ func NewDatabaseUpdateHandler(manager *database.Manager, consoleURL, enterpriseI
 					writeError(w, 400, "上传位置无效")
 					return
 				}
+				// Only a verified upload chunk receives a longer transfer window.
+				// Extend writes too, so the response can follow a slow request body.
+				deadline := time.Now().Add(time.Minute)
+				controller := http.NewResponseController(w)
+				_ = controller.SetReadDeadline(deadline)
+				_ = controller.SetWriteDeadline(deadline)
 				r.Body = http.MaxBytesReader(w, r.Body, database.ChunkBytes)
 				_, err = manager.UploadChunk(parts[0], offset, r.Body)
 				result(err)
