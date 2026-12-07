@@ -15,7 +15,7 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 - 改动了 `build/`、`scripts/`、`tests/`、`docker/` 或 `.github/` 时，还会跑 `tests/plugin-ci` 和 `tests/plugin-frontend`。
 - 最后一个任务 `plugin-pr-check` 汇总以上结果。合并前必需检查只需要设置这一个。
 
-标准 Go 插件、源码扫描、告警中心的 n9e、流水线的 API/Operator/Executor 和 KubeBlocks 适配器均已登记后端检查。基础功能扩展目前只有空页面模板，没有启用发版。
+标准 Go 插件、源码扫描、告警中心的 n9e、流水线的 API/Operator/Executor 和 KubeBlocks 适配器均已登记后端检查。基础功能扩展包含内置磁盘清理，使用前端与 Go 服务合并的单组件镜像，并已登记发布计划。
 
 ## 插件的组件
 
@@ -25,10 +25,13 @@ PR 和 main 的每次提交，只检查改动到的插件。判断规则在 `scr
 |---|---|---|---|
 | 标准插件 | `backend` + `frontend` | 组件 `backend`、`frontend` | 监控中心 |
 | 只有前端 | 只有 `frontend` | 组件 `frontend` | 日志中心 |
+| 前后端合并 | `frontend.runtime_directory` 指向 Go 模块 | 一个完整的 `frontend` 镜像/组件 | 基础功能扩展（内置磁盘清理） |
 | 多组件 | `backends` 列表 + `frontend` | 每个后端一个组件，加上 `frontend` | 告警中心（n9e）；流水线（api、operator、executor） |
 | 只有后端 | `backend`，`frontend.enabled: false` | 组件 `backend` | KubeBlocks 适配器 |
 | 下游任务镜像 | 额外的 `runtime_images` | Docker runtime，不增加 Go 后端 | 源码扫描 scanner、安全中心 Trivy wrapper、GPU webhook-bootstrap |
 
+- `frontend.runtime_directory` 用于已有单组件安装协议：前端仍通过统一脚本生产构建，打包时把本次生成的 main.js 嵌入指定 Go runtime，连同节点辅助程序一起构建。PR 运行 Go 检查、交付模板测试与镜像冒烟；发布前再次验证 Go，release plan 只产生一个 frontend 镜像，staging 只映射 frontend。不能再同时登记独立 backend/backends，以免生成第二份不一致的运行组件。新增或更新目录通过 `scripts/register-plugin-frontend.py --update --runtime-directory <插件目录/backend> --release-enabled` 并补齐其他必需参数。
+- 基础插件完整清理要求平台安装协议 1，包含 Core 安装准备/registry-view/reconcile、Console 签名和安装/发布模板处理、Operator registryCoordination schema 与仓库协调器。已有部分清理协调路由不代表支持自动安装。集中插件发版不构建或替换平台组件；首次为各架构登记 staging 前需验证平台配套、全新安装和升级，不能把旧环境的 PVC/签名配置打包复制。
 - 插件应用里其他组件（Grafana、Loki、SonarQube、数据库等）的第三方镜像和配置原样随快照发布。部署前完整校验发布组件映射，再读取同一应用的健康状态：仅对本次镜像构建或环境更新未覆盖、且状态为 `closed` 的实际组件调用 `start`，运行中或正在部署的组件不重复启动。新启动的依赖继续保持运行，其真实事件和组件就绪状态都通过后才能创建快照；缺失事件或启动结果未知会停止流程，须先核对应用状态，不自动重放。ARM 新启动依赖也须先通过组件架构校验；此流程不会启动其他应用。
 - 两种架构在任何发布写入前都会读取实际组件详情，核对本次镜像和环境变量宿主的构建来源；`docker_image`、`docker_run`、`docker_compose` 和既有 `market` 来源可继续。`source_code` 即使语言为 `dockerfile` 仍会重新拉源码，必须先通过平台正常配置将发布目标一次性设为镜像构建；来源未知或详情接口不可用也会停止。CI 不自动覆盖源码仓库或启动命令，也不改变其他依赖组件的构建来源。
 - `runtime_images` 用于仓库内有 Docker 构建上下文的运行镜像。每项填写 `component`、`directory`、`image_name` 和 `smoke_command`；通过 `env` 引用的镜像在部署时写入宿主后端环境变量。VM 的 `virtvnc` 是已有独立组件，必须显式填写 `deploy: true`，并在目标 `components.virtvnc` 中映射实际组件 ID；无 `env` 又未显式声明 `deploy` 时会拒绝发版。只需构建的镜像必须明确填写 `deploy: false`，不会创建或查找虚构的 Rainbond 组件。

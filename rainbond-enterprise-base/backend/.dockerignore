@@ -1,0 +1,6 @@
+.git
+.claude
+.rainbond
+bin
+docs
+**/__pycache__

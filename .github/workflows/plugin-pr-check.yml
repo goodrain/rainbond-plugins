@@ -144,6 +144,11 @@ jobs:
         working-directory: ${{ matrix.directory }}
         run: go build ./...
 
+      - name: Bundled runtime delivery tests
+        if: matrix.bundled == true
+        working-directory: ${{ matrix.directory }}
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
   backend-image:
     name: backend image (${{ matrix.target.plugin }}, ${{ matrix.target.component }}, ${{ matrix.arch }})
     needs: [detect, backend]

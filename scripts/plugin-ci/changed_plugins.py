@@ -30,6 +30,8 @@ Docker-only images use runtime_images and do not add Go backend checks.
 They specify env to inject an image, deploy=true for a standalone component,
 or deploy=false to build only.
 An optional version fixes the runtime tag independently of the plugin version.
+frontend.runtime_directory bundles a Go module into the frontend image: its Go
+code receives backend checks but the release produces one frontend component.
 
 --release-plan prints {"plugin", "version", "components": [...]} where each
 component has "component", "kind" (backend, runtime or frontend) and "image".
@@ -82,6 +84,16 @@ def under(path, directory):
 
 def backend_entries(key, entry):
     """Enabled backends of one catalog entry, normalized to a list."""
+    runtime = (entry.get("frontend") or {}).get("runtime_directory")
+    if runtime:
+        if (not isinstance(runtime, str) or os.path.isabs(runtime) or '..' in runtime.split('/')
+                or not runtime.startswith(key + '/') or not entry['frontend'].get('enabled')
+                or entry['frontend'].get('type') != 'plugin-js' or entry.get('distribution') != 'enterprise'
+                or entry.get('backends') or (entry.get('backend') or {}).get('enabled')):
+            raise ValueError(f'{key} has an invalid bundled runtime')
+        return [{'component': 'frontend', 'directory': runtime, 'dockerfile': 'Dockerfile',
+                 'image_name': key, 'smoke_command': '/bin/plugin -public-key /app/public.pem -check',
+                 'bundled': True}]
     single = entry.get("backend") or {}
     if single.get("enabled"):
         return [{**single, "component": "backend"}]
@@ -138,6 +150,7 @@ def frontend_entry(entry):
     manager = fe["package_manager"]
     lock = "yarn.lock" if manager == "yarn" else "package-lock.json"
     return {
+        **({'runtime_directory': fe['runtime_directory']} if fe.get('runtime_directory') else {}),
         "directory": fe["directory"],
         "type": fe.get("type", "plugin-js"),
         "entry_path": "/static/main.js" if fe.get("type", "plugin-js") == "plugin-js" else "/",
@@ -157,6 +170,8 @@ def release_plan(key, catalog, registry, version):
     frontend = frontend_entry(entry)
     components = []
     for be in backend_entries(key, entry):
+        if be.get('bundled'):
+            continue  # One image/component contains both the UI and this Go runtime.
         components.append({
             "component": be["component"],
             "kind": "backend",
@@ -207,6 +222,7 @@ def build_matrix(files, catalog, extra_plugins=()):
                 "image_name": be["image_name"],
                 "smoke_command": be.get("smoke_command", ""),
                 "env": be.get("env"),
+                "bundled": be.get("bundled", False),
                 "go_files": sorted(
                     f for f in files
                     if f.endswith(".go") and under(f, directory)

@@ -1,0 +1,10 @@
+.git
+.claude
+.rainbond
+**/.DS_Store
+**/node_modules
+**/dist
+**/bin
+**/keys
+**/.env*
+**/__pycache__

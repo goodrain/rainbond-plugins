@@ -52,10 +52,14 @@
       "frontend": {
         "enabled": true,
         "type": "plugin-js",
-        "directory": "rainbond-enterprise-base",
+        "directory": "rainbond-enterprise-base/ui",
         "package_manager": "yarn",
         "output_dir": "dist",
-        "node_version": "22"
+        "node_version": "22",
+        "runtime_directory": "rainbond-enterprise-base/backend"
+      },
+      "release": {
+        "enabled": true
       }
     },
     "rainbond-enterprise-logs": {

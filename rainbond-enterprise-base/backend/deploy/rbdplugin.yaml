@@ -1,0 +1,50 @@
+# RBDPlugin CRD resource for this plugin.
+# Apply this after the plugin is deployed.
+#
+# The FrontedPath tells rbd-api where to fetch main.js from.
+# Adjust the namespace and service name to match your deployment.
+apiVersion: rainbond.io/v1alpha1
+kind: RBDPlugin
+metadata:
+  name: rainbond-enterprise-base
+  labels:
+    plugin.rainbond.io/enable: "true"
+spec:
+  display_name: "基础功能扩展"
+  description: "企业基础功能与磁盘清理"
+  plugin_type: JSInject
+  version: "1.0.0"
+  # rbd-api will fetch main.js from this address
+  fronted_path: "http://rainbond-enterprise-base.rbd-plugins.svc:8080/static/main.js"
+---
+# RBAC: allow the plugin pod to read the license ConfigMap
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rainbond-enterprise-base
+  namespace: rbd-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rainbond-enterprise-base
+  namespace: rbd-system
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["rbd-license-info"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rainbond-enterprise-base
+  namespace: rbd-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rainbond-enterprise-base
+subjects:
+- kind: ServiceAccount
+  name: rainbond-enterprise-base
+  namespace: rbd-system
