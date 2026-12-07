@@ -179,7 +179,7 @@ rbd-api 已有 `platformPluginsRouter` 实现，通过 RBDPlugin CRD 的 `fronte
 
 ### 一次性交付与可迁移配置
 
-后端保持单实例，使用单副本 StatefulSet（Rainbond `state_singleton`、`min_node=1`）或已确认采用 Recreate 的 Deployment，确保升级时旧实例完全退出后再启动新实例。挂载组件逻辑持久卷，并设置 `DATABASE_UPDATE_DIR=/data/database-updates`；运行用户/组需可写目录，Rainbond Pod 级属性使用 `podSecurityContext` 设置 `fsGroup: 1000`。后端 namespace 从自身 ServiceAccount 文件读取，不依赖平台 summary.namespace。Server 需使用已持久化的缓存（示例 `../deploy/trivy-operator/30-database-update-storage.yaml` 与 `database-update-server.patch.yaml`）；初次迁移先备份并搬迁旧缓存，确认在用 `/version` 可读后才允许更新。emptyDir、挂载错误、无有效旧库时不进入切换。
+后端保持单实例，使用单副本 StatefulSet（Rainbond `state_singleton`，或 `state_multiple` 且固定 1 副本、关闭自动扩容）或已确认采用 Recreate 的 Deployment，确保升级时旧实例完全退出后再启动新实例。挂载组件逻辑持久卷，并设置 `DATABASE_UPDATE_DIR=/data/database-updates`；运行用户/组需可写目录，Rainbond Pod 级属性使用 `podSecurityContext` 设置 `fsGroup: 1000`。后端 namespace 从自身 ServiceAccount 文件读取，不依赖平台 summary.namespace。Server 需使用已持久化的缓存（示例 `../deploy/trivy-operator/30-database-update-storage.yaml` 与 `database-update-server.patch.yaml`）；初次迁移先备份并搬迁旧缓存，确认在用 `/version` 可读后才允许更新。emptyDir、挂载错误、无有效旧库时不进入切换。
 
 企业版默认只取**当前已验签、未过期且本插件授权有效**的许可所属 EnterpriseID，周期更新后实时使用；不读取浏览器提供的企业范围，不在模板中固化测试企业 ID。Free 版或许可缺企业范围时，需要安装方显式配置，未配置管理 API 拒绝访问。
 
