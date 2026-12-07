@@ -453,6 +453,13 @@ jobs:
             --request-id "release-${GITHUB_RUN_ID}" \
             --destination "${RUNNER_TEMP}/frontend-stage"
 
+      - name: Security center Node checks
+        if: matrix.kind == 'frontend' && needs.resolve.outputs.plugin == 'rainbond-security-center' && steps.image_state.outputs.reuse == 'false'
+        working-directory: ${{ matrix.directory }}
+        env:
+          MANAGER: ${{ matrix.package_manager }}
+        run: '"$MANAGER" run test'
+
       - name: Build and push frontend image
         if: matrix.kind == 'frontend' && steps.image_state.outputs.reuse == 'false'
         uses: docker/build-push-action@v6

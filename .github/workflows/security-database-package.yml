@@ -1,0 +1,103 @@
+name: Build security database update package
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish an immutable verified audit release (customer mirror is separate)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: security-database-package
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'goodrain/rainbond-plugins' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.descriptor.outputs.tag }}
+      source_sha: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: rainbond-security-center/backend/go.mod
+          cache-dependency-path: rainbond-security-center/backend/go.sum
+      - name: Build compatible database bundle
+        working-directory: rainbond-security-center/backend
+        run: >-
+          go run ./cmd/database-package
+          -db-repository ghcr.io/aquasecurity/trivy-db:2
+          -java-db-repository ghcr.io/aquasecurity/trivy-java-db:1
+          -checks-repository ghcr.io/aquasecurity/trivy-checks:2
+          -output "$RUNNER_TEMP/rainbond-security-database.tar"
+      - name: Verify exact scanner compatibility and offline startup
+        working-directory: rainbond-security-center/backend
+        env:
+          SECURITY_DATABASE_INTEROP_PACKAGE: ${{ runner.temp }}/rainbond-security-database.tar
+        run: go test -count=1 -v -run TestOfflineRegistryInteroperability ./internal/database
+      - name: Bind immutable batch to the trusted source commit
+        id: descriptor
+        run: |
+          set -euo pipefail
+          tag="$(python3 scripts/plugin-ci/security_database_release.py prepare --package "$RUNNER_TEMP/rainbond-security-database.tar" --source-sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rainbond-security-database
+          path: |
+            ${{ runner.temp }}/rainbond-security-database.tar
+            ${{ runner.temp }}/rainbond-security-database.tar.sha256
+            ${{ runner.temp }}/rainbond-security-database.release.json
+          retention-days: 30
+  publish:
+    if: inputs.publish && github.repository == 'goodrain/rainbond-plugins' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ needs.package.outputs.source_sha }}
+      RELEASE_TAG: ${{ needs.package.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.package.outputs.source_sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: rainbond-security-database
+          path: ${{ runner.temp }}/database-release
+      - name: Verify all assets before creating an unpublished draft
+        run: |
+          set -euo pipefail
+          tag="$(python3 scripts/plugin-ci/security_database_release.py verify --directory "$RUNNER_TEMP/database-release" --source-sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF")"
+          test "$tag" = "$RELEASE_TAG"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo '::error::This immutable batch already exists. Inspect it; do not overwrite its assets.'
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/database-release-notes.md" <<'NOTES'
+          安全中心漏洞库更新包，适用于 Trivy 0.71.1。包、校验和与发行清单属于同一不可变批次。
+          私有仓库 Release 是审计/中转记录；客户应使用供应方实际发布的 HTTPS 下载入口。
+          NOTES
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$SOURCE_SHA" >/dev/null
+          gh release create "$RELEASE_TAG" --verify-tag --draft --target "$SOURCE_SHA" --title "安全中心漏洞库 $RELEASE_TAG" --notes-file "$RUNNER_TEMP/database-release-notes.md"
+      - name: Upload a complete batch without replacing previous assets
+        run: |
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/database-release/rainbond-security-database.tar" "$RUNNER_TEMP/database-release/rainbond-security-database.tar.sha256" "$RUNNER_TEMP/database-release/rainbond-security-database.release.json"
+      - name: Re-download and verify the unpublished batch before publication
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE_TAG" --dir "$RUNNER_TEMP/database-release-verify" --pattern 'rainbond-security-database*'
+          tag="$(python3 scripts/plugin-ci/security_database_release.py verify --directory "$RUNNER_TEMP/database-release-verify" --source-sha "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF")"
+          test "$tag" = "$RELEASE_TAG"
+          tag_sha="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)"
+          test "$tag_sha" = "$SOURCE_SHA"
+          gh release edit "$RELEASE_TAG" --draft=false --latest=false

@@ -3,20 +3,26 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/goodrain/rainbond-security-center/backend/internal/database"
 	"github.com/goodrain/rainbond-security-center/backend/internal/httpapi"
 	"github.com/goodrain/rainbond-security-center/backend/internal/service"
 	"github.com/goodrain/rainbond-security-center/backend/pkg/accessgate"
 	"github.com/goodrain/rainbond-security-center/backend/pkg/license"
 	"github.com/goodrain/rainbond-security-center/backend/pkg/server"
 	"github.com/sirupsen/logrus"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -139,19 +145,61 @@ func main() {
 		pluginNamespace,
 		fallbackEnv("SECURITY_CONFIG_CONFIGMAP", "rainbond-security-center-config"),
 	)
+	installation, installationErr := database.LoadInstallation(ctx, clientset, pluginNamespace, os.Getenv)
+	if installationErr != nil {
+		logger.WithError(installationErr).Warn("Database installation configuration unavailable; updates stay disabled")
+	}
+	if installation.ServerURL == "" {
+		installation.ServerURL = fallbackEnv("TRIVY_SERVER_URL", fmt.Sprintf("http://trivy-service.%s:4954", pluginNamespace))
+	}
+	var databaseManager *database.Manager
+	var databaseRegistry http.Handler
+	if directory := strings.TrimSpace(os.Getenv("DATABASE_UPDATE_DIR")); directory != "" && installationErr == nil {
+		activator := database.NewKubeActivator(clientset, installation.TrivyNamespace, installation.RegistryHost, installation.ServerURL, directory)
+		activator.ResolveRegistryHost = func(ctx context.Context) (string, error) {
+			if installation.RegistryHost != "" {
+				return installation.RegistryHost, nil
+			}
+			plugin, err := dynamicClient.Resource(schema.GroupVersionResource{Group: "rainbond.io", Version: "v1alpha1", Resource: "rbdplugins"}).Get(ctx, PluginID, metav1.GetOptions{})
+			if err != nil {
+				return "", errors.New("无法自动定位本插件服务，请检查插件注册信息与读取权限")
+			}
+			backend, found, err := unstructured.NestedString(plugin.Object, "spec", "backend_service")
+			if err != nil || !found || strings.TrimSpace(backend) == "" {
+				return "", errors.New("本插件尚未注册后端服务地址")
+			}
+			return database.BackendRegistryHost(backend)
+		}
+		databaseManager, err = database.NewManager(directory, activator)
+		if err != nil {
+			logger.WithError(err).Fatal("Failed to open database update storage")
+		}
+		defer databaseManager.Close()
+		databaseManager.SetDownloadURL(installation.DownloadURL)
+		databaseRegistry = databaseManager.RegistryHandler()
+		if err = databaseManager.StartRecovery(activator); err != nil {
+			logger.WithError(err).Error("Database update recovery needs attention")
+		}
+	}
 	apiHandler := httpapi.New(service.NewTrivySecurityService(dynamicClient, service.TrivyServiceOptions{
-		DatabaseStatusReader: service.NewTrivyDatabaseStatusReader(fallbackEnv("TRIVY_SERVER_URL", fmt.Sprintf("http://trivy-service.%s:4954", pluginNamespace))),
+		DatabaseStatusReader: service.NewTrivyDatabaseStatusReader(installation.ServerURL),
 		RegionName:           os.Getenv("REGION_NAME"),
 		HistoryStore:         historyStore,
 		ConfigStore:          configStore,
 		NetworkPolicyEnabled: optionalBoolEnv("NETWORK_POLICY_ENABLED"),
+	}), httpapi.NewDatabaseUpdateHandler(databaseManager, installation.ConsoleURL, installation.EnterpriseID, func() string {
+		if scoped, ok := gate.(interface{ VerifiedEnterpriseID() string }); ok {
+			return scoped.VerifiedEnterpriseID()
+		}
+		return ""
 	}))
 	srv := server.New(server.Config{
-		Addr:       *addr,
-		Gate:       gate,
-		StaticFS:   staticFiles,
-		APIHandler: apiHandler,
-		Logger:     logger,
+		Addr:             *addr,
+		Gate:             gate,
+		StaticFS:         staticFiles,
+		APIHandler:       apiHandler,
+		DatabaseRegistry: databaseRegistry,
+		Logger:           logger,
 	})
 
 	go func() {

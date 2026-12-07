@@ -1,0 +1,21 @@
+# Optional per-installation overrides. Keep the actual values OUTSIDE the market
+# application snapshot. Backend namespace is resolved from its ServiceAccount.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: security-center-installation
+  namespace: rbd-plugins # replace with the backend's actual namespace
+  labels:
+    app.kubernetes.io/managed-by: security-center-installation
+data:
+  # Enterprise edition defaults to the currently verified license identity.
+  # Free edition requires an explicit trusted installation identity.
+  ENTERPRISE_ID: ""
+  # Empty: discover this plugin's current RBDPlugin.spec.backend_service.
+  DATABASE_REGISTRY_HOST: ""
+  # Empty: scanner namespace defaults to the backend namespace.
+  TRIVY_NAMESPACE: ""
+  TRIVY_SERVER_URL: ""
+  RAINBOND_CONSOLE_URL: "http://rbd-app-ui.rbd-system.svc.cluster.local:7070"
+  # Set only after an immutable batch is actually published at customer HTTPS.
+  DATABASE_PACKAGE_DOWNLOAD_URL: ""

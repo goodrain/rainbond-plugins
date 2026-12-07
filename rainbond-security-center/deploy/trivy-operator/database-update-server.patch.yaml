@@ -1,0 +1,10 @@
+# One-time strategic merge patch for the existing Trivy Server StatefulSet.
+# Back up/migrate the current cache into this PVC during delivery, before enabling updates.
+spec:
+  template:
+    spec:
+      volumes:
+      - name: trivy-cache
+        emptyDir: null
+        persistentVolumeClaim:
+          claimName: trivy-server-cache

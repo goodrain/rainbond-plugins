@@ -172,3 +172,46 @@ rbd-api 已有 `platformPluginsRouter` 实现，通过 RBDPlugin CRD 的 `fronte
                        → 读 RBDPlugin CRD 获取 fronted_path
                        → HTTP GET → 本插件服务 /static/main.js
 ```
+
+## 客户自主漏洞库更新
+
+产品入口为平台安全中心的“漏洞库更新”。客户可在线获取/下载 `.tar` 包、分块上传，校验后单独启用；重复上传并启用同一包为无副作用操作。客户说明见 `../docs/customer/security-center-database-update.md`。
+
+### 一次性交付与可迁移配置
+
+后端保持单实例，使用单副本 StatefulSet（Rainbond `state_singleton`、`min_node=1`）或已确认采用 Recreate 的 Deployment，确保升级时旧实例完全退出后再启动新实例。挂载组件逻辑持久卷，并设置 `DATABASE_UPDATE_DIR=/data/database-updates`；运行用户/组需可写目录，Rainbond Pod 级属性使用 `podSecurityContext` 设置 `fsGroup: 1000`。后端 namespace 从自身 ServiceAccount 文件读取，不依赖平台 summary.namespace。Server 需使用已持久化的缓存（示例 `../deploy/trivy-operator/30-database-update-storage.yaml` 与 `database-update-server.patch.yaml`）；初次迁移先备份并搬迁旧缓存，确认在用 `/version` 可读后才允许更新。emptyDir、挂载错误、无有效旧库时不进入切换。
+
+企业版默认只取**当前已验签、未过期且本插件授权有效**的许可所属 EnterpriseID，周期更新后实时使用；不读取浏览器提供的企业范围，不在模板中固化测试企业 ID。Free 版或许可缺企业范围时，需要安装方显式配置，未配置管理 API 拒绝访问。
+
+内部 OCI host 默认按名称读取本插件 `RBDPlugin.spec.backend_service`，支持 `security.<namespace>.svc.cluster.local:8080` 及 HTTP(S) 根 URL；不把源应用的随机地址写入快照。额外集群权限只有 `get rainbond.io/rbdplugins`、名称 `rainbond-security-center`。地址不完整或无读取权限时停止更新，安装方可显式配置。
+
+可选安装覆盖放在后端 namespace 的 `security-center-installation` ConfigMap（示例 `database-update-installation.example.yaml`），**实际配置不归属 Rainbond 源应用、不随市场快照携带**。同名 env 优先于外部 ConfigMap；其他客户安装时重新提供其配置，不能携带当前测试企业 ID。支持键：
+
+| 配置 | 默认/契约 |
+| --- | --- |
+| `ENTERPRISE_ID` | 企业版从已验证许可动态读取；Free 版必须显式配置；始终与真实 Console 管理员所属企业匹配 |
+| `TRIVY_NAMESPACE` | 默认后端 namespace；实际扫描器在其他 namespace 时单独设置 |
+| `TRIVY_SERVER_URL` | 默认 `http://trivy-service.<扫描器namespace>:4954` |
+| `RAINBOND_CONSOLE_URL` | 默认 `http://rbd-app-ui.rbd-system.svc.cluster.local:7070`；固定可信 Console 根地址，禁止从请求取值 |
+| `DATABASE_REGISTRY_HOST` | 留空自动读本插件注册地址；显式值仅 host[:port]，不包含协议/路径/认证信息 |
+| `DATABASE_PACKAGE_DOWNLOAD_URL` | 已实际发布、客户有权访问的 HTTPS 下载页/文件；禁止私有 GitHub 地址冒充匿名客户入口 |
+
+数据面为后端 `/v2/` 集群内只读 OCI 接口，大层传输延长写超时；控制 API 走平台代理且重新校验真实管理员。后端包 PVC、Server 缓存 PVC 各独立；示例分别为 30Gi/15Gi，可按规模调整。
+
+### 权限与更新/恢复契约
+
+三份 RBDPlugin 清单包含按名称限定的 Role：get/update StatefulSet `trivy-server`、Deployment `trivy-operator`、两个同名 ConfigMap；get/delete **仅 Pod `trivy-server-0`**，无泛化 Pod delete。Role 在扫描器 namespace，RoleBinding Subject 指向后端实际 namespace/ServiceAccount；跨 namespace 安装需同时调整。安装配置读取在后端 namespace，插件注册读取为只读命名 ClusterRole。
+
+启用使用独立操作 ID，持久化保存旧库元信息、旧模板、StatefulSet UID 后才修改。初始化容器沿用当前扫描器镜像，在两套持久化槽位轮换并缓存批次标记；Server 跳过后台自动取库，客户显式获取/启用控制更新。Java 索引、规则指向同一包的不可变内部 OCI 引用，检查规则启用包内版本。成功必须等完整 rollout 与真实 `/version` 的程序版本、库格式和构建时间一致，不删除任何扫描报告。
+
+OrderedReady 的坏 init 回退不能只恢复模板：恢复先核对 StatefulSet UID，按控制 OwnerReference 与观察到的 Pod UID 校验后，至多删除一次 `trivy-server-0`（UID precondition、正常终止宽限）；再等旧工作负载、旧 Pod Ready 与旧 `/version` 一致才清 journal。无法确认或恢复超时保留 journal并明确失败，绝不删除陌生 Pod。启动恢复在后台执行，HTTP/OCI 可继续服务；管理操作显示“正在恢复”并被互斥。提交判断必须匹配本次 operation ID 和已持久化成功阶段，不能仅按包 ID 判断。
+
+更新目录使用单写锁，保留在用、待启用、上一成功包及短期下载宽限。4 MiB 分块、最大包 6 GiB；校验摘要、格式、路径与解压上限。SHA-256 检错不能替代可信发布来源。
+
+**两架构上线验收必测**：正常下载/上传/启用、同包重入无副作用、故意坏 init 导致 OrderedReady 卡住后有界恢复旧 Pod/旧库、后台中断恢复、未授权/跨企业拒绝、大文件完整下载、Pod 重建缓存保留。恢复后保持现场原运行/关闭状态。
+
+### 不可变官方包供应
+
+`go run ./cmd/database-package -output /path/to/rainbond-security-database.tar` 制作同格式包，可显式选择获批的三个 OCI 来源；不会执行数据制品。
+
+`security-database-package.yml` 只接受受信仓库 main，绑定构建 SHA，完整验证 Trivy 0.71.1 的两库/规则、断网启动和 Java 样例。形成日期+内容ID+构建SHA的不可变批次，发布先建立 draft，上传 tar/sha256/release.json，再重新下载校验齐全及 tag 的真实 commit 后发布；无固定 latest/clobber，不覆盖旧资产。失败只留下未发布 draft，旧批次不受影响。私有仓库 Release 仅供审计/中转；供应方把三个资产同步到用户批准的实际客户 HTTPS 入口，验证成功后才配置下载地址，不公开私有源码或改变仓库可见性。
