@@ -431,6 +431,7 @@ export async function exportSecurityReport(baseInfo, options = {}) {
   return request(`${getBasePath(baseInfo)}/api/v1/security-reports/export`, {
     method: 'get',
     responseType: 'blob',
+    ...(options.snapshotID ? { params: { snapshot_id: options.snapshotID } } : {}),
     ...withTeamContext(options)
   })
 }

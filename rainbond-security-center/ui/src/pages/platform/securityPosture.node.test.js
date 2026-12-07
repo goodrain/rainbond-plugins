@@ -39,10 +39,10 @@ assert.strictEqual(nullHighPrioritySummary.critical, 0)
 assert.strictEqual(nullHighPrioritySummary.high, 0)
 assert.strictEqual(nullHighPrioritySummary.total, 0)
 
-assert.strictEqual(getEnvironmentPosture({ total: 0 }).label, '健康')
-assert.strictEqual(getEnvironmentPosture(null).label, '健康')
-assert.strictEqual(getEnvironmentPosture({ total: 8, medium: 8 }).label, '优秀')
-assert.strictEqual(getEnvironmentPosture({ total: 12, high: 2 }).label, '及格')
+assert.strictEqual(getEnvironmentPosture({ total: 0 }).label, '待核实')
+assert.strictEqual(getEnvironmentPosture(null).label, '待核实')
+assert.strictEqual(getEnvironmentPosture({ total: 8, medium: 8 }).label, '存在中低危')
+assert.strictEqual(getEnvironmentPosture({ total: 12, high: 2 }).label, '存在高危')
 assert.strictEqual(getEnvironmentPosture({ total: 4665, critical: 134, high: 1414 }).label, '风险严重')
 
 const metrics = getDomainMetrics({
@@ -55,3 +55,7 @@ assert.strictEqual(metrics[0].label, '严重+高危问题')
 assert.strictEqual(metrics[0].value, 1548)
 assert.strictEqual(metrics[0].emphasis, true)
 assert.strictEqual(metrics[1].label, '总问题数')
+
+assert.strictEqual(getEnvironmentPosture({total: 0}, {status:'暂无数据'}).label, '待核实')
+assert.strictEqual(getEnvironmentPosture({total: 0}, {status:'扫描中'}).label, '检测中')
+assert.strictEqual(getEnvironmentPosture({total: 0}, {status:'已完成'}).label, '未发现已知风险')
