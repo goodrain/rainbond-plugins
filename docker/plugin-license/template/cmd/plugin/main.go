@@ -33,6 +33,7 @@ var (
 func main() {
 	var (
 		addr         = flag.String("addr", DefaultAddr, "HTTP listen address")
+		backendURL   = flag.String("backend-url", DefaultBackendURL, "Fixed backend origin for API and Grafana routes")
 		kubeconfig   = flag.String("kubeconfig", "", "Path to kubeconfig (uses in-cluster config if empty)")
 		publicKeyPEM = flag.String("public-key", "", "Path to RSA public key PEM file")
 		logLevel     = flag.String("log-level", "info", "Log level (debug, info, warn, error)")
@@ -69,6 +70,9 @@ func main() {
 	}
 
 	if *check {
+		if _, err := server.New(server.Config{BackendURL: *backendURL}); err != nil {
+			logger.Fatal("Invalid plugin backend origin")
+		}
 		js, err := staticFiles.ReadFile("static/main.js")
 		if err != nil || len(js) == 0 {
 			logger.Fatal("Embedded static/main.js is missing or empty")
@@ -123,12 +127,17 @@ func main() {
 	checker.StartPeriodicCheck(ctx, time.Duration(RecheckInterval)*time.Minute)
 
 	// HTTP server
-	srv := server.New(server.Config{
-		Addr:     *addr,
-		Checker:  checker,
-		StaticFS: staticFiles,
-		Logger:   logger,
+	srv, err := server.New(server.Config{
+		Addr:       *addr,
+		BackendURL: *backendURL,
+		Checker:    checker,
+		StaticFS:   staticFiles,
+		Logger:     logger,
 	})
+
+	if err != nil {
+		logger.Fatal("Invalid plugin backend origin")
+	}
 
 	go func() {
 		if err := srv.Start(); err != nil {

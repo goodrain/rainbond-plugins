@@ -6,6 +6,9 @@ package main
 //	go build -ldflags "-X main.PluginID=rainbond-enterprise-logs" ./cmd/plugin
 var PluginID = "rainbond-plugin-template"
 
+// DefaultBackendURL is the optional fixed API upstream supplied by the frontend catalog.
+var DefaultBackendURL = ""
+
 // Plugin configuration. Modify these values for your plugin.
 const (
 	// DefaultAddr is the default HTTP listen address.

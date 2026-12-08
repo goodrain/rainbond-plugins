@@ -13,10 +13,10 @@ RUN go mod download
 
 COPY template/ ./
 COPY main.js cmd/plugin/static/main.js
-COPY plugin-id version ./
+COPY plugin-id version backend-url ./
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
-    -ldflags "-s -w -X main.PluginID=$(cat plugin-id) -X main.Version=$(cat version)" \
+RUN go vet ./... && go test ./... && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
+    -ldflags "-s -w -X main.PluginID=$(cat plugin-id) -X main.Version=$(cat version) -X main.DefaultBackendURL=$(cat backend-url)" \
     -o /out/plugin ./cmd/plugin
 
 FROM alpine:3.20
