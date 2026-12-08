@@ -178,6 +178,13 @@ def load_target(plugin):
         for role, service_id in components.items()
     ):
         raise RainbondError(f"staging target for {plugin} needs a components object mapping roles to service IDs")
+    if "staging_build_only_components" in target:
+        roles = target["staging_build_only_components"]
+        if (not isinstance(roles, list)
+                or any(not isinstance(role, str) or role not in components for role in roles)
+                or len(set(roles)) != len(roles)
+                or len({components[role] for role in roles}) != len(roles)):
+            raise RainbondError("staging_build_only_components must be unique component roles with unique service IDs")
     if "plugin_views" in target:
         views = target["plugin_views"]
         if (not isinstance(views, list) or
@@ -552,8 +559,8 @@ def verify_snapshot_resources(client, ctx, version_id, allowlist, expected=None,
             raise RainbondError("frozen snapshot resource content differs from the selected app resources")
 
 
-def snapshot_k8s_resources(client, ctx):
-    """Read the app's k8s resources through a throwaway snapshot share draft.
+def snapshot_share_info(client, ctx):
+    """Read canonical app resource and component specs through a share draft.
 
     rainbond_create_app_version_snapshot without share data serializes the
     raw k8s resource rows and fails with "Object of type datetime is not JSON
@@ -569,12 +576,166 @@ def snapshot_k8s_resources(client, ctx):
         info = client.call("rainbond_get_app_share_info", {
             "team_name": ctx["team_name"], "region_name": ctx["region_name"], "share_id": share_id,
         })
-        return parse_k8s_resources((info.get("share_info") or {}).get("share_k8s_resources") or [])
+        share_info = info.get("share_info") or {}
+        if not isinstance(share_info, dict):
+            raise RainbondError("snapshot share draft returned no source information")
+        return share_info
     finally:
         try:
             client.call("rainbond_giveup_app_share", {"team_name": ctx["team_name"], "share_id": share_id})
         except RainbondError as exc:
             log(f"warning: could not give up share draft {share_id}: {exc}")
+
+
+def snapshot_k8s_resources(client, ctx):
+    return parse_k8s_resources(snapshot_share_info(client, ctx).get("share_k8s_resources") or [])
+
+
+def build_only_components(target):
+    return {role: target["components"][role] for role in target.get("staging_build_only_components", [])}
+
+
+def verify_build_only_state(client, ctx, target, build_only, *, owners=None, expected_ids=None, closed=False):
+    """Read-only guard before writes and after real builds; never start/stop here."""
+    if set(build_only.values()) & set((owners or {}).values()):
+        raise RainbondError("build-only service IDs overlap ordinary release owners")
+    try:
+        components = client.call("rainbond_get_app_health_overview", ctx).get("components")
+    except Exception:
+        raise RainbondError("cannot verify build-only application membership and state") from None
+    if not isinstance(components, list) or not components:
+        raise RainbondError("build-only application health has no components")
+    health = {}
+    for item in components:
+        service_id = item.get("service_id") if isinstance(item, dict) else None
+        if not isinstance(service_id, str) or not service_id.strip() or service_id in health:
+            raise RainbondError("build-only application health has ambiguous component identities")
+        health[service_id] = item
+    if expected_ids is not None and set(health) != expected_ids:
+        raise RainbondError("build-only application component membership changed")
+    details = {}
+    for role, service_id in {**(owners or {}), **build_only}.items():
+        detail = read_release_component_detail(client, ctx, service_id)
+        expected_flag = role not in build_only
+        if (detail.get("service_id") != service_id or detail.get("app_id", ctx["app_id"]) != ctx["app_id"]
+                or detail.get("build_upgrade") is not expected_flag):
+            raise RainbondError("build-only mode requires verified component identity and boolean build_upgrade policy")
+        require_architecture(detail.get("arch"), target.get("arch", "amd64"), f"component {role}")
+        details[service_id] = detail
+        if role not in build_only:
+            continue
+        if (detail.get("service_source") not in {"docker_image", "docker_run", "docker_compose"}
+                or not isinstance(detail.get("image"), str) or not detail["image"].strip()):
+            raise RainbondError("build-only staging supports verified image-source components only")
+        item = health.get(service_id, {})
+        allowed = {"closed"} if closed else {"closed", "undeploy"}
+        if (not isinstance(item.get("status"), str) or item["status"].lower() not in allowed
+                or item.get("critical_blocker")):
+            raise RainbondError("build-only source component must remain CLOSED with no runtime blocker")
+        try:
+            pods = client.call("rainbond_get_component_pods", {**ctx, "service_id": service_id})
+        except Exception:
+            raise RainbondError("cannot verify absence of build-only source Pods") from None
+        if (not isinstance(pods, dict) or type(pods.get("total")) is not int
+                or pods["total"] != 0 or pods.get("items") != []):
+            raise RainbondError("build-only source component has Pods or unverifiable runtime state")
+    return set(health), details
+
+
+def build_only_event(client, ctx, service_id, deadline, sleep):
+    # is_deploy=True submits the real builder request. The saved False policy
+    # makes Console use action=deploy, which does not auto-start the workload.
+    result = client.call("rainbond_build_component", {**ctx, "service_id": service_id, "is_deploy": True})
+    if not isinstance(result, dict):
+        raise RainbondError("build-only component returned no build receipt")
+    event_id = result.get("event_id")
+    if (not isinstance(event_id, str) or not event_id.strip()
+            or type(result.get("app_id")) is not int or result["app_id"] != ctx["app_id"]
+            or result.get("service_id") != service_id
+            or result.get("built") is not True or result.get("is_deploy") is not True):
+        raise RainbondError("build-only component did not return a verified real build event")
+    while True:
+        result = client.call("rainbond_wait_for_build_completion", {
+            **ctx, "service_id": service_id, "event_id": event_id, "timeout": 120,
+        })
+        if (not isinstance(result, dict) or type(result.get("app_id")) is not int
+                or result["app_id"] != ctx["app_id"] or result.get("service_id") != service_id
+                or result.get("event_id") != event_id or not isinstance(result.get("status"), str)
+                or result["status"].lower() not in {"running", "success", "failure"}):
+            raise RainbondError("build-only completion event identity or status could not be verified")
+        if result["status"].lower() == "success":
+            return
+        if result["status"].lower() == "failure":
+            raise RainbondError("build-only source build failed; inspect its operation event")
+        if time.monotonic() >= deadline:
+            raise RainbondError("build-only source build did not finish in time")
+        sleep(5)
+
+
+SNAPSHOT_DELIVERY_FIELDS = frozenset({"service_image", "share_image", "share_type", "service_slug", "share_slug_path"})
+SNAPSHOT_SOURCE_POLICY_FIELDS = frozenset({"build_upgrade", "status", "is_deploy"})
+
+
+def snapshot_component_map(components, expected_ids):
+    if not isinstance(components, list) or any(not isinstance(item, dict) for item in components):
+        raise RainbondError("build-only snapshot source has no complete component list")
+    result = {}
+    for item in components:
+        service_id = item.get("service_id")
+        if (not isinstance(service_id, str) or not service_id.strip() or service_id in result
+                or SNAPSHOT_SOURCE_POLICY_FIELDS.intersection(item)):
+            raise RainbondError("build-only snapshot contains ambiguous identity or source runtime policy")
+        if any(not isinstance(item.get(field), str) or not item[field].strip()
+               for field in ("deploy_version", "image", "service_source", "extend_method")):
+            raise RainbondError("build-only snapshot component has no valid version, image or workload source")
+        result[service_id] = item
+    if set(result) != expected_ids:
+        raise RainbondError("build-only snapshot components do not cover the complete source application")
+    return result
+
+
+def build_only_source_specs(share_info, expected_ids, build_only, details):
+    source = snapshot_component_map(share_info.get("share_service_list"), expected_ids)
+    for service_id in build_only.values():
+        spec = source[service_id]
+        if any(spec.get(field) != details[service_id].get(field)
+               for field in ("image", "service_source", "extend_method")):
+            raise RainbondError("build-only source snapshot differs from the current component image and workload")
+        for field in ("service_env_map_list", "service_connect_info_map_list", "service_volume_map_list", "port_map_list", "probes"):
+            if not isinstance(spec.get(field), list):
+                raise RainbondError("build-only source snapshot lacks required runtime configuration")
+        if not isinstance(spec.get("cmd"), str) or not isinstance(spec.get("extend_method_map"), dict):
+            raise RainbondError("build-only source snapshot lacks command or workload configuration")
+        attrs = spec.get("component_k8s_attributes")
+        if (not isinstance(attrs, list) or not attrs or any(
+                not isinstance(attr, dict) or any(not isinstance(attr.get(field), str) or not attr[field].strip()
+                                                for field in ("name", "save_type", "attribute_value")) for attr in attrs)):
+            raise RainbondError("build-only source snapshot lacks complete Kubernetes attributes")
+    return source
+
+
+def verify_build_only_snapshot(client, ctx, version_id, source):
+    try:
+        detail = client.call("rainbond_get_app_version_snapshot_detail", {**ctx, "version_id": int(version_id)}).get("detail")
+        components = detail["template"]["apps"]
+    except Exception:
+        raise RainbondError("cannot verify frozen build-only snapshot components") from None
+    frozen = snapshot_component_map(components, set(source))
+    for service_id, spec in frozen.items():
+        image_info = spec.get("service_image")
+        delivered = image_info.get("image_url") if isinstance(image_info, dict) else None
+        if (not isinstance(delivered, str) or not delivered.strip()
+                or spec.get("share_image") != delivered or spec.get("share_type") != "image"
+                or spec.get("service_slug") or spec.get("share_slug_path")):
+            raise RainbondError("frozen build-only snapshot has no consistent successful image delivery")
+        def canonical(item):
+            try:
+                return json.dumps({key: value for key, value in item.items() if key not in SNAPSHOT_DELIVERY_FIELDS},
+                                  sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            except (ValueError, TypeError):
+                raise RainbondError("cannot verify build-only snapshot component semantics") from None
+        if canonical(spec) != canonical(source[service_id]):
+            raise RainbondError("frozen build-only snapshot component spec differs from its source")
 
 
 def normalize_components(images):
@@ -654,7 +815,12 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     owners.update({role: components[role] for role in redeploy})
     details = verify_component_architectures(client, ctx, target)
     verify_component_image_sources(client, ctx, owners, details)
-    owned_service_ids = set(owners.values())
+    build_only = build_only_components(target)
+    source_ids = None
+    if build_only:
+        source_ids, _ = verify_build_only_state(client, ctx, target, build_only, owners=owners)
+    # Exclude physical IDs, including any alternative role names for them.
+    owned_service_ids = set(owners.values()) | set(build_only.values())
     events = start_closed_dependencies(client, ctx, owned_service_ids, target.get("arch", "amd64"))
     for owner, service_id, name, image, component in env_updates:
         log(f"[{owner}] setting {name}={image} ({component} image)")
@@ -683,6 +849,16 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         log(f"[{role}] waiting for deployment event {event_id}")
         wait_for_event(client, ctx, service_id, event_id, deadline, sleep=sleep)
 
+    if build_only:
+        for role, service_id in build_only.items():
+            verify_build_only_state(client, ctx, target, build_only, owners=owners, expected_ids=source_ids)
+            log(f"[{role}] building source component without auto-upgrade; consumer readiness requires market validation")
+            build_only_event(client, ctx, service_id, deadline, sleep)
+        _, source_details = verify_build_only_state(client, ctx, target, build_only, owners=owners,
+                                                   expected_ids=source_ids, closed=True)
+        for role in build_only:
+            log(f"[{role}] real source build succeeded; source remains CLOSED with zero Pods")
+
     platform_plugin = target.get("platform_plugin_id") or plugin
     log(f"waiting for platform plugin {platform_plugin} to report RUNNING")
     plugin_state = wait_for_plugin(client, ctx["region_name"], platform_plugin, deadline, sleep=sleep)
@@ -690,14 +866,26 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
 
     wait_for_components(client, ctx, {role: service_id for role, service_id, _ in events}, deadline, sleep=sleep)
 
+    source_specs = None
+    source_info = None
+    if build_only:
+        _, source_details = verify_build_only_state(client, ctx, target, build_only, owners=owners,
+                                                   expected_ids=source_ids, closed=True)
+        source_info = snapshot_share_info(client, ctx)
+        source_specs = build_only_source_specs(source_info, source_ids, build_only, source_details)
     existing = find_snapshot(client, ctx, version, target.get("arch", "amd64"))
     allowlist = target.get("snapshot_resource_allowlist")
     if existing:
         if allowlist:
-            selected = select_snapshot_resources(snapshot_k8s_resources(client, ctx), allowlist)
+            resources = (parse_k8s_resources(source_info.get("share_k8s_resources") or []) if build_only
+                         else snapshot_k8s_resources(client, ctx))
+            selected = select_snapshot_resources(resources, allowlist)
             if normalize_metadata:
                 selected = normalize_snapshot_resources(selected)
             verify_snapshot_resources(client, ctx, existing, allowlist, selected, normalize_metadata=normalize_metadata)
+        if build_only:
+            verify_build_only_snapshot(client, ctx, existing, source_specs)
+            verify_build_only_state(client, ctx, target, build_only, owners=owners, expected_ids=source_ids, closed=True)
         # Re-run of the same tag: images are versioned, so the snapshot taken
         # the first time already describes this release.
         log(f"snapshot {version} already exists (id {existing}); reusing it")
@@ -714,7 +902,8 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         "version_alias": f"{plugin} {version}",
         "app_version_info": description,
     }
-    k8s_resources = snapshot_k8s_resources(client, ctx)
+    k8s_resources = (parse_k8s_resources(source_info.get("share_k8s_resources") or []) if build_only
+                     else snapshot_k8s_resources(client, ctx))
     if allowlist:
         k8s_resources = select_snapshot_resources(k8s_resources, allowlist)
         if normalize_metadata:
@@ -730,6 +919,9 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
     if allowlist:
         verify_snapshot_resources(client, ctx, version_id, allowlist, k8s_resources, normalize_metadata=normalize_metadata)
+    if build_only:
+        verify_build_only_snapshot(client, ctx, version_id, source_specs)
+        verify_build_only_state(client, ctx, target, build_only, owners=owners, expected_ids=source_ids, closed=True)
     if snapshot.get("created") is False:
         log("warning: template is unchanged since the previous snapshot; reusing it")
     return version_id
@@ -1098,6 +1290,12 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     if target.get("snapshot_resource_allowlist"):
         verify_snapshot_resources(client, ctx, snapshot["version_id"], target["snapshot_resource_allowlist"],
                                   normalize_metadata=normalize_metadata)
+    build_only = build_only_components(target)
+    if build_only:
+        source_ids, details = verify_build_only_state(client, ctx, target, build_only, closed=True)
+        source = build_only_source_specs(snapshot_share_info(client, ctx), source_ids, build_only, details)
+        verify_build_only_snapshot(client, ctx, snapshot["version_id"], source)
+        verify_build_only_state(client, ctx, target, build_only, expected_ids=source_ids, closed=True)
     market = target.get("market") or {}
     missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
     if missing:
