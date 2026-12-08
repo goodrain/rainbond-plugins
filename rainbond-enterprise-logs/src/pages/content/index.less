@@ -648,9 +648,8 @@
   left: 0;
   width: 100%;
   display: grid;
-  grid-template-columns: max-content max-content minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 6px;
   padding: 2px 18px;
   box-sizing: border-box;
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
@@ -664,35 +663,6 @@
 .logLine:hover {
   background-color: rgba(255, 255, 255, 0.14);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
-}
-
-.logTime {
-  color: var(--rbd-text-color-secondary);
-  line-height: 20px;
-  white-space: nowrap;
-}
-
-.logLevel {
-  font-weight: 700;
-  line-height: 20px;
-  white-space: nowrap;
-  width: 50px;
-}
-
-.levelINFO {
-  color: var(--rbd-success-status);
-}
-
-.levelWARN {
-  color: var(--rbd-warning-status);
-}
-
-.levelDEBUG {
-  color: var(--rbd-processing-status);
-}
-
-.levelERROR {
-  color: var(--rbd-error-status);
 }
 
 .logMessage {

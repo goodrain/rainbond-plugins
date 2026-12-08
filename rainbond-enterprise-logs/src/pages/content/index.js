@@ -210,7 +210,7 @@ const normalizeOptions = payload => {
 }
 
 const normalizeLogLevel = labels => {
-  const rawLevel = labels?.level || labels?.detected_level || 'INFO'
+  const rawLevel = labels?.level || labels?.detected_level || ''
   return String(rawLevel).toUpperCase()
 }
 
@@ -237,18 +237,22 @@ const normalizeLogFrames = frames => {
       const timestamp = timeIndex > -1 ? Number(values[timeIndex]?.[rowIndex] || 0) : 0
       const tsNs = tsNsIndex > -1 ? values[tsNsIndex]?.[rowIndex] || '' : ''
       const id = idIndex > -1 ? values[idIndex]?.[rowIndex] || `${timestamp}-${rowIndex}` : `${timestamp}-${rowIndex}`
+      const time = timestamp ? dayjs(timestamp).format('YYYY-MM-DD HH:mm:ss.SSS') : '-'
+      const logMessage = lineIndex > -1 ? values[lineIndex]?.[rowIndex] || '' : ''
 
       lines.push({
         id,
         tsNs,
         timestamp,
-        time: timestamp ? dayjs(timestamp).format('YYYY-MM-DD HH:mm:ss.SSS') : '-',
+        time,
         level: normalizeLogLevel(labels),
-        message: lineIndex > -1 ? values[lineIndex]?.[rowIndex] || '' : '',
+        message: logMessage,
         labels,
-        tooltipText: Object.keys(labels || {}).length
-          ? `${values[lineIndex]?.[rowIndex] || ''}\n${Object.entries(labels).map(([key, value]) => `${key}: ${value}`).join('\n')}`
-          : values[lineIndex]?.[rowIndex] || '',
+        tooltipText: [
+          logMessage,
+          time,
+          ...Object.entries(labels).map(([key, value]) => `${key}: ${value}`),
+        ].join('\n'),
       })
     }
   })
@@ -1418,10 +1422,10 @@ export default class Index extends Component {
     }
 
     const content = logItems
-      .map(item => `${item.time} [${item.level}] ${item.message || ''}`)
-      .join('\r\n')
+      .map(item => item.message || '')
+      .join('\n')
 
-    const blob = new Blob([`\uFEFF${content}`], {
+    const blob = new Blob([content], {
       type: 'text/plain;charset=utf-8',
     })
     const downloadUrl = window.URL.createObjectURL(blob)
