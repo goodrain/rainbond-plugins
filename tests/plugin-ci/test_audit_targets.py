@@ -177,5 +177,151 @@ class AuditTargetsTests(unittest.TestCase):
         self.assertEqual(audit.vm_bootstrap_contract(client, {}, "9.0")["reason"], "matching_snapshot_missing")
 
 
+class CleanupReadbackAuditTests(unittest.TestCase):
+    enterprise = '9611b20f6780f84365835b79d61edc5a'
+    sku = 'faf8ec89d0084572805070961a3a16eb'
+
+    def base_target(self):
+        return {**target('amd64'), 'enterprise_id': self.enterprise,
+                'require_cleanup_export_validation': True,
+                'market': {**target('amd64')['market'], 'store_app_id': self.sku}}
+
+    def probe(self, response=None, error=None):
+        from unittest.mock import Mock
+        client = Mock()
+        if error is not None:
+            client.call.side_effect = error
+        else:
+            client.call.return_value = response
+        report = audit.cleanup_export_readback_audit(client, self.base_target())
+        client.call.assert_called_once_with('rainbond_query_app_model_versions', {
+            'enterprise_id': self.enterprise, 'source': 'local', 'app_model_id': self.sku,
+            'page': 1, 'page_size': 100})
+        return report
+
+    def test_success_exposes_only_parent_and_row_count_not_prepared_evidence(self):
+        response = {'enterprise_id': self.enterprise, 'source': 'local',
+                    'app_model': {'app_id': self.sku, 'private': 'secret-marker'},
+                    'items': [{'app_template': 'secret-marker', 'version': 'secret-marker'}]}
+        self.assertEqual(self.probe(response), {'read_available': True, 'parent_exists': True, 'row_count': 1})
+        response['items'] = []
+        self.assertEqual(self.probe(response)['row_count'], 0)
+
+    def test_exact_known_domain_messages_are_classified_without_exposing_bodies(self):
+        cases = [('未找到该应用', 'parent_model_missing'), ('invalid enterprise_id', 'invalid_enterprise_id'),
+                 ('invalid app_model_id', 'invalid_app_model_id'), ('invalid source', 'invalid_source'),
+                 ('invalid pagination', 'invalid_pagination')]
+        for message, expected in cases:
+            error = audit.RainbondError('rainbond_query_app_model_versions: ' + json.dumps({
+                'status_code': 400, 'error_code': 400, 'msg': message, 'details': 'secret-marker'}), status_code=400)
+            with self.subTest(expected=expected):
+                report = self.probe(error=error)
+                self.assertEqual(report['classification'], expected)
+                self.assertEqual(report['status_code'], 400)
+                self.assertEqual(report['domain_error_code'], 400)
+                self.assertEqual(report['status_source'], 'tool')
+                self.assertNotIn('secret-marker', json.dumps(report))
+
+    def test_transport_and_jsonrpc_failures_keep_only_safe_codes(self):
+        for body, status, classification, domain in (
+                ({'code': 400, 'msg': '未找到该应用', 'private': 'secret-marker'}, 400, 'parent_model_missing', 400),
+                ({'detail': 'Invalid JSON-RPC payload.', 'private': 'secret-marker'}, 400, 'rpc_payload_invalid', None),
+                ({'detail': 'Mcp-Session-Id header is required.'}, 400, 'mcp_session_required', None),
+                ({'code': 403, 'msg': 'secret-marker'}, 403, 'permission_denied', 403)):
+            error = audit.RainbondError('rainbond_query_app_model_versions: HTTP ' + str(status) + ': ' + json.dumps(body), status_code=status)
+            report = self.probe(error=error)
+            self.assertEqual(report['classification'], classification)
+            self.assertEqual(report['status_source'], 'http')
+            self.assertEqual(report['domain_error_code'], domain)
+            self.assertNotIn('secret-marker', json.dumps(report))
+        error = audit.RainbondError("rainbond_query_app_model_versions: {'code': -32602, 'message': 'secret-marker'}")
+        report = self.probe(error=error)
+        self.assertEqual(report['classification'], 'rpc_parameters_invalid')
+        self.assertEqual(report['rpc_error_code'], -32602)
+        self.assertNotIn('secret-marker', json.dumps(report))
+
+    def test_actual_mcp_error_bodies_do_not_escape_the_audit(self):
+        import contextlib
+        import io
+        import urllib.error
+        from unittest.mock import Mock
+        from test_rainbond_release import FakeServer, ToolError
+        tool_error = ToolError(400, False)
+        tool_error.data.update(error_code=400, msg='未找到该应用', private='secret-marker')
+        http_error = urllib.error.HTTPError('http://publisher', 400, 'secret-marker', {}, io.BytesIO(
+            json.dumps({'code': 400, 'msg': '未找到该应用', 'private': 'secret-marker'}).encode()))
+        for opener, origin in ((FakeServer({'rainbond_query_app_model_versions': tool_error}), 'tool'),
+                               (Mock(side_effect=http_error), 'http')):
+            client = audit.McpClient('http://publisher', 'unused', opener=opener)
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output), contextlib.redirect_stdout(output):
+                report = audit.cleanup_export_readback_audit(client, self.base_target())
+            self.assertEqual(report['classification'], 'parent_model_missing')
+            self.assertEqual(report['status_source'], origin)
+            self.assertNotIn('secret-marker', json.dumps(report) + output.getvalue())
+        http_error.close()
+
+    def test_unknown_malformed_or_truncated_errors_never_guess_missing_parent(self):
+        for text in ('secret-marker',
+                     'rainbond_query_app_model_versions: {"status_code":400,"error_code":400,"msg":"secret-marker"}',
+                     'rainbond_query_app_model_versions: {"status_code":400,"msg":"未找到该应用 secret-marker"}',
+                     'rainbond_query_app_model_versions: {"error_code":400,"msg":"未找到该应用",',
+                     'rainbond_query_app_model_versions: HTTP 400: secret-marker',
+                     'rainbond_query_app_model_versions: {"error_code":"secret-marker"}',
+                     'rainbond_query_app_model_versions: HTTP 400: {"detail":{"private":"secret-marker"}}',
+                     'rainbond_query_app_model_versions: {"status_code":400,"error_code":400,"msg":"secret-marker","msg":"未找到该应用"}'):
+            report = self.probe(error=audit.RainbondError(text, status_code=400))
+            self.assertEqual(report['classification'], 'unknown')
+            self.assertNotIn('secret-marker', json.dumps(report))
+
+    def test_conflicting_or_unrecognized_domain_codes_are_unknown(self):
+        for prefix, body in (
+                ('HTTP 400: ', {'status_code': 403, 'error_code': 400, 'msg': '未找到该应用'}),
+                ('', {'status_code': 400, 'error_code': 400, 'code': 403, 'msg': '未找到该应用'}),
+                ('', {'status_code': 400, 'error_code': 10411, 'msg': '未找到该应用'})):
+            error = audit.RainbondError('rainbond_query_app_model_versions: ' + prefix + json.dumps(body), status_code=400)
+            self.assertEqual(self.probe(error=error)['classification'], 'unknown')
+
+    def test_malformed_success_remains_unavailable_without_retaining_data(self):
+        for response in (None, {}, {'items': []}, {'app_model': None, 'items': []},
+                         {'enterprise_id': self.enterprise, 'source': 'local',
+                          'app_model': {'app_id': 'secret-marker'}, 'items': []}):
+            report = self.probe(response)
+            self.assertFalse(report['read_available'])
+            self.assertEqual(report['classification'], 'response_invalid')
+            self.assertNotIn('secret-marker', json.dumps(report))
+
+    def test_probe_is_base_opt_in_only_and_audit_never_logs_private_error(self):
+        import contextlib
+        import io
+        for plugin, enabled, expected_calls in (('rainbond-enterprise-base', True, 1),
+                                                ('rainbond-enterprise-base', False, 0),
+                                                ('rainbond-enterprise-logs', True, 0)):
+            config = {**self.base_target(), 'require_cleanup_export_validation': enabled}
+            client = Client()
+            error = audit.RainbondError('rainbond_query_app_model_versions: ' + json.dumps({
+                'status_code': 400, 'error_code': 400, 'msg': '未找到该应用', 'details': 'secret-marker'}), status_code=400)
+            original_call = client.call
+            def call(name, args):
+                if name == 'rainbond_query_app_model_versions':
+                    client.calls.append((name, args))
+                    raise error
+                return original_call(name, args)
+            client.call = call
+            output = io.StringIO()
+            with patch.object(audit, 'resolve_market_name', return_value='Market'), \
+                    patch.object(audit, 'market_versions', return_value=['4.0.4']), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                report = audit.audit_targets(client, {plugin: config}, [plugin], 'amd64')
+            self.assertEqual(len([name for name, _ in client.calls if name == 'rainbond_query_app_model_versions']), expected_calls)
+            self.assertNotIn('secret-marker', json.dumps(report) + output.getvalue())
+            self.assertTrue(all(name in {'rainbond_query_app_model_versions', 'rainbond_list_platform_plugins',
+                                        'rainbond_get_app_health_overview', 'rainbond_get_component_build_source'}
+                                for name, _ in client.calls))
+            if expected_calls:
+                self.assertEqual(report['plugins'][0]['cleanup_export_readback']['classification'], 'parent_model_missing')
+                self.assertEqual(report['plugins'][0]['status'], 'review_required')
+
+
 if __name__ == "__main__":
     unittest.main()
