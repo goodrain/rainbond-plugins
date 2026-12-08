@@ -50,7 +50,9 @@ def frozen_template():
                               {'name': 'business', 'kind': 'ConfigMap',
                                'content': 'kind: ConfigMap\nmetadata:\n  name: business\ndata:\n  mode: preserved\n'}],
             'plugins': [], 'ingress_http_routes': [], 'app_config_groups': [],
-            'annotations': {'business.example/mode': 'preserve'}}
+            'annotations': {'business.example/mode': 'preserve'},
+            'snapshot_id': 'private-restore-snapshot',
+            'source_component_groups': [{'ID': 17, 'group_key': 'installed-model', 'group_version': '4.0.4'}]}
 
 
 def prepared_template():
@@ -102,6 +104,48 @@ class CleanupExportGuardTests(unittest.TestCase):
         client.call.assert_called_once_with('rainbond_query_app_model_versions', {
             'enterprise_id': ENTERPRISE, 'source': 'local', 'app_model_id': 'base-sku', 'page': 1, 'page_size': 100})
 
+    def test_real_snapshot_provenance_is_retained_by_publish(self):
+        self.verify()
+        for key in ('snapshot_id', 'source_component_groups'):
+            for drop in (False, True):
+                with self.subTest(key=key, drop=drop):
+                    response, template = result(), prepared_template()
+                    if drop:
+                        del template[key]
+                    else:
+                        template[key] = 'private-marker-mutated'
+                    response['items'][0]['app_template'] = json.dumps(template)
+                    with self.assertRaisesRegex(release.RainbondError, r'UNVERIFIED \[runtime\]'):
+                        self.verify(response)
+
+    def test_failure_codes_are_static_and_do_not_expose_private_values(self):
+        cases = []
+        response = result()
+        response['items'][0]['record_id'] = 72
+        cases.append(('readback_identity', response))
+        response = result()
+        response['items'][0]['app_template'] = '{"private-template-fragment":'
+        cases.append(('readback_format', response))
+        for code, mutate in (
+                ('protocol', lambda t: t['platform_plugin'].update(cleanup_installation_protocol='private-protocol-value')),
+                ('runtime', lambda t: t['apps'][0]['service_env_map_list'][0].update(attr_value='private-env-value')),
+                ('runtime', lambda t: t['apps'][0]['component_k8s_attributes'][0].update(attribute_value='private-args-value')),
+                ('runtime', lambda t: t['apps'][0]['component_k8s_attributes'][1].update(attribute_value='private-attr-fragment: [broken')),
+                ('resources', lambda t: t['k8s_resources'][0].update(content='private-resource-fragment: [broken')),
+                ('resources', lambda t: t['k8s_resources'][0].update(content='kind: ConfigMap\nmetadata:\n  name: business\ndata:\n  mode: private-resource-value\n'))):
+            response, template = result(), prepared_template()
+            mutate(template)
+            response['items'][0]['app_template'] = json.dumps(template)
+            cases.append((code, response))
+        for code, response in cases:
+            with self.subTest(code=code):
+                output = io.StringIO()
+                with redirect_stderr(output), self.assertRaises(release.RainbondError) as caught:
+                    self.verify(response)
+                self.assertEqual(str(caught.exception),
+                                 f'cleanup prepared export UNVERIFIED [{code}]; complete is blocked')
+                self.assertNotIn('private-', output.getvalue() + str(caught.exception))
+
     def test_missing_wrong_and_old_bindings_are_unverified(self):
         for field, bad in (('record_id', 72), ('version', '4.0.4'), ('app_id', 'other'), ('group_id', 119),
                            ('share_team', 'tenant-uuid'), ('enterprise_id', 'other'), ('source', 'cloud'),
@@ -151,8 +195,11 @@ class CleanupExportGuardTests(unittest.TestCase):
                     with self.assertRaisesRegex(release.RainbondError, f'HTTP {status}') as caught:
                         release.verify_cleanup_prepared_export(client, TARGET, '4.0.5', 73, frozen_template(), CONFIG)
                     self.assertEqual(caught.exception.status_code, status)
+                    self.assertIn('UNVERIFIED [readback_read]', str(caught.exception))
                     self.assertNotIn('secret-marker', str(caught.exception))
                     self.assertNotIn('private-error', str(caught.exception))
+                    if isinstance(answer, urllib.error.HTTPError):
+                        answer.close()
 
     def test_protocol_metadata_architecture_identity_and_runtime_are_required(self):
         changes = [
@@ -217,7 +264,7 @@ class CleanupExportGuardTests(unittest.TestCase):
         for case in cases:
             client = mock.Mock()
             client.call.return_value = case
-            with self.assertRaisesRegex(release.RainbondError, 'UNVERIFIED'):
+            with self.assertRaisesRegex(release.RainbondError, r'UNVERIFIED \[baseline_identity\]'):
                 release.cleanup_source_snapshot(client, TARGET, ctx, snapshot, '4.0.5')
             self.assertEqual(client.call.call_count, 1)
         source = frozen_template()

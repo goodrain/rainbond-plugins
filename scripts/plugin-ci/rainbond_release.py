@@ -1027,10 +1027,12 @@ def verify_market_plugin(client, ctx, plugin_id, version, deadline, sleep=time.s
         sleep(min(10, remaining))
 
 
-def cleanup_validation_error(phase, exc):
+def cleanup_validation_error(phase, exc, default_code):
+    from cleanup_export_guard import CleanupExportValidationError
+    code = exc.code if isinstance(exc, CleanupExportValidationError) else default_code
     status = safe_http_status(getattr(exc, "status_code", None))
     classification = f" (HTTP {status})" if status else ""
-    return RainbondError(f"cleanup {phase} UNVERIFIED{classification}; complete is blocked", status_code=status)
+    return RainbondError(f"cleanup {phase} UNVERIFIED [{code}]{classification}; complete is blocked", status_code=status)
 
 
 def cleanup_source_snapshot(client, target, ctx, snapshot, version):
@@ -1040,16 +1042,16 @@ def cleanup_source_snapshot(client, target, ctx, snapshot, version):
         response = client.call("rainbond_get_app_version_snapshot_detail", {
             **ctx, "version_id": int(snapshot["version_id"]),
         })
-        require(isinstance(response, dict) and str(response.get("app_id")) == str(target["app_id"]))
+        require(isinstance(response, dict) and str(response.get("app_id")) == str(target["app_id"]), "baseline_identity")
         detail = response.get("detail")
         require(isinstance(detail, dict) and str(detail.get("version_id")) == str(snapshot["version_id"])
-                and detail.get("version") == version and snapshot.get("version") == version)
+                and detail.get("version") == version and snapshot.get("version") == version, "baseline_identity")
         source = detail.get("template")
         require(isinstance(source, dict) and source.get("group_version") == version
-                and source.get("group_key") == snapshot.get("app_model_id"))
+                and source.get("group_key") == snapshot.get("app_model_id"), "baseline_identity")
         return source
     except Exception as exc:
-        raise cleanup_validation_error("frozen runtime baseline", exc) from None
+        raise cleanup_validation_error("frozen runtime baseline", exc, "baseline_identity") from None
 
 
 def verify_cleanup_prepared_export(client, target, version, share_id, source, config):
@@ -1067,7 +1069,7 @@ def verify_cleanup_prepared_export(client, target, version, share_id, source, co
         # Do not expose tool errors, templates, env, args, registry credentials,
         # or YAML/JSON parse excerpts. Missing/filtered rows do not prove a
         # missing Console hook. Never fall back, replay submit or repair models.
-        raise cleanup_validation_error("prepared export", exc) from None
+        raise cleanup_validation_error("prepared export", exc, "readback_read") from None
     log("cleanup prepared export verified for the current share record")
 
 
