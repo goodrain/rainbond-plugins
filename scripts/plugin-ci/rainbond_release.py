@@ -54,10 +54,17 @@ TERMINAL_FAIL = "failure"
 TRANSIENT_HTTP_STATUSES = {502, 503, 504}
 
 
+def safe_http_status(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    return int(value) if str(value).isdigit() and 100 <= int(value) <= 599 else None
+
+
 class RainbondError(RuntimeError):
-    def __init__(self, message, *, retryable=False):
+    def __init__(self, message, *, retryable=False, status_code=None):
         super().__init__(message)
         self.retryable = retryable
+        self.status_code = safe_http_status(status_code)
 
 
 class McpClient:
@@ -100,7 +107,7 @@ class McpClient:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:500]
             raise RainbondError(f"{tool}: HTTP {exc.code}: {detail}",
-                                retryable=exc.code in TRANSIENT_HTTP_STATUSES) from None
+                                retryable=exc.code in TRANSIENT_HTTP_STATUSES, status_code=exc.code) from None
         except urllib.error.URLError as exc:
             raise RainbondError(f"{tool}: cannot reach {self.endpoint}: {exc.reason}",
                                 retryable=isinstance(exc.reason, (TimeoutError, ConnectionError))) from None
@@ -124,7 +131,8 @@ class McpClient:
                          and str(data.get("status_code")) in {str(code) for code in TRANSIENT_HTTP_STATUSES}
                          and isinstance(details, dict) and details.get("retryable") is True)
             # Calls are never replayed here: a failed write may already have applied.
-            raise RainbondError(f"{tool}: {json.dumps(data, ensure_ascii=False)[:500]}", retryable=retryable)
+            raise RainbondError(f"{tool}: {json.dumps(data, ensure_ascii=False)[:500]}", retryable=retryable,
+                                status_code=data.get("status_code") if isinstance(data, dict) else None)
         return data
 
 
@@ -203,6 +211,15 @@ def load_target(plugin):
             raise RainbondError(f"staging target for {plugin} needs a boolean snapshot_resource_normalize_metadata")
         if normalize and not target.get("snapshot_resource_allowlist"):
             raise RainbondError("snapshot_resource_normalize_metadata requires snapshot_resource_allowlist")
+    if "require_cleanup_export_validation" in target and not isinstance(target["require_cleanup_export_validation"], bool):
+        raise RainbondError("require_cleanup_export_validation must be a boolean")
+    if target.get("require_cleanup_export_validation"):
+        if (plugin != "rainbond-enterprise-base" or target.get("platform_plugin_id", plugin) != plugin
+                or architecture != "amd64" or not components.get("frontend")
+                or len(set(components.values())) != 1 or target.get("plugin_views") != []
+                or not isinstance(target.get("enterprise_id"), str)
+                or not re.fullmatch(r"[0-9a-f]{32}", target["enterprise_id"])):
+            raise RainbondError("cleanup export validation requires a single-component amd64 Base target, plugin_views=[] and enterprise_id")
     return target
 
 
@@ -1010,6 +1027,52 @@ def verify_market_plugin(client, ctx, plugin_id, version, deadline, sleep=time.s
         sleep(min(10, remaining))
 
 
+def cleanup_validation_error(phase, exc, default_code):
+    from cleanup_export_guard import CleanupExportValidationError
+    code = exc.code if isinstance(exc, CleanupExportValidationError) else default_code
+    status = safe_http_status(getattr(exc, "status_code", None))
+    classification = f" (HTTP {status})" if status else ""
+    return RainbondError(f"cleanup {phase} UNVERIFIED [{code}]{classification}; complete is blocked", status_code=status)
+
+
+def cleanup_source_snapshot(client, target, ctx, snapshot, version):
+    """Read the frozen runtime baseline without treating it as export evidence."""
+    try:
+        from cleanup_export_guard import require
+        response = client.call("rainbond_get_app_version_snapshot_detail", {
+            **ctx, "version_id": int(snapshot["version_id"]),
+        })
+        require(isinstance(response, dict) and str(response.get("app_id")) == str(target["app_id"]), "baseline_identity")
+        detail = response.get("detail")
+        require(isinstance(detail, dict) and str(detail.get("version_id")) == str(snapshot["version_id"])
+                and detail.get("version") == version and snapshot.get("version") == version, "baseline_identity")
+        source = detail.get("template")
+        require(isinstance(source, dict) and source.get("group_version") == version
+                and source.get("group_key") == snapshot.get("app_model_id"), "baseline_identity")
+        return source
+    except Exception as exc:
+        raise cleanup_validation_error("frozen runtime baseline", exc, "baseline_identity") from None
+
+
+def verify_cleanup_prepared_export(client, target, version, share_id, source, config):
+    """Only this exact current share's processed export can authorize complete."""
+    try:
+        from cleanup_export_guard import verify_prepared_result
+        yaml, loader = snapshot_yaml()
+        result = client.call("rainbond_query_app_model_versions", {
+            "enterprise_id": target["enterprise_id"], "source": "local",
+            "app_model_id": target["market"]["store_app_id"], "page": 1, "page_size": 100,
+        })
+        verify_prepared_result(result, target, version, share_id, source, config,
+                               lambda raw: yaml.load(raw, Loader=loader))
+    except Exception as exc:
+        # Do not expose tool errors, templates, env, args, registry credentials,
+        # or YAML/JSON parse excerpts. Missing/filtered rows do not prove a
+        # missing Console hook. Never fall back, replay submit or repair models.
+        raise cleanup_validation_error("prepared export", exc, "readback_read") from None
+    log("cleanup prepared export verified for the current share record")
+
+
 def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.sleep, repair_metadata=False):
     """Publish a staging snapshot through the console's normal publish flow.
 
@@ -1020,7 +1083,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     """
     target = load_target(plugin)
     normalize_metadata = target.get("snapshot_resource_normalize_metadata", False)
-    if normalize_metadata:
+    cleanup_validation = target.get("require_cleanup_export_validation", False)
+    if normalize_metadata or cleanup_validation:
         snapshot_yaml()
     ctx = staging_context(target)
     deadline = time.monotonic() + timeout
@@ -1047,6 +1111,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     else:
         check_version(client, plugin, version)
     platform_config = platform_plugin_config(client, plugin, target, ctx)
+    source = cleanup_source_snapshot(client, target, ctx, snapshot, version) if cleanup_validation else None
     scope_target = {"store_id": market_name}
     description = snapshot.get("app_version_info") or f"{plugin} {version}"
     # ShareRecord.share_app_version_info is limited to 255 characters, whereas
@@ -1086,6 +1151,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
                 **platform_config,
             },
         })
+        if cleanup_validation:
+            verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config)
         wait_for_share_events(client, ctx, share_id, deadline, sleep=sleep)
         result = client.call("rainbond_complete_app_share", {
             "team_name": ctx["team_name"],
@@ -1103,7 +1170,10 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             try:
                 client.call("rainbond_giveup_app_share", {"team_name": ctx["team_name"], "share_id": share_id})
             except RainbondError as exc:
-                log(f"warning: could not give up share record {share_id}: {exc}")
+                if cleanup_validation:
+                    log("warning: could not give up the uncompleted cleanup share record")
+                else:
+                    log(f"warning: could not give up share record {share_id}: {exc}")
 
 
 def write_output(name, value):
