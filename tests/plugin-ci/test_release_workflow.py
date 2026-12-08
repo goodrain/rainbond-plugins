@@ -40,6 +40,49 @@ def manifest(*architectures):
                           for arch in architectures]}
 
 
+class ReleaseDependenciesTest(unittest.TestCase):
+    def job(self, workflow, name):
+        match = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-z][a-z_-]*:|\Z)",
+                          workflow, re.M | re.S)
+        self.assertIsNotNone(match, f"workflow job not found: {name}")
+        return match.group(1)
+
+    def test_yaml_parser_requirement_is_version_and_wheel_hash_locked(self):
+        requirements = (ROOT / "scripts/plugin-ci/requirements.txt").read_text()
+        self.assertRegex(requirements, r"(?m)^PyYAML==6\.0\.3 \\$")
+        self.assertIn("--only-binary=:all:", requirements)
+        hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", requirements)
+        self.assertTrue(hashes, "the parser must have verified distribution hashes")
+        self.assertEqual(len(hashes), len(set(hashes)))
+        dependencies = re.findall(r"(?m)^([A-Za-z][A-Za-z0-9_-]*)==", requirements)
+        self.assertEqual(dependencies, ["PyYAML"])
+
+    def test_staging_and_publish_install_locked_parser_before_writes(self):
+        workflow = WORKFLOW.read_text()
+        install = ("python3 -m pip install --disable-pip-version-check --require-hashes "
+                   "-r scripts/plugin-ci/requirements.txt")
+        for job, write_step in (("staging", "Deploy to staging Rainbond and snapshot"),
+                                ("publish", "Publish snapshot to the app market")):
+            with self.subTest(job=job):
+                block = self.job(workflow, job)
+                self.assertIn(install, block)
+                self.assertLess(block.index("actions/setup-python@v5"), block.index(install))
+                self.assertIn('python-version: "3.12"', block)
+                self.assertLess(block.index(install), block.index(write_step))
+        for job in ("resolve", "audit"):
+            self.assertNotIn("pip install", self.job(workflow, job))
+
+    def test_pr_infra_tests_use_the_same_locked_parser(self):
+        workflow = (ROOT / ".github/workflows/plugin-pr-check.yml").read_text()
+        block = self.job(workflow, "infra")
+        install = ("python3 -m pip install --disable-pip-version-check --require-hashes "
+                   "-r scripts/plugin-ci/requirements.txt")
+        self.assertIn(install, block)
+        self.assertLess(block.index("actions/setup-python@v5"), block.index(install))
+        self.assertIn('python-version: "3.12"', block)
+        self.assertLess(block.index(install), block.index("python3 -m unittest discover"))
+
+
 class PublicationGateTest(unittest.TestCase):
     def test_build_runs_image_gates_but_skips_staging_and_publication(self):
         workflow = WORKFLOW.read_text()
