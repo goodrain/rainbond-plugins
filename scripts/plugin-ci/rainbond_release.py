@@ -2,7 +2,8 @@
 """Deploy a plugin release to the staging Rainbond and publish its template.
 
 Talks to the Rainbond console MCP endpoint (POST <url>/console/mcp/query,
-JSON-RPC "tools/call") with an MCP-scoped JWT. Standard library only.
+JSON-RPC "tools/call") with an MCP-scoped JWT. Optional portable resource
+packaging lazily loads the pinned PyYAML dependency; other commands use stdlib.
 
 Environment:
   RAINBOND_URL            staging console base URL, e.g. http://host:7071
@@ -196,6 +197,12 @@ def load_target(plugin):
             if identity in seen:
                 raise RainbondError(message)
             seen.add(identity)
+    if "snapshot_resource_normalize_metadata" in target:
+        normalize = target["snapshot_resource_normalize_metadata"]
+        if not isinstance(normalize, bool):
+            raise RainbondError(f"staging target for {plugin} needs a boolean snapshot_resource_normalize_metadata")
+        if normalize and not target.get("snapshot_resource_allowlist"):
+            raise RainbondError("snapshot_resource_normalize_metadata requires snapshot_resource_allowlist")
     return target
 
 
@@ -403,7 +410,107 @@ def select_snapshot_resources(resources, allowlist, *, exact=False):
     return selected
 
 
-def verify_snapshot_resources(client, ctx, version_id, allowlist, expected=None):
+# Only root object metadata is changed. Labels, functional annotations, ownership,
+# finalizers, data and nested workload metadata retain their original semantics.
+SNAPSHOT_GENERATED_METADATA = frozenset({
+    "namespace", "uid", "resourceVersion", "generation", "creationTimestamp",
+    "deletionTimestamp", "deletionGracePeriodSeconds", "managedFields", "selfLink",
+})
+LAST_APPLIED_ANNOTATION = "kubectl.kubernetes.io/last-applied-configuration"
+
+
+def snapshot_yaml():
+    """Load the optional safe parser only for explicitly enabled targets."""
+    try:
+        import yaml
+    except ImportError:
+        raise RainbondError("portable snapshot resources require the pinned PyYAML dependency") from None
+
+    class SnapshotLoader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            # Aliases can couple metadata and payload objects. Reject ambiguous
+            # input rather than risk changing payload while removing metadata.
+            if self.check_event(yaml.AliasEvent):
+                raise yaml.YAMLError("snapshot resource aliases are not supported")
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            mapping = {}
+            for key_node, value_node in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if not isinstance(key, str) or key in mapping:
+                    raise yaml.YAMLError("snapshot resource keys must be unique strings")
+                mapping[key] = self.construct_object(value_node, deep=deep)
+            return mapping
+
+    return yaml, SnapshotLoader
+
+
+def snapshot_resource_document(resource):
+    yaml, loader = snapshot_yaml()
+    try:
+        document = yaml.load(resource["content"], Loader=loader)
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+        # Parser exceptions include raw source snippets; never expose those.
+        raise RainbondError("snapshot resource content is not unambiguous safe YAML") from None
+    if not isinstance(document, dict) or not isinstance(document.get("metadata"), dict):
+        raise RainbondError("snapshot resource content needs an object with root metadata")
+    metadata = document["metadata"]
+    if (not isinstance(document.get("apiVersion"), str) or not document["apiVersion"]
+            or document.get("kind") != resource.get("kind")
+            or metadata.get("name") != resource.get("name")):
+        raise RainbondError("snapshot resource content identity does not match its wrapper")
+    if document["kind"] == "Secret":
+        raise RainbondError("Secret resources cannot use portable snapshot normalization")
+    for field in ("labels", "annotations"):
+        values = metadata.get(field, {})
+        if (not isinstance(values, dict)
+                or any(not isinstance(key, str) or not isinstance(value, str) for key, value in values.items())):
+            raise RainbondError(f"snapshot resource metadata {field} must map strings to strings")
+    if document["kind"] == "ConfigMap":
+        for field in ("data", "binaryData"):
+            values = document.get(field, {})
+            if (not isinstance(values, dict)
+                    or any(not isinstance(key, str) or not isinstance(value, str) for key, value in values.items())):
+                raise RainbondError(f"snapshot ConfigMap {field} must map strings to strings")
+    return document
+
+
+def normalize_snapshot_resources(resources, *, verify_only=False):
+    """Prepare selected source resources, or strictly check frozen portability.
+
+    Verification never cleans the frozen content: even null generated fields
+    mean a snapshot is not portable and must be recreated through staging.
+    """
+    yaml, _ = snapshot_yaml()
+    result = []
+    for resource in resources:
+        document = snapshot_resource_document(resource)
+        metadata = document["metadata"]
+        annotations = metadata.get("annotations", {})
+        dirty = SNAPSHOT_GENERATED_METADATA.intersection(metadata) or LAST_APPLIED_ANNOTATION in annotations
+        if verify_only:
+            if dirty:
+                raise RainbondError("frozen snapshot resource is not portable; recreate the snapshot through staging")
+            result.append(resource)
+            continue
+        metadata = {key: value for key, value in metadata.items() if key not in SNAPSHOT_GENERATED_METADATA}
+        if LAST_APPLIED_ANNOTATION in annotations:
+            metadata["annotations"] = {key: value for key, value in annotations.items()
+                                       if key != LAST_APPLIED_ANNOTATION}
+        document = {**document, "metadata": metadata}
+        try:
+            content = yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+        except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+            raise RainbondError("cannot serialize portable snapshot resource content") from None
+        normalized = {**resource, "content": content}
+        if snapshot_resource_document(normalized) != document:
+            raise RainbondError("portable snapshot resource roundtrip changed its content")
+        result.append(normalized)
+    return result
+
+
+def verify_snapshot_resources(client, ctx, version_id, allowlist, expected=None, *, normalize_metadata=False):
     try:
         detail = client.call("rainbond_get_app_version_snapshot_detail", {
             **ctx, "version_id": int(version_id),
@@ -412,9 +519,15 @@ def verify_snapshot_resources(client, ctx, version_id, allowlist, expected=None)
     except Exception:
         raise RainbondError("cannot verify frozen snapshot resources") from None
     selected = select_snapshot_resources(parse_k8s_resources(resources), allowlist, exact=True)
+    if normalize_metadata:
+        normalize_snapshot_resources(selected, verify_only=True)
     if expected is not None:
-        contents = {(item["kind"], item["name"]): item["content"] for item in expected}
-        if any(item["content"] != contents[(item["kind"], item["name"])] for item in selected):
+        # The opt-in parser verifies identity and payload semantics, allowing
+        # harmless YAML formatting changes by the platform. Legacy targets keep
+        # their previous byte-for-byte content comparison.
+        content = snapshot_resource_document if normalize_metadata else lambda item: item["content"]
+        contents = {(item["kind"], item["name"]): content(item) for item in expected}
+        if any(content(item) != contents[(item["kind"], item["name"])] for item in selected):
             raise RainbondError("frozen snapshot resource content differs from the selected app resources")
 
 
@@ -487,6 +600,9 @@ def start_closed_dependencies(client, ctx, owned_service_ids, architecture):
 
 def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
     target = load_target(plugin)
+    normalize_metadata = target.get("snapshot_resource_normalize_metadata", False)
+    if normalize_metadata:
+        snapshot_yaml()  # Fail before deployment writes if the optional parser is unavailable.
     ctx = staging_context(target)
     components = target["components"]
     deadline = time.monotonic() + timeout
@@ -558,7 +674,9 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     if existing:
         if allowlist:
             selected = select_snapshot_resources(snapshot_k8s_resources(client, ctx), allowlist)
-            verify_snapshot_resources(client, ctx, existing, allowlist, selected)
+            if normalize_metadata:
+                selected = normalize_snapshot_resources(selected)
+            verify_snapshot_resources(client, ctx, existing, allowlist, selected, normalize_metadata=normalize_metadata)
         # Re-run of the same tag: images are versioned, so the snapshot taken
         # the first time already describes this release.
         log(f"snapshot {version} already exists (id {existing}); reusing it")
@@ -578,6 +696,8 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     k8s_resources = snapshot_k8s_resources(client, ctx)
     if allowlist:
         k8s_resources = select_snapshot_resources(k8s_resources, allowlist)
+        if normalize_metadata:
+            k8s_resources = normalize_snapshot_resources(k8s_resources)
     if k8s_resources:
         log(f"snapshot includes {len(k8s_resources)} k8s resources: "
             + ", ".join(f"{r.get('kind')}/{r.get('name')}" for r in k8s_resources))
@@ -588,7 +708,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         raise RainbondError(f"snapshot was not created: {snapshot}")
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
     if allowlist:
-        verify_snapshot_resources(client, ctx, version_id, allowlist, k8s_resources)
+        verify_snapshot_resources(client, ctx, version_id, allowlist, k8s_resources, normalize_metadata=normalize_metadata)
     if snapshot.get("created") is False:
         log("warning: template is unchanged since the previous snapshot; reusing it")
     return version_id
@@ -895,6 +1015,9 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     template. is_plugin alone only selects the ordinary plugin category.
     """
     target = load_target(plugin)
+    normalize_metadata = target.get("snapshot_resource_normalize_metadata", False)
+    if normalize_metadata:
+        snapshot_yaml()
     ctx = staging_context(target)
     deadline = time.monotonic() + timeout
     snapshot = find_snapshot_item(client, ctx, version=version, version_id=version_id)
@@ -905,7 +1028,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
         )
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
     if target.get("snapshot_resource_allowlist"):
-        verify_snapshot_resources(client, ctx, snapshot["version_id"], target["snapshot_resource_allowlist"])
+        verify_snapshot_resources(client, ctx, snapshot["version_id"], target["snapshot_resource_allowlist"],
+                                  normalize_metadata=normalize_metadata)
     market = target.get("market") or {}
     missing = [k for k in ("market_id", "store_app_id", "app_name") if not market.get(k)]
     if missing:
