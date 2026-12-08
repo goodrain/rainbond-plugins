@@ -112,10 +112,11 @@ class BuildOnlyServer(fixtures.FakeServer):
                         'image': COLLECTOR_IMAGE, 'extend_method': 'daemonset'},
         }
         self.before = [{'service_id': FRONTEND, 'status': 'running', 'critical_blocker': None},
-                       {'service_id': COLLECTOR, 'status': 'closed', 'critical_blocker': None},
-                       {'service_id': DEPENDENCY, 'status': 'closed', 'critical_blocker': None}]
+                       {'service_id': COLLECTOR, 'status': 'closed', 'critical_blocker': 'unknown'},
+                       {'service_id': DEPENDENCY, 'status': 'closed', 'critical_blocker': 'unknown'}]
         self.after = copy.deepcopy(self.before)
         self.after[2]['status'] = 'running'
+        self.after[2]['critical_blocker'] = None
         self.pods = {'total': 0, 'items': []}
         self.build_results = {}
         self.wait_results = {}
@@ -128,7 +129,13 @@ class BuildOnlyServer(fixtures.FakeServer):
         params = json.loads(request.data)['params']
         name, args = params['name'], params['arguments']
         if name == 'rainbond_get_component_detail':
-            self.answers[name] = self.details[args['service_id']]
+            detail = copy.deepcopy(self.details[args['service_id']])
+            # Formal get_component_detail performs its own runtime status read.
+            after = self.collector_waited if self.health_after_collector else self.build_started
+            health = self.after if after else self.before
+            matches = [item for item in health if item['service_id'] == args['service_id']]
+            detail.setdefault('status', matches[0]['status'] if len(matches) == 1 else '')
+            self.answers[name] = detail
         elif name == 'rainbond_get_component_pods':
             self.answers[name] = self.pods
         elif name == 'rainbond_get_app_health_overview':
@@ -211,6 +218,92 @@ class StagingBuildOnlyTest(unittest.TestCase):
                 self.assertIn('rainbond_get_app_version_snapshot_detail', names)
                 self.assertEqual(server.source, original)
                 self.assertNotIn('rainbond_update_component_build_source', names)
+
+    def test_console_empty_warning_signal_is_valid_only_for_proven_stopped_source(self):
+        for status in ('closed', 'undeploy'):
+            for blocker in ('unknown', None):
+                with self.subTest(status=status, blocker=blocker):
+                    server = BuildOnlyServer()
+                    server.before[1].update(status=status, critical_blocker=blocker)
+                    server.after[1]['critical_blocker'] = blocker
+                    self.assertEqual(self.deploy(server), 99)
+                    self.assertTrue(server.collector_waited)
+                    self.assertTrue(any(name == 'rainbond_get_component_pods' for name, _ in server.calls))
+                    self.assertFalse(any(name == 'rainbond_operate_app' and COLLECTOR in args['service_ids']
+                                         for name, args in server.calls))
+        # Publish also reads the real CLOSED + unknown source protocol.
+        self.publish(BuildOnlyServer(publish=True))
+
+    def test_classified_and_malformed_blockers_are_refused_before_and_after_real_build(self):
+        blockers = ('config_file_configmap_missing', 'volume_mount_failed', 'image_pull_failed',
+                    'crash_loop', 'probe_failed', 'unschedulable', 'k8s_api_rejected',
+                    'resource_quota_exceeded', 'PRIVATE_BLOCKER_CONTENT', '', 'UNKNOWN', ' unknown',
+                    False, 0, [], {}, True, 1)
+        for phase in ('before', 'after'):
+            for value in blockers:
+                with self.subTest(phase=phase, blocker=value):
+                    server = BuildOnlyServer()
+                    server.health_after_collector = True
+                    (server.before if phase == 'before' else server.after)[1]['critical_blocker'] = value
+                    with self.assertRaises(release.RainbondError) as error:
+                        self.deploy(server)
+                    self.assertNotIn('PRIVATE_BLOCKER_CONTENT', str(error.exception))
+                    if phase == 'before':
+                        self.assertEqual(self.writes(server), [])
+                    else:
+                        self.assertTrue(server.collector_waited)
+                        self.assertNotIn('rainbond_create_app_version_snapshot', [name for name, _ in server.calls])
+            server = BuildOnlyServer()
+            server.health_after_collector = True
+            del (server.before if phase == 'before' else server.after)[1]['critical_blocker']
+            with self.subTest(phase=phase, blocker='missing'):
+                with self.assertRaises(release.RainbondError):
+                    self.deploy(server)
+                if phase == 'before':
+                    self.assertEqual(self.writes(server), [])
+                else:
+                    self.assertTrue(server.collector_waited)
+
+    def test_independent_detail_status_must_agree_before_and_after_real_build(self):
+        for phase in ('before', 'after'):
+            for status in ('undeploy', 'running', 'unknown', 'unknow', '', None, False, 0, []):
+                with self.subTest(phase=phase, status=status):
+                    server = BuildOnlyServer()
+                    original = server.__call__
+                    def status_response(request, timeout=None):
+                        params = json.loads(request.data)['params']
+                        if (phase == 'before' or server.collector_waited) and (
+                                params['name'] == 'rainbond_get_component_detail'
+                                and params['arguments']['service_id'] == COLLECTOR):
+                            server.details[COLLECTOR]['status'] = status
+                        return original(request, timeout=timeout)
+                    client = release.McpClient('http://fixture.invalid', 'unused', opener=status_response)
+                    with environment(), self.assertRaises(release.RainbondError):
+                        release.deploy_staging(client, PLUGIN, VERSION, PLAN, timeout=0, sleep=lambda _: None)
+                    if phase == 'before':
+                        self.assertEqual(self.writes(server), [])
+                    else:
+                        self.assertTrue(server.collector_waited)
+                        self.assertNotIn('rainbond_create_app_version_snapshot', [name for name, _ in server.calls])
+
+    def test_empty_warning_signal_cannot_hide_pod_query_failure(self):
+        for phase in ('before', 'after'):
+            server = BuildOnlyServer()
+            original = server.__call__
+            def pod_response(request, timeout=None):
+                params = json.loads(request.data)['params']
+                if (phase == 'before' or server.collector_waited) and params['name'] == 'rainbond_get_component_pods':
+                    server.pods = RuntimeError('PRIVATE_POD_QUERY_FAILURE')
+                return original(request, timeout=timeout)
+            client = release.McpClient('http://fixture.invalid', 'unused', opener=pod_response)
+            with self.subTest(phase=phase), environment(), self.assertRaises(release.RainbondError) as error:
+                release.deploy_staging(client, PLUGIN, VERSION, PLAN, timeout=0, sleep=lambda _: None)
+            self.assertNotIn('PRIVATE_POD_QUERY_FAILURE', str(error.exception))
+            if phase == 'before':
+                self.assertEqual(self.writes(server), [])
+            else:
+                self.assertTrue(server.collector_waited)
+                self.assertNotIn('rainbond_create_app_version_snapshot', [name for name, _ in server.calls])
 
     def test_existing_complete_snapshot_can_be_reused_and_published(self):
         reused = BuildOnlyServer(existing=True)
@@ -321,6 +414,7 @@ class StagingBuildOnlyTest(unittest.TestCase):
                 for detail in server.details.values():
                     detail.pop('build_upgrade')
                 server.after[1]['status'] = 'running'
+                server.after[1]['critical_blocker'] = None
                 self.assertEqual(self.deploy(server, target=target), 99)
                 builds = [args['service_id'] for name, args in server.calls if name == 'rainbond_build_component']
                 self.assertEqual(builds, [FRONTEND])

@@ -630,8 +630,8 @@ def verify_build_only_state(client, ctx, target, build_only, *, owners=None, exp
         item = health.get(service_id, {})
         allowed = {"closed"} if closed else {"closed", "undeploy"}
         if (not isinstance(item.get("status"), str) or item["status"].lower() not in allowed
-                or item.get("critical_blocker")):
-            raise RainbondError("build-only source component must remain CLOSED with no runtime blocker")
+                or not isinstance(detail.get("status"), str) or detail["status"] != item["status"]):
+            raise RainbondError("build-only source runtime status must be explicit, stopped and consistent")
         try:
             pods = client.call("rainbond_get_component_pods", {**ctx, "service_id": service_id})
         except Exception:
@@ -639,6 +639,14 @@ def verify_build_only_state(client, ctx, target, build_only, *, owners=None, exp
         if (not isinstance(pods, dict) or type(pods.get("total")) is not int
                 or pods["total"] != 0 or pods.get("items") != []):
             raise RainbondError("build-only source component has Pods or unverifiable runtime state")
+        # Console 2d4 classifies every non-running component. Empty warnings
+        # produce literal "unknown", also used when its best-effort query fails.
+        # It is an empty classification only after the independent status and
+        # successful zero-Pod reads above; it never permits unknown runtime state.
+        blocker = item.get("critical_blocker")
+        if ("critical_blocker" not in item
+                or not (blocker is None or (isinstance(blocker, str) and blocker == "unknown"))):
+            raise RainbondError("build-only source has a classified or unverifiable runtime blocker")
     return set(health), details
 
 
