@@ -1246,21 +1246,37 @@ def cleanup_source_snapshot(client, target, ctx, snapshot, version):
         raise cleanup_validation_error("frozen runtime baseline", exc, "baseline_identity") from None
 
 
-def verify_cleanup_prepared_export(client, target, version, share_id, source, config):
-    """Only this exact current share's processed export can authorize complete."""
+def verify_cleanup_prepared_export(client, target, version, share_id, source, config,
+                                   submit_result=None, recover_unknown=False, require_submit=False):
+    """Prefer private receipts; only a wholly old server may use local versions."""
     try:
-        from cleanup_export_guard import verify_prepared_result
+        from cleanup_export_guard import verify_prepared_result, verify_prepared_receipt, require
         yaml, loader = snapshot_yaml()
-        result = client.call("rainbond_query_app_model_versions", {
-            "enterprise_id": target["enterprise_id"], "source": "local",
-            "app_model_id": target["market"]["store_app_id"], "page": 1, "page_size": 100,
-        })
-        verify_prepared_result(result, target, version, share_id, source, config,
-                               lambda raw: yaml.load(raw, Loader=loader))
+
+        def load_yaml(raw):
+            return yaml.load(raw, Loader=loader)
+
+        has_receipt = False
+        if not recover_unknown and (require_submit or submit_result is not None):
+            require(isinstance(submit_result, dict) and submit_result.get("submitted") is True, "readback_identity")
+            has_receipt = verify_prepared_receipt(submit_result, target, version, share_id, source, config, load_yaml)
+        if not has_receipt and (recover_unknown or submit_result is not None):
+            readback = client.call("rainbond_get_app_share_record", {
+                "team_name": target["team_name"], "region_name": target["region_name"],
+                "app_id": target["app_id"], "record_id": share_id,
+            })
+            has_receipt = verify_prepared_receipt(readback, target, version, share_id, source, config, load_yaml)
+            # An unknown write needs the new record-bound payload, never legacy
+            # metadata or a replayed submit. Errors/refusals above never fallback.
+            require(has_receipt or not recover_unknown, "receipt_unavailable")
+        if not has_receipt:
+            result = client.call("rainbond_query_app_model_versions", {
+                "enterprise_id": target["enterprise_id"], "source": "local",
+                "app_model_id": target["market"]["store_app_id"], "page": 1, "page_size": 100,
+            })
+            verify_prepared_result(result, target, version, share_id, source, config, load_yaml)
     except Exception as exc:
-        # Do not expose tool errors, templates, env, args, registry credentials,
-        # or YAML/JSON parse excerpts. Missing/filtered rows do not prove a
-        # missing Console hook. Never fall back, replay submit or repair models.
+        # Fixed codes only: never log template/env/args/registry/error excerpts.
         raise cleanup_validation_error("prepared export", exc, "readback_read") from None
     log("cleanup prepared export verified for the current share record")
 
@@ -1331,7 +1347,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
         f"to market {market_name} as {market['app_name']} {version}, share record {share_id}")
     completed = False
     try:
-        client.call("rainbond_submit_app_share_info", {
+        submit_arguments = {
             "team_name": ctx["team_name"],
             "region_name": ctx["region_name"],
             "share_id": share_id,
@@ -1348,9 +1364,28 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
                 "is_plugin": True,
                 **platform_config,
             },
-        })
-        if cleanup_validation:
-            verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config)
+        }
+        try:
+            submitted = client.call("rainbond_submit_app_share_info", submit_arguments)
+        except Exception as exc:
+            if not cleanup_validation:
+                raise
+            status = safe_http_status(getattr(exc, "status_code", None))
+            unknown = (isinstance(exc, RainbondError)
+                       and ((status is not None and status >= 500)
+                            or (status is None and exc.retryable is True)))
+            if not unknown:
+                # Explicit 4xx (including retryable-marked 408/429) and
+                # unclassified failures are refusals, never recovery signals.
+                raise cleanup_validation_error("share submit", exc, "submit_rejected") from None
+            # Do not repeat the unknown write. Only current persisted evidence
+            # from the owner's GET can recover it, with the same strong guard.
+            verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config,
+                                           recover_unknown=True)
+        else:
+            if cleanup_validation:
+                verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config,
+                                               submit_result=submitted, require_submit=True)
         wait_for_share_events(client, ctx, share_id, deadline, sleep=sleep)
         result = client.call("rainbond_complete_app_share", {
             "team_name": ctx["team_name"],

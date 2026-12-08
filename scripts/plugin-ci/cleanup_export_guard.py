@@ -14,7 +14,7 @@ PROTOCOL_ANNOTATION = 'rainbond.io/cleanup-installation-protocol'
 
 VALIDATION_CODES = frozenset({
     'baseline_identity', 'readback_read', 'readback_identity', 'readback_format',
-    'protocol', 'runtime', 'resources',
+    'protocol', 'runtime', 'resources', 'receipt_unavailable',
 })
 
 
@@ -162,8 +162,8 @@ def verify_template(template, source, target, version, config, load_yaml):
     require(all(isinstance(original.get(key), str) and original[key] for key in (
         'service_id', 'tenant_id', 'service_key', 'service_cname', 'service_alias', 'deploy_version', 'image',
         'share_image', 'service_share_uuid')), 'baseline_identity')
-    require(all(key in original for key in ('cmd', 'probes', 'memory', 'port_map_list',
-                                           'service_volume_map_list', 'mnt_relation_list')), 'baseline_identity')
+    require(all(key in original for key in (
+        'cmd', 'probes', 'memory', 'port_map_list', 'service_volume_map_list', 'mnt_relation_list')), 'baseline_identity')
     for volume in actual.get('service_volume_map_list', []):
         require(isinstance(volume, dict) and not owned_name(volume.get('volume_name'))
                 and volume.get('volume_path') not in ('/registry', '/data/disk-cleanup')
@@ -217,7 +217,16 @@ def verify_prepared_result(result, target, version, share_id, source, config, lo
     matches = [item for item in items if isinstance(item, dict) and type(item.get('record_id')) is int
                and item['record_id'] == share_id]
     require(len(matches) == 1, 'readback_identity')
-    row = matches[0]
+    verify_prepared_row(matches[0], target, version, share_id, source, config, load_yaml)
+
+
+@validation_stage('readback_identity')
+def verify_prepared_row(row, target, version, share_id, source, config, load_yaml):
+    """The same identity and full template guard for either real storage reader."""
+    require(isinstance(row, dict) and type(row.get('ID')) is int and row['ID'] > 0
+            and type(row.get('record_id')) is int and row['record_id'] == share_id
+            and type(row.get('share_user')) is int and row['share_user'] > 0
+            and 'region_name' in row and row['region_name'] in (None, '', target['region_name']), 'readback_identity')
     require(row.get('app_id') == target['market']['store_app_id'] and row.get('version') == version
             and str(row.get('group_id')) == str(target['app_id']) and row.get('share_team') == target['team_name']
             and row.get('enterprise_id') == target['enterprise_id'] and row.get('source') == 'local'
@@ -226,3 +235,23 @@ def verify_prepared_result(result, target, version, share_id, source, config, lo
     # invalid template. is_complete must still identify the prepared window.
     require(row.get('is_complete') is False, 'readback_identity')
     verify_template(parse_json(row.get('app_template')), source, target, version, config, load_yaml)
+
+
+RECEIPT_FIELDS = frozenset({
+    'prepared_export_supported', 'prepared_export_available', 'prepared_export_status',
+    'prepared_export_reason', 'prepared_export_version',
+})
+
+
+@validation_stage('readback_identity')
+def verify_prepared_receipt(result, target, version, share_id, source, config, load_yaml):
+    """False means ONLY an old server with no receipt fields. A refusal raises."""
+    require(isinstance(result, dict), 'readback_identity')
+    if not RECEIPT_FIELDS.intersection(result):
+        return False
+    require(result.get('prepared_export_supported') is True
+            and result.get('prepared_export_available') is True
+            and result.get('prepared_export_status') == 'available'
+            and 'prepared_export_reason' not in result, 'receipt_unavailable')
+    verify_prepared_row(result.get('prepared_export_version'), target, version, share_id, source, config, load_yaml)
+    return True
