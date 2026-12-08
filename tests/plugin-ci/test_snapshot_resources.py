@@ -84,6 +84,35 @@ class SnapshotResourceNormalizationTest(unittest.TestCase):
         self.assertEqual(RESOURCE, original)
         self.assertEqual(release.normalize_snapshot_resources([result]), [result])
 
+    def owned_resource(self):
+        import yaml
+        document = self.yaml(self.portable()['content'])
+        document['metadata']['ownerReferences'] = [{
+            'apiVersion': 'apps/v1', 'kind': 'Deployment', 'name': 'source-owner',
+            'uid': 'source-owner-uid', 'controller': True, 'blockOwnerDeletion': True,
+        }]
+        return {**RESOURCE, 'content': yaml.safe_dump(document)}
+
+    def test_owner_references_reject_source_and_frozen_content_without_exposure(self):
+        for verify_only in (False, True):
+            resource = self.owned_resource()
+            original = copy.deepcopy(resource)
+            with self.subTest(verify_only=verify_only):
+                with self.assertRaisesRegex(release.RainbondError, 'ownerReferences') as error:
+                    release.normalize_snapshot_resources([resource], verify_only=verify_only)
+                self.assertNotIn('source-owner', str(error.exception))
+                self.assertEqual(resource, original)
+
+    def test_empty_owner_references_and_functional_finalizers_are_preserved(self):
+        import yaml
+        document = self.yaml(self.portable()['content'])
+        document['metadata']['ownerReferences'] = []
+        document['metadata']['finalizers'] = ['example.invalid/cleanup']
+        resource = {**RESOURCE, 'content': yaml.safe_dump(document)}
+        normalized = release.normalize_snapshot_resources([resource])[0]
+        self.assertEqual(self.yaml(normalized['content']), document)
+        self.assertEqual(release.normalize_snapshot_resources([normalized], verify_only=True), [normalized])
+
     def test_generated_fields_and_last_applied_are_rejected_in_frozen_content_even_if_null(self):
         for field in GENERATED | {'last-applied'}:
             with self.subTest(field=field):
@@ -186,6 +215,39 @@ class SnapshotResourceNormalizationTest(unittest.TestCase):
         names = [name for name, _ in server.calls]
         self.assertIn('rainbond_giveup_app_share', names)
         self.assertNotIn('rainbond_create_app_version_snapshot', names)
+
+    def test_owned_selected_source_stops_before_snapshot_without_deleting_ownership(self):
+        resource = self.owned_resource()
+        original = copy.deepcopy(resource)
+        answers = self.snapshot_answers(frozen=[])
+        answers['rainbond_get_app_share_info']['share_info']['share_k8s_resources'][0] = resource
+        server = fixtures.FakeServer(answers)
+        with target_env(), self.assertRaisesRegex(release.RainbondError, 'ownerReferences'):
+            self.deploy(server)
+        self.assertEqual(resource, original)
+        names = [name for name, _ in server.calls]
+        self.assertIn('rainbond_giveup_app_share', names)
+        self.assertNotIn('rainbond_create_app_version_snapshot', names)
+
+    def test_owned_frozen_snapshot_is_rejected_on_readback_reuse_and_publication(self):
+        for action in ('create', 'reuse', 'publish'):
+            with self.subTest(action=action):
+                answers = self.snapshot_answers(frozen=[self.owned_resource()], existing=action == 'reuse')
+                if action == 'publish':
+                    answers['rainbond_list_app_version_snapshots'] = {'items': [{'version_id': 42, 'version': '2.3.0'}]}
+                server = fixtures.FakeServer(answers)
+                with target_env(), self.assertRaisesRegex(release.RainbondError, 'ownerReferences'):
+                    if action == 'publish':
+                        release.publish(release.McpClient('http://staging.invalid', 'unused', opener=server),
+                                        'rainbond-observability', '2.3.0', version_id=42)
+                    else:
+                        self.deploy(server)
+                names = [name for name, _ in server.calls]
+                if action != 'create':
+                    self.assertNotIn('rainbond_create_app_version_snapshot', names)
+                if action == 'publish':
+                    self.assertEqual(names, ['rainbond_list_app_version_snapshots',
+                                             'rainbond_get_app_version_snapshot_detail'])
 
     def test_portable_frozen_snapshot_allows_normal_publication(self):
         answers = fixtures.DeployStagingTest().publish_answers()

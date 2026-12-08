@@ -410,8 +410,9 @@ def select_snapshot_resources(resources, allowlist, *, exact=False):
     return selected
 
 
-# Only root object metadata is changed. Labels, functional annotations, ownership,
-# finalizers, data and nested workload metadata retain their original semantics.
+# Only root object metadata is changed. Nonempty ownerReferences are rejected
+# rather than silently discarding functional ownership. Finalizers, labels,
+# functional annotations, data and nested workload metadata retain their semantics.
 SNAPSHOT_GENERATED_METADATA = frozenset({
     "namespace", "uid", "resourceVersion", "generation", "creationTimestamp",
     "deletionTimestamp", "deletionGracePeriodSeconds", "managedFields", "selfLink",
@@ -462,6 +463,9 @@ def snapshot_resource_document(resource):
         raise RainbondError("snapshot resource content identity does not match its wrapper")
     if document["kind"] == "Secret":
         raise RainbondError("Secret resources cannot use portable snapshot normalization")
+    if metadata.get("ownerReferences"):
+        raise RainbondError("snapshot resource is not portable: nonempty ownerReferences "
+                            "require explicit ownership resolution")
     for field in ("labels", "annotations"):
         values = metadata.get(field, {})
         if (not isinstance(values, dict)
