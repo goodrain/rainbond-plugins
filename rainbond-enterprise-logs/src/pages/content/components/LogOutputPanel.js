@@ -302,12 +302,6 @@ export default function LogOutputPanel({
                   style={{ top: row.top }}
                   title={row.item.tooltipText || row.item.message}
                 >
-                  <span className={styles.logTime}>
-                    {renderHighlightedText(row.item.time, logKeyword, styles.logHighlight)}
-                  </span>
-                  <span className={`${styles.logLevel} ${styles[`level${row.item.level}`]}`}>
-                    {renderHighlightedText(`[${row.item.level}]`, logKeyword, styles.logHighlight)}
-                  </span>
                   <span className={styles.logMessage}>
                     {renderHighlightedText(row.item.message, logKeyword, styles.logHighlight)}
                   </span>
