@@ -58,7 +58,7 @@ def frozen_template():
 def prepared_template():
     template = frozen_template()
     template.update(group_key='base-sku', platform_plugin={**CONFIG, 'bundled_disk_cleanup': True,
-                                                        'cleanup_installation_protocol': 1},
+                                                           'cleanup_installation_protocol': 1},
                     annotations={**template['annotations'], 'rainbond.io/cleanup-installation-protocol': '1'})
     app = template['apps'][0]
     app['service_image'] = {'image_url': 'market/base', 'user': 'publisher'}
@@ -77,7 +77,7 @@ def prepared_template():
 
 
 def row():
-    return {'record_id': 73, 'version': '4.0.5', 'app_id': 'base-sku', 'group_id': 89,
+    return {'ID': 61, 'share_user': 17, 'region_name': None, 'record_id': 73, 'version': '4.0.5', 'app_id': 'base-sku', 'group_id': 89,
             'share_team': 'source-team', 'enterprise_id': ENTERPRISE, 'source': 'local',
             'scope': 'goodrain', 'is_complete': False, 'is_plugin': False, 'arch': 'amd64',
             'app_template': json.dumps(prepared_template())}
@@ -292,6 +292,7 @@ class CleanupExportGuardTests(unittest.TestCase):
             'rainbond_get_app_version_snapshot_detail': {'app_id': 89, 'detail': {'version_id': 9, 'version': '4.0.5', 'template': frozen_template()}},
             'rainbond_create_app_share_record': {'share_record': {'record_id': 73}},
             'rainbond_submit_app_share_info': {'submitted': True},
+            'rainbond_get_app_share_record': {'record': {'ID': 73}},
             'rainbond_query_app_model_versions': Exception('secret-marker'),
             'rainbond_giveup_app_share': {'given_up': True},
             'rainbond_list_app_share_events': {'event_list': []},
