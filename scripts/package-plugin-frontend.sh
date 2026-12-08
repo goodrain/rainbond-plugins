@@ -20,6 +20,7 @@ commit_sha=""
 request_id=""
 license="false"
 runtime_source=""
+backend_url=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -55,6 +56,10 @@ while [[ $# -gt 0 ]]; do
       license="${2:-}"
       shift 2
       ;;
+    --backend-url)
+      backend_url="${2:-}"
+      shift 2
+      ;;
     --runtime-source)
       runtime_source="${2:-}"
       shift 2
@@ -76,6 +81,11 @@ done
 [[ "${license}" == "true" || "${license}" == "false" ]] || fail "--license must be true or false"
 [[ "${license}" == "false" || "${frontend_type}" == "plugin-js" ]] || fail "license gate only supports plugin-js frontends"
 [[ -z "${runtime_source}" || "${license}" == "true" ]] || fail "bundled runtime requires a license-gated frontend"
+[[ -z "${backend_url}" || ( "${license}" == "true" && -z "${runtime_source}" ) ]] \
+  || fail "backend proxy requires a license-gated frontend without a bundled runtime"
+backend_pattern='^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$'
+[[ -z "${backend_url}" || "${backend_url}" =~ ${backend_pattern} ]] \
+  || fail "backend URL must be a fixed HTTP origin without credentials or a path"
 [[ -f "${NGINX_CONFIG}" ]] || fail "nginx config not found: ${NGINX_CONFIG}"
 [[ -f "${DOCKERFILE}" ]] || fail "Dockerfile not found: ${DOCKERFILE}"
 
@@ -122,6 +132,7 @@ if [[ "${license}" == "true" ]]; then
   cp -R "${LICENSE_DIR}/template" "${destination_dir}/template"
   cp "${LICENSE_DIR}/Dockerfile" "${destination_dir}/Dockerfile"
   cp "${entry_files[0]}" "${destination_dir}/main.js"
+  printf '%s' "${backend_url}" > "${destination_dir}/backend-url"
   printf '%s' "${plugin_id}" > "${destination_dir}/plugin-id"
   printf '%s' "${version}" > "${destination_dir}/version"
   write_build_metadata

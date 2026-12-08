@@ -113,6 +113,8 @@ cmp -s "${plugin_source}/bundle.js" "${license_destination}/main.js" || fail "li
 [[ -f "${license_destination}/template/public.pem" ]] || fail "license public key was not staged"
 rg -q 'main.PluginID=' "${license_destination}/Dockerfile" || fail "license Dockerfile must set the plugin ID"
 [[ ! -e "${license_destination}/site" ]] || fail "license image must not stage an nginx site"
+[[ -f "${license_destination}/backend-url" && ! -s "${license_destination}/backend-url" ]] \
+  || fail "a non-proxy frontend must package an empty backend URL"
 [[ "$(jq -r '.license' "${license_destination}/build-metadata.json")" == "true" ]] || fail "build metadata must record the license gate"
 
 if "${PACKAGER}" \
@@ -126,6 +128,14 @@ if "${PACKAGER}" \
   --license true >/dev/null 2>&1
 then
   fail "license gate must reject spa frontends"
+fi
+
+if "${PACKAGER}" \
+  --plugin-id test-plugin --type plugin-js --source "${plugin_source}" \
+  --destination "${TEMP_DIR}/unlicensed-proxy" --version test-1 --commit deadbeef \
+  --request-id request-proxy --backend-url http://api-backend:8080 >/dev/null 2>&1
+then
+  fail "a backend proxy without a license gate was accepted"
 fi
 
 printf 'package_frontend_test: passed\n'

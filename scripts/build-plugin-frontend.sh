@@ -62,6 +62,11 @@ resolved_request_id="$(jq -r '.request_id' <<<"${resolved}")"
 
 project_dir="${ROOT_DIR}/${frontend_dir}"
 runtime_directory="$(jq -r '.frontend.runtime_directory // empty' <<<"${resolved}")"
+backend_url="$(jq -r '.frontend.backend_url // empty' <<<"${resolved}")"
+proxy_args=()
+if [[ -n "${backend_url}" ]]; then
+  proxy_args=(--backend-url "${backend_url}")
+fi
 runtime_args=()
 if [[ -n "${runtime_directory}" ]]; then
   [[ "${runtime_directory}" == "${plugin_id}/"* && "/${runtime_directory}/" != *"/../"* ]] \
@@ -105,4 +110,5 @@ esac
   --commit "${commit_sha}" \
   --request-id "${resolved_request_id}" \
   --license "${license}" \
-  ${runtime_args[@]+"${runtime_args[@]}"}
+  ${runtime_args[@]+"${runtime_args[@]}"} \
+  ${proxy_args[@]+"${proxy_args[@]}"}

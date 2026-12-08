@@ -74,6 +74,20 @@ rg -q '^build$' "${call_log}" || fail "frontend build command was not used"
 [[ "$(jq -r '.plugin_id' "${destination}/build-metadata.json")" == "rainbond-test" ]] || fail "build metadata is wrong"
 [[ "$(jq -r '.request_id' "${destination}/build-metadata.json")" == "request-build" ]] || fail "build request ID is wrong"
 
+# A split enterprise plugin must keep its fixed API upstream in the image.
+jq '.plugins["rainbond-test"].distribution = "enterprise" |
+    .plugins["rainbond-test"].frontend.backend_url = "http://api-backend:8080"' \
+  "${catalog}" > "${catalog}.new"
+mv "${catalog}.new" "${catalog}"
+PATH="${fake_bin}:${PATH}" FAKE_YARN_LOG="${call_log}" PLUGIN_CATALOG="${catalog}" \
+  "${BUILD_SCRIPT}" --plugin rainbond-test --image-tag test-proxy --commit deadbeef \
+    --request-id request-proxy --destination "${TEMP_DIR}/proxy"
+[[ -f "${TEMP_DIR}/proxy/backend-url" ]] || fail "backend URL was not packaged"
+[[ "$(cat "${TEMP_DIR}/proxy/backend-url")" == "http://api-backend:8080" ]] \
+  || fail "packaged API upstream differs from the catalog"
+jq 'del(.plugins["rainbond-test"].frontend.backend_url)' "${catalog}" > "${catalog}.new"
+mv "${catalog}.new" "${catalog}"
+
 # A bundled runtime must receive this build's entry, rather than its checked-in JS.
 runtime_dir="${TEMP_DIR}/backend"
 mkdir -p "${runtime_dir}/cmd/plugin/static" "${runtime_dir}/internal" "${runtime_dir}/pkg"

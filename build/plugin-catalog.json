@@ -200,7 +200,8 @@
         "directory": "rainbond-observability/ui",
         "package_manager": "yarn",
         "output_dir": "dist",
-        "node_version": "22"
+        "node_version": "22",
+        "backend_url": "http://rainbond-gateway-monitor:8080"
       },
       "backend": {
         "enabled": true,
