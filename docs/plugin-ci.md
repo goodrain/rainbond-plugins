@@ -113,6 +113,10 @@ git push origin rainbond-observability/v2.3.0
 
 只读核查使用同一工作流的 `action=audit`，从 main 运行并选择架构。`plugin` 留空或填 `all` 时核查该架构的已配置目标，也可填单个插件 ID。它复用现有测试环境连接，仅读取平台、市场版本、组件镜像和健康状态，不创建 tag、构建、部署或发布；白名单 JSON 报告保存为 `plugin-audit-<架构>-<运行ID>` artifact。
 
+当 Base 目标启用 `require_cleanup_export_validation=true` 时，audit 额外使用同一 publisher 身份执行一次 local versions 可用性读取（目标 `enterprise_id` / SKU，`source=local`，`page=1`、`page_size=100`）。成功只报告 `read_available`、`parent_exists` 和本页 `row_count`，不输出模板或版本原数据，也不作为某次分享的 prepared-export 正证。失败只报告安全数字状态、`domain_error_code` / JSON-RPC 数字码和固定分类；`status_source` 区分 HTTP 传输状态、工具返回状态和未知来源。参考 Console `2d4dc0b` 的 schema 与运行时均允许 page_size=100（上限 200）；该参考不代表现场接口版本已核实。
+缺父 AppModel 的 `RbdAppNotFound` 在该参考源码中返回 400 / error_code 400，只有精确匹配其已知消息才分类为 `parent_model_missing`；400 本身不证明缺父。参数、分页、JSON-RPC payload/session 和权限错误按已知固定值分类，其他、畸形或截断内容为 `unknown`。原消息、响应、模板、env、args、凭据均不进入报告或日志。此次审计不创建分享/模型、不发布、不重试写操作，现有仅允许 main 运行的保护保持不变。
+
+
 KubeBlocks 等应用的快照包含 CRD 清单，请求可能达到数 MiB。CI 使用紧凑 UTF-8 JSON，记录快照请求字节数，并将该请求的默认超时设为 25 分钟；普通请求仍使用 150 秒超时。
 
 平台的市场发布说明最多支持 255 字符。多组件快照的镜像列表超过限制时，市场说明改用应用名和版本号；完整镜像引用保存在快照和 GitHub Release 中。

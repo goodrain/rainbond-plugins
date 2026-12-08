@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Read configured plugin deployments and market versions without changing them."""
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
 import re
 
-from rainbond_release import McpClient, RainbondError, market_versions, parse_version, resolve_market_name
+from rainbond_release import McpClient, RainbondError, market_versions, parse_version, resolve_market_name, safe_http_status
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,134 @@ def source_summary(response):
                   or ("@" in image and not re.fullmatch(r"[^@\s]+@sha256:[a-fA-F0-9]{64}", image))):
         result["image"] = None
     return result
+
+
+# These exact messages come from the local versions path in Console 2d4dc0b.
+# RbdAppNotFound inherits BOTH default status_code=400 and error_code=400.
+# Do not infer a missing parent from status 400 alone or arbitrary substrings.
+LOCAL_READBACK_ERRORS = {
+    "未找到该应用": "parent_model_missing",
+    "invalid enterprise_id": "invalid_enterprise_id",
+    "invalid app_model_id": "invalid_app_model_id",
+    "invalid source": "invalid_source",
+    "invalid pagination": "invalid_pagination",
+}
+
+
+def numeric_error_code(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value)
+    if not re.fullmatch(r"-?[0-9]{1,10}", text):
+        return None
+    number = int(text)
+    return number if -(2 ** 31) <= number < 2 ** 31 else None
+
+
+def readback_failure_summary(error):
+    """Parse client diagnostics privately; emit only numbers and fixed enums.
+
+    McpClient caps retained response text at 500 chars. Truncated/ambiguous
+    bodies remain unknown; this function never scrapes substrings for clues.
+    """
+    status = safe_http_status(getattr(error, "status_code", None))
+    data, status_source = {}, "unknown"
+    prefix = "rainbond_query_app_model_versions: "
+    raw = str(error)
+    if raw.startswith(prefix) and len(raw) <= 1024:
+        payload = raw[len(prefix):]
+        http = re.fullmatch(r"HTTP ([1-5][0-9]{2}): (.*)", payload, re.DOTALL)
+        if http:
+            reported_status = int(http.group(1))
+            if status in (None, reported_status):
+                status, status_source, payload = reported_status, "http", http.group(2)
+            else:
+                payload = ""
+        try:
+            def unique_pairs(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError("ambiguous error object")
+                    result[key] = value
+                return result
+            try:
+                parsed = json.loads(payload, object_pairs_hook=unique_pairs)
+            except json.JSONDecodeError:
+                # JSON-RPC envelope errors are rendered as a Python dict repr
+                # by the existing client. literal_eval never executes code.
+                tree = ast.parse(payload, mode="eval")
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Dict):
+                        unique_pairs([(ast.literal_eval(key), None) for key in node.keys])
+                parsed = ast.literal_eval(tree)
+            if isinstance(parsed, dict):
+                data = parsed
+        except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError):
+            pass
+    tool_status = safe_http_status(data.get("status_code"))
+    ambiguous = status_source == "http" and tool_status is not None and tool_status != status
+    if status_source != "http" and tool_status is not None:
+        if status in (None, tool_status):
+            status, status_source = tool_status, "tool"
+        else:
+            data = {}  # Conflicting evidence cannot identify a domain failure.
+    domain = numeric_error_code(data.get("error_code", data.get("code")))
+    envelope_code = numeric_error_code(data.get("code"))
+    if "error_code" in data and domain is not None and envelope_code is not None and domain != envelope_code:
+        ambiguous = True
+    rpc = numeric_error_code(data.get("code"))
+    rpc = rpc if rpc in {-32600, -32601, -32602, -32603} else None
+    if domain is not None and domain < 0:
+        domain = None
+    classification = "unknown"
+    if status == 401:
+        classification = "authentication_required"
+    elif status == 403:
+        classification = "permission_denied"
+    elif status == 400 and domain == 400 and isinstance(data.get("msg"), str):
+        classification = LOCAL_READBACK_ERRORS.get(data["msg"], "unknown")
+    elif status == 404 and data.get("msg") == "tool not found":
+        classification = "tool_unavailable"
+    if classification == "unknown" and status_source == "http" and status == 400:
+        detail = data.get("detail")
+        if isinstance(detail, str):
+            classification = {"Invalid JSON-RPC payload.": "rpc_payload_invalid",
+                              "Mcp-Session-Id header is required.": "mcp_session_required"}.get(detail, "unknown")
+    if classification == "unknown" and rpc is not None:
+        classification = {-32600: "rpc_request_invalid", -32601: "rpc_method_unavailable",
+                          -32602: "rpc_parameters_invalid", -32603: "rpc_internal_error"}[rpc]
+    if ambiguous:
+        classification = "unknown"
+    return {"read_available": False, "parent_exists": False if classification == "parent_model_missing" else None,
+            "row_count": None, "classification": classification, "status_code": status,
+            "status_source": status_source, "domain_error_code": domain, "rpc_error_code": rpc}
+
+
+def cleanup_export_readback_audit(client, target):
+    """One bounded GET-equivalent probe, never evidence for a prepared share."""
+    enterprise = target.get("enterprise_id")
+    sku = (target.get("market") or {}).get("store_app_id")
+    if (not isinstance(enterprise, str) or not re.fullmatch(r"[0-9a-f]{32}", enterprise)
+            or not isinstance(sku, str) or not sku):
+        return {"read_available": False, "parent_exists": None, "row_count": None,
+                "classification": "invalid_configuration"}
+    try:
+        # page=1/page_size=100 are accepted by the reference schema and runtime
+        # (MAX_PAGE_SIZE=200). This probe does not assume the deployed version.
+        result = client.call("rainbond_query_app_model_versions", {
+            "enterprise_id": enterprise, "source": "local", "app_model_id": sku,
+            "page": 1, "page_size": 100,
+        })
+    except Exception as error:
+        return readback_failure_summary(error)
+    if (not isinstance(result, dict) or result.get("enterprise_id") != enterprise
+            or result.get("source") != "local" or not isinstance(result.get("app_model"), dict)
+            or result["app_model"].get("app_id") != sku or not isinstance(result.get("items"), list)
+            or not all(isinstance(row, dict) for row in result["items"])):
+        return {"read_available": False, "parent_exists": None, "row_count": None,
+                "classification": "response_invalid"}
+    return {"read_available": True, "parent_exists": True, "row_count": len(result["items"])}
 
 
 def vm_bootstrap_contract(client, ctx, version):
@@ -125,6 +254,10 @@ def audit_targets(client, targets, plugin_ids, architecture):
             continue
         ctx["app_id"] = int(ctx["app_id"])
         item.update(ctx)
+        if plugin == "rainbond-enterprise-base" and target.get("require_cleanup_export_validation") is True:
+            probe = cleanup_export_readback_audit(client, target)
+            item["cleanup_export_readback"] = probe
+            item["checks"]["cleanup_export_readback"] = "available" if probe["read_available"] else "unavailable"
         region = ctx["region_name"]
         if region not in inventories:
             try:
