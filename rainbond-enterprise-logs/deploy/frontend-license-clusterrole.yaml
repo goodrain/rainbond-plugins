@@ -1,0 +1,9 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rainbond-enterprise-logs-frontend-license
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["rbd-license-info"]
+    verbs: ["get"]
