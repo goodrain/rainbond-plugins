@@ -45,6 +45,14 @@ def require(condition, code='runtime'):
         raise CleanupExportValidationError(code)
 
 
+def target_architecture(target):
+    architecture = target.get('arch')
+    require(isinstance(architecture, str) and architecture in ('amd64', 'arm64')
+            and isinstance(target.get('market'), dict) and target['market'].get('arch') == architecture,
+            'readback_identity')
+    return architecture
+
+
 def owned_name(name):
     return isinstance(name, str) and (name.startswith((
         'enterprise-base-disk-', 'rainbond-disk-', 'enterprise-base-license-reader'))
@@ -137,9 +145,10 @@ def portable_resources(resources, load_yaml):
 
 @validation_stage('runtime')
 def verify_template(template, source, target, version, config, load_yaml):
+    architecture = target_architecture(target)
     require(isinstance(template, dict) and isinstance(source, dict), 'readback_format')
     require(template.get('group_key') == target['market']['store_app_id'] and template.get('group_version') == version, 'readback_identity')
-    require(template.get('arch') == source.get('arch') == 'amd64', 'runtime')
+    require(template.get('arch') == source.get('arch') == architecture, 'runtime')
     plugin = template.get('platform_plugin')
     require(isinstance(plugin, dict) and plugin.get('is_platform_plugin') is True, 'protocol')
     require(config.get('plugin_id') == BASE_PLUGIN and config.get('plugin_type') == 'JSInject'
@@ -158,7 +167,7 @@ def verify_template(template, source, target, version, config, load_yaml):
     require(original.get('service_id') == target['components']['frontend']
             and original.get('service_cname') == config.get('frontend_component')
             and original.get('service_region') == target['region_name']
-            and original.get('arch') == 'amd64', 'baseline_identity')
+            and original.get('arch') == actual.get('arch') == architecture, 'baseline_identity')
     require(all(isinstance(original.get(key), str) and original[key] for key in (
         'service_id', 'tenant_id', 'service_key', 'service_cname', 'service_alias', 'deploy_version', 'image',
         'share_image', 'service_share_uuid')), 'baseline_identity')
@@ -223,6 +232,7 @@ def verify_prepared_result(result, target, version, share_id, source, config, lo
 @validation_stage('readback_identity')
 def verify_prepared_row(row, target, version, share_id, source, config, load_yaml):
     """The same identity and full template guard for either real storage reader."""
+    architecture = target_architecture(target)
     require(isinstance(row, dict) and type(row.get('ID')) is int and row['ID'] > 0
             and type(row.get('record_id')) is int and row['record_id'] == share_id
             and type(row.get('share_user')) is int and row['share_user'] > 0
@@ -230,7 +240,7 @@ def verify_prepared_row(row, target, version, share_id, source, config, load_yam
     require(row.get('app_id') == target['market']['store_app_id'] and row.get('version') == version
             and str(row.get('group_id')) == str(target['app_id']) and row.get('share_team') == target['team_name']
             and row.get('enterprise_id') == target['enterprise_id'] and row.get('source') == 'local'
-            and row.get('scope') == 'goodrain' and row.get('arch') == 'amd64' and not row.get('truncated'), 'readback_identity')
+            and row.get('scope') == 'goodrain' and row.get('arch') == architecture and not row.get('truncated'), 'readback_identity')
     # is_plugin is set by complete; false here is normal and not evidence of an
     # invalid template. is_complete must still identify the prepared window.
     require(row.get('is_complete') is False, 'readback_identity')
