@@ -16,7 +16,7 @@ TARGET = {
     'arch': 'amd64', 'enterprise_id': ENTERPRISE, 'team_name': 'source-team',
     'region_name': 'rainbond', 'app_id': 89, 'components': {'frontend': 'source-service'},
     'plugin_views': [], 'require_cleanup_export_validation': True,
-    'market': {'market_name': 'market', 'market_id': 1, 'store_app_id': 'base-sku', 'app_name': 'Base'},
+    'market': {'market_name': 'market', 'market_id': 1, 'store_app_id': 'base-sku', 'app_name': 'Base', 'arch': 'amd64'},
 }
 CONFIG = {
     'is_platform_plugin': True, 'plugin_id': PLUGIN, 'plugin_name': 'Base', 'plugin_type': 'JSInject',
@@ -25,10 +25,10 @@ CONFIG = {
 }
 
 
-def frozen_template():
-    return {'arch': 'amd64', 'group_key': 'private-snapshot', 'group_version': '4.0.5',
+def frozen_template(architecture='amd64'):
+    return {'arch': architecture, 'group_key': 'private-snapshot', 'group_version': '4.0.5',
             'apps': [{'service_id': 'source-service', 'service_cname': 'Base', 'service_alias': 'base',
-                      'service_region': 'rainbond', 'arch': 'amd64', 'deploy_version': 'build-405',
+                      'service_region': 'rainbond', 'arch': architecture, 'deploy_version': 'build-405',
                       'tenant_id': 'tenant-uuid', 'service_key': 'source-service',
                       'cmd': '', 'probes': [{'path': '/healthz'}], 'memory': 512,
                       'port_map_list': [{'container_port': 8080}], 'service_volume_map_list': [], 'mnt_relation_list': [],
@@ -42,7 +42,7 @@ def frozen_template():
                       'component_k8s_attributes': [
                           {'name': 'args', 'attribute_value': '["--serve"]'},
                           {'name': 'nodeName', 'attribute_value': 'source-node'},
-                          {'name': 'nodeSelector', 'attribute_value': '{"kubernetes.io/hostname":"source-node","kubernetes.io/arch":"amd64"}'},
+                          {'name': 'nodeSelector', 'attribute_value': json.dumps({'kubernetes.io/hostname': 'source-node', 'kubernetes.io/arch': architecture})},
                           {'name': 'volumes', 'attribute_value': '[{"name":"auth","secret":{"secretName":"enterprise-base-registry-auth"}},{"name":"business","configMap":{"name":"business"}}]'},
                           {'name': 'volumeMounts', 'attribute_value': '[{"name":"auth","mountPath":"/var/run/enterprise-registry-auth"},{"name":"business","mountPath":"/business"}]'}]}],
             'k8s_resources': [{'name': 'enterprise-base-registry-auth', 'kind': 'Secret',
@@ -55,8 +55,8 @@ def frozen_template():
             'source_component_groups': [{'ID': 17, 'group_key': 'installed-model', 'group_version': '4.0.4'}]}
 
 
-def prepared_template():
-    template = frozen_template()
+def prepared_template(architecture='amd64'):
+    template = frozen_template(architecture)
     template.update(group_key='base-sku', platform_plugin={**CONFIG, 'bundled_disk_cleanup': True,
                                                            'cleanup_installation_protocol': 1},
                     annotations={**template['annotations'], 'rainbond.io/cleanup-installation-protocol': '1'})
@@ -68,7 +68,7 @@ def prepared_template():
     app['extend_method_map']['min_node'] = 1
     app['component_k8s_attributes'] = [
         {'name': 'args', 'attribute_value': '["--serve"]'},
-        {'name': 'nodeSelector', 'attribute_value': 'kubernetes.io/arch: amd64'},
+        {'name': 'nodeSelector', 'attribute_value': f'kubernetes.io/arch: {architecture}'},
         {'name': 'volumes', 'attribute_value': '[{"name":"business","configMap":{"name":"business"}}]'},
         {'name': 'volumeMounts', 'attribute_value': '[{"name":"business","mountPath":"/business"}]'},
     ]
@@ -76,16 +76,16 @@ def prepared_template():
     return template
 
 
-def row():
+def row(architecture='amd64'):
     return {'ID': 61, 'share_user': 17, 'region_name': None, 'record_id': 73, 'version': '4.0.5', 'app_id': 'base-sku', 'group_id': 89,
             'share_team': 'source-team', 'enterprise_id': ENTERPRISE, 'source': 'local',
-            'scope': 'goodrain', 'is_complete': False, 'is_plugin': False, 'arch': 'amd64',
-            'app_template': json.dumps(prepared_template())}
+            'scope': 'goodrain', 'is_complete': False, 'is_plugin': False, 'arch': architecture,
+            'app_template': json.dumps(prepared_template(architecture))}
 
 
-def result():
+def result(architecture='amd64'):
     return {'enterprise_id': ENTERPRISE, 'source': 'local', 'app_model': {'app_id': 'base-sku'},
-            'items': [row()], 'total': 1, 'page': 1, 'page_size': 100}
+            'items': [row(architecture)], 'total': 1, 'page': 1, 'page_size': 100}
 
 
 class CleanupExportGuardTests(unittest.TestCase):
@@ -273,12 +273,11 @@ class CleanupExportGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(release.RainbondError, 'UNVERIFIED'):
             self.verify(response, source)
 
-    def test_target_flag_is_strict_and_base_amd64_only(self):
+    def test_target_flag_is_strict_and_base_only(self):
         for plugin, overrides in ((PLUGIN, {'require_cleanup_export_validation': 'true'}),
                                   (PLUGIN, {'enterprise_id': ''}), (PLUGIN, {'enterprise_id': 'other'}),
                                   ('rainbond-enterprise-logs', {}),
-                                  (PLUGIN, {'components': {'frontend': 'one', 'backend': 'two'}}),
-                                  (PLUGIN, {'arch': 'arm64', 'market': {**TARGET['market'], 'arch': 'arm64'}})):
+                                  (PLUGIN, {'components': {'frontend': 'one', 'backend': 'two'}})):
             with self.subTest(plugin=plugin, overrides=overrides):
                 target = {**TARGET, **overrides}
                 with mock.patch.dict(os.environ, {'PLUGIN_STAGING_TARGETS': json.dumps({plugin: target}),

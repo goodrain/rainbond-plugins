@@ -222,11 +222,12 @@ def load_target(plugin):
         raise RainbondError("require_cleanup_export_validation must be a boolean")
     if target.get("require_cleanup_export_validation"):
         if (plugin != "rainbond-enterprise-base" or target.get("platform_plugin_id", plugin) != plugin
-                or architecture != "amd64" or not components.get("frontend")
+                or target.get("arch") != architecture or market.get("arch") != architecture
+                or not components.get("frontend")
                 or len(set(components.values())) != 1 or target.get("plugin_views") != []
                 or not isinstance(target.get("enterprise_id"), str)
                 or not re.fullmatch(r"[0-9a-f]{32}", target["enterprise_id"])):
-            raise RainbondError("cleanup export validation requires a single-component amd64 Base target, plugin_views=[] and enterprise_id")
+            raise RainbondError("cleanup export validation requires a single-component Base target, explicit matching target/market arch, plugin_views=[] and enterprise_id")
     return target
 
 
