@@ -178,6 +178,13 @@ def load_target(plugin):
         for role, service_id in components.items()
     ):
         raise RainbondError(f"staging target for {plugin} needs a components object mapping roles to service IDs")
+    if "staging_recreate_components" in target:
+        roles = target["staging_recreate_components"]
+        if (not isinstance(roles, list) or not roles
+                or any(not isinstance(role, str) or role not in components for role in roles)
+                or len(set(roles)) != len(roles)
+                or any(list(components.values()).count(components[role]) != 1 for role in roles)):
+            raise RainbondError("staging_recreate_components must be nonempty unique component roles with unaliased service IDs")
     if "staging_build_only_components" in target:
         roles = target["staging_build_only_components"]
         if (not isinstance(roles, list)
@@ -789,6 +796,86 @@ def start_closed_dependencies(client, ctx, owned_service_ids, architecture):
     return [(f"dependency:{event['service_id']}", event["service_id"], event["event_id"]) for event in events]
 
 
+def staging_recreate_components(target, switch):
+    selected = {}
+    for role in target.get("staging_recreate_components", []):
+        if (sum(owner == role for owner, _, _ in switch) != 1
+                or role in target.get("staging_build_only_components", [])):
+            raise RainbondError("staging recreate requires a direct image deployment owned by this release")
+        selected[role] = target["components"][role]
+    return selected
+
+
+def read_recreate_state(client, ctx, selected, architecture, *, stopped=False):
+    """Verify scoped membership and independent runtime evidence without payload logs."""
+    try:
+        health = client.call("rainbond_get_app_health_overview", ctx)
+        components = health.get("components")
+    except Exception:
+        raise RainbondError("cannot verify staging recreate application membership") from None
+    if not isinstance(components, list):
+        raise RainbondError("staging recreate application has no component list")
+    known = {"running", "upgrade", "starting", "building", "waiting", "abnormal",
+             "some_abnormal", "closed", "undeploy", "stopping"}
+    closed = True
+    for role, service_id in selected.items():
+        matches = [item for item in components if isinstance(item, dict) and item.get("service_id") == service_id]
+        if len(matches) != 1:
+            raise RainbondError("staging recreate component membership is missing or ambiguous")
+        detail = read_release_component_detail(client, ctx, service_id)
+        if (detail.get("service_id") != service_id or detail.get("app_id", ctx["app_id"]) != ctx["app_id"]
+                or detail.get("build_upgrade") is not True):
+            raise RainbondError("staging recreate requires verified component identity and build_upgrade=true")
+        require_architecture(detail.get("arch"), architecture, f"recreate component {role}")
+        status, independent = matches[0].get("status"), detail.get("status")
+        if (not isinstance(status, str) or status.lower() not in known
+                or not isinstance(independent, str) or independent.lower() not in known):
+            raise RainbondError("staging recreate component runtime state is unknown")
+        if not stopped:
+            if status.lower() != independent.lower():
+                raise RainbondError("staging recreate component runtime states disagree before stop")
+            continue
+        try:
+            pods = client.call("rainbond_get_component_pods", {**ctx, "service_id": service_id})
+        except Exception:
+            raise RainbondError("cannot verify staging recreate component Pods") from None
+        if (not isinstance(pods, dict) or type(pods.get("total")) is not int or pods["total"] < 0
+                or not isinstance(pods.get("items"), list)
+                or (pods["total"] == 0) != (pods["items"] == [])):
+            raise RainbondError("staging recreate component Pod state is unverifiable")
+        closed = closed and status.lower() == independent.lower() == "closed" and pods["total"] == 0
+    return closed
+
+
+def stop_recreate_components(client, ctx, selected, architecture, deadline, sleep):
+    if not selected:
+        return
+    read_recreate_state(client, ctx, selected, architecture)
+    if time.monotonic() >= deadline:
+        raise RainbondError("staging recreate ran out of time before stop")
+    log(f"stopping {len(selected)} explicitly selected staging components in app {ctx['app_id']}")
+    try:
+        result = client.call("rainbond_operate_app", {**ctx, "action": "stop", "service_ids": list(selected.values())})
+    except Exception:
+        # A failed write may have applied. Never retry it or expose its payload.
+        raise RainbondError("staging recreate stop failed; inspect app state before retrying") from None
+    events = result.get("event_ids") if isinstance(result, dict) else None
+    if (not isinstance(events, list) or len(events) != len(selected)
+            or any(not isinstance(event, dict) or event.get("service_id") not in selected.values()
+                   or not isinstance(event.get("event_id"), str) or not event["event_id"].strip() for event in events)
+            or {event["service_id"] for event in events} != set(selected.values())):
+        raise RainbondError("staging recreate stop returned unverified event_ids; inspect app state before retrying")
+    while time.monotonic() < deadline:
+        closed = read_recreate_state(client, ctx, selected, architecture, stopped=True)
+        remaining = deadline - time.monotonic()
+        if closed and remaining > 0:
+            return
+        if remaining <= 0:
+            break
+        sleep(min(10, remaining))
+    raise RainbondError("staging recreate components did not become CLOSED with zero Pods in time")
+
+
 def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.sleep):
     target = load_target(plugin)
     normalize_metadata = target.get("snapshot_resource_normalize_metadata", False)
@@ -822,6 +909,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
 
     owners = {role: service_id for role, service_id, _ in switch}
     owners.update({role: components[role] for role in redeploy})
+    recreate = staging_recreate_components(target, switch)
     details = verify_component_architectures(client, ctx, target)
     verify_component_image_sources(client, ctx, owners, details)
     build_only = build_only_components(target)
@@ -830,6 +918,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
         source_ids, _ = verify_build_only_state(client, ctx, target, build_only, owners=owners)
     # Exclude physical IDs, including any alternative role names for them.
     owned_service_ids = set(owners.values()) | set(build_only.values())
+    stop_recreate_components(client, ctx, recreate, target.get("arch", "amd64"), deadline, sleep)
     events = start_closed_dependencies(client, ctx, owned_service_ids, target.get("arch", "amd64"))
     for owner, service_id, name, image, component in env_updates:
         log(f"[{owner}] setting {name}={image} ({component} image)")
