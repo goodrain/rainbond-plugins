@@ -1,5 +1,7 @@
 name: Verify enterprise node image integration against GitHub main
 on:
+  push:
+    branches: ['codex/verify-node-cleanup-main-20261210']
   workflow_dispatch:
 jobs:
   plugin:
