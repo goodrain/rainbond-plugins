@@ -6,11 +6,15 @@ import (
 	"github.com/ccfos/nightingale/v6/pkg/tplx"
 	"github.com/prometheus/client_golang/prometheus"
 	"html/template"
+	"os"
 	"testing"
 )
 
 // 该文件仅用于本地调试，并未做断言处理
 func TestIamEmailSender_Send(t *testing.T) {
+	if os.Getenv("N9E_RUN_NOTIFICATION_INTEGRATION_TESTS") != "1" {
+		t.Skip("external notification delivery requires explicit integration-test opt-in")
+	}
 	contacts := []byte(`{"iam_email":"yangk@rainbond.com"}`)
 	msgCtx := MessageContext{
 		//INSERT INTO `users` (`id`, `username`, `nickname`, `password`, `phone`, `email`, `portrait`, `roles`, `contacts`, `maintainer`, `create_at`, `create_by`, `update_at`, `update_by`) VALUES

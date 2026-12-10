@@ -221,3 +221,7 @@ goodrain 组织是免费版，私有仓库不能设置必需检查，GitHub 不�
 
 - 发布走的是控制台原有的「发布到应用市场」流程（MCP 的 `rainbond_create_app_share_record` → `rainbond_submit_app_share_info` → 同步事件 → `rainbond_complete_app_share`），和界面上点「发布」一样，并且固定勾选「作为平台插件」（`is_plugin: true`），新版本会挂在 `store_app_id` 这个已有市场应用下。同步事件会把镜像推到应用市场的镜像仓库，所以发布要几分钟到二十几分钟。目标里可以写 `market.market_name`，不写时按 `market_id` 在测试环境查市场名称。
 - 当前生产环境里的「插件前端」组件用的是 `rainbond-enterprise-logs:v1.0-enterprise` 镜像，原因是 rainbond-console 生成 RBDPlugin 时会挑选依赖组件的 svc。发版后，模板里的前端组件会换成 `rbd-plugins/rainbond-observability:<版本>`。
+
+告警 N9e 的 `directory` 保留 Go 模块路径，单独的可选 `context` 包含同一插件内的 Go 源码和 `web`；未配置时 Docker 仍使用 `directory`。生产构建在 BUILDPLATFORM 上用锁定依赖编译当前 `web`（实际输出 `web/pub`），再用 statik v0.1.7 生成归档；构建上下文排除旧归档和本地 Web 产物。Go 原生验证器必须证明文件集合、SHA256 及实际静态 HTTP 响应内容均与本次产物一致，随后才交叉编译 amd64/arm64 的 N9e。源码中的 URL 语义测试也在 Web 构建前运行；无需手工提交 `n9e/front/statik/statik.go`，生成归档不得加入 Git。运行镜像入口、端口和配置路径保持原契约。
+
+N9e 的 IAM 邮件和电话发送集成测试会调用外部通知服务，默认通过 `t.Skip` 跳过。只有人工明确授权通知测试并显式设置 `N9E_RUN_NOTIFICATION_INTEGRATION_TESTS=1` 时才运行；PR 和发布 CI 不得设置该变量，正常 `go test ./...` 仍执行其余全部测试。
