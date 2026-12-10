@@ -3,6 +3,7 @@ package router
 import (
 	"fmt"
 	"net/http"
+	"os"
 	"path"
 	"runtime"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/ccfos/nightingale/v6/pkg/aop"
 	"github.com/ccfos/nightingale/v6/pkg/ctx"
 	"github.com/ccfos/nightingale/v6/pkg/httpx"
+	"github.com/ccfos/nightingale/v6/pkg/rainbondsso"
 	"github.com/ccfos/nightingale/v6/pkg/version"
 	"github.com/ccfos/nightingale/v6/prom"
 	"github.com/ccfos/nightingale/v6/pushgw/idents"
@@ -48,10 +50,14 @@ type Router struct {
 	UserCache         *memsto.UserCacheType
 	UserGroupCache    *memsto.UserGroupCacheType
 	Ctx               *ctx.Context
+
+	RainbondSSOEnabled bool
+	RainbondSSO        rainbondVerifier
+	rainbondUsers      *rainbondUserHooks
 }
 
 func New(httpConfig httpx.Config, center cconf.Center, alert aconf.Alert, operations cconf.Operation, ds *memsto.DatasourceCacheType, ncc *memsto.NotifyConfigCacheType, pc *prom.PromClientMap, tdendgineClients *tdengine.TdengineClientMap, redis storage.Redis, sso *sso.SsoClient, ctx *ctx.Context, metaSet *metas.Set, idents *idents.Set, tc *memsto.TargetCacheType, uc *memsto.UserCacheType, ugc *memsto.UserGroupCacheType) *Router {
-	return &Router{
+	router := &Router{
 		HTTP:              httpConfig,
 		Center:            center,
 		Alert:             alert,
@@ -69,6 +75,12 @@ func New(httpConfig httpx.Config, center cconf.Center, alert aconf.Alert, operat
 		UserGroupCache:    ugc,
 		Ctx:               ctx,
 	}
+	binding, err := rainbondsso.FromEnvironment(os.LookupEnv)
+	router.RainbondSSOEnabled = binding.Enabled
+	if err == nil && binding.Enabled {
+		router.RainbondSSO, _ = rainbondsso.New(binding)
+	}
+	return router
 }
 
 func stat() gin.HandlerFunc {
@@ -159,7 +171,9 @@ func (rt *Router) Config(r *gin.Engine) {
 
 	pagesPrefix := "/api/n9e"
 	pages := r.Group(pagesPrefix)
+	pages.Use(rt.rainbondBrowserGate())
 	{
+		pages.GET("/auth/mode", rt.authModeGet)
 
 		if rt.Center.AnonymousAccess.PromQuerier {
 			pages.Any("/proxy/:id/*url", rt.dsProxy)

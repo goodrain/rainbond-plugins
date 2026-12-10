@@ -93,6 +93,9 @@ func (rt *Router) jwtAuth() gin.HandlerFunc {
 }
 
 func (rt *Router) auth() gin.HandlerFunc {
+	if rt.RainbondSSOEnabled {
+		return rt.rainbondAuth()
+	}
 	if rt.HTTP.ProxyAuth.Enable {
 		return rt.proxyAuth()
 	} else {
@@ -103,6 +106,10 @@ func (rt *Router) auth() gin.HandlerFunc {
 // if proxy auth is enabled, mock jwt login/logout/refresh request
 func (rt *Router) jwtMock() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if rt.RainbondSSOEnabled {
+			rainbondFailure(c, http.StatusUnauthorized)
+			return
+		}
 		if !rt.HTTP.ProxyAuth.Enable {
 			c.Next()
 			return
@@ -122,6 +129,14 @@ func (rt *Router) jwtMock() gin.HandlerFunc {
 
 func (rt *Router) user() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if rt.RainbondSSOEnabled {
+			if _, ok := c.Get("rainbond_user"); !ok {
+				rainbondFailure(c, http.StatusUnauthorized)
+				return
+			}
+			c.Next()
+			return
+		}
 		userid := c.MustGet("userid").(int64)
 		username := c.MustGet("username").(string)
 		iamUsername := c.MustGet("iam_username").(string)
