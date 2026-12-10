@@ -32,18 +32,18 @@ assert.strictEqual(
   buildIframeSrc(
     '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm',
     '#/alert-rules',
-    'jwt.token.value',
+    'must-not-be-forwarded',
   ),
-  '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/?token=jwt.token.value#/alert-rules',
+  '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/#/alert-rules',
 );
 
 assert.strictEqual(
   buildIframeSrc(
     '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/',
     '#/alert-rules',
-    'token with spaces',
+    'also-must-not-be-forwarded',
   ),
-  '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/?token=token%20with%20spaces#/alert-rules',
+  '/console/regions/rainbond/backend/plugins/rainbond-enterprise-alarm/#/alert-rules',
 );
 
 assert.strictEqual(

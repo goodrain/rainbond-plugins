@@ -17,7 +17,7 @@
 import React, { useEffect, useState, createContext, useRef } from 'react';
 import { HashRouter as Router, Switch, Route } from 'react-router-dom';
 // Modal 会被注入的代码所使用，请不要删除
-import { ConfigProvider, Modal } from 'antd';
+import { ConfigProvider, Modal, Result, Button, Spin } from 'antd';
 import zhCN from 'antd/lib/locale/zh_CN';
 import enUS from 'antd/lib/locale/en_US';
 import 'antd/dist/antd.less';
@@ -25,6 +25,8 @@ import { useTranslation } from 'react-i18next';
 import _ from 'lodash';
 import TaskOutput from '@/pages/taskOutput';
 import { withBasePath } from '@/utils/basePath';
+import { getRequestBasePath } from '@/utils/request';
+import { AuthenticationState, authenticationStateForError, isRainbondManaged, loadAuthenticationMode } from '@/utils/hostSession';
 import TaskHostOutput from '@/pages/taskOutput/host';
 import { getAuthorizedDatasourceCates, Cate } from '@/components/AdvancedWrap';
 import { GetProfile } from '@/services/account';
@@ -121,6 +123,8 @@ function App() {
   const { t, i18n } = useTranslation();
   const isPlus = useIsPlus();
   const initialized = useRef(false);
+  const [initializationError, setInitializationError] = useState<AuthenticationState | null>(null);
+  const [initializationAttempt, setInitializationAttempt] = useState(0);
   const defaultBusinessGroupKey = getDefaultBusinessGroupKey();
   const [commonState, setCommonState] = useState<ICommonState>({
     datasourceCateOptions: [],
@@ -181,16 +185,29 @@ function App() {
   });
 
   useEffect(() => {
-    try {
-      (async () => {
+    const showAuthenticationError = (event: Event) => setInitializationError(authenticationStateForError({
+      authState: (event as CustomEvent).detail,
+    }));
+    window.addEventListener('rainbond-auth-state', showAuthenticationError);
+    return () => window.removeEventListener('rainbond-auth-state', showAuthenticationError);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const initialize = async () => {
+        await loadAuthenticationMode(getRequestBasePath());
+        const requireUser = !anonymous || isRainbondManaged();
+        let profile;
+        if (requireUser) ({ dat: profile } = await GetProfile());
+        if (isRainbondManaged() && /^\/(login|callback)(\/|$)/.test(hashPath)) window.location.hash = '#/alert-rules';
         const iconLink = document.querySelector("link[rel~='icon']") as any;
         let siteInfo;
         const siteInfoStr = await getN9eConfig('site_info');
         if (siteInfoStr) {
           try {
             siteInfo = JSON.parse(siteInfoStr);
-          } catch (e) {
-            console.error(e);
+          } catch (_) {
+            siteInfo = undefined;
           }
         }
         document.title = siteInfo?.page_title || 'Nightingale';
@@ -198,8 +215,7 @@ function App() {
           iconLink.href = siteInfo?.favicon_url || withBasePath('/image/favicon.svg');
         }
         // 非匿名访问，需要初始化一些公共数据
-        if (!anonymous) {
-          const { dat: profile } = await GetProfile();
+        if (requireUser) {
           const { dat: busiGroups } = await getBusiGroups();
           const datasourceList = await getDatasourceBriefList();
           const { licenseRulesRemaining, licenseExpireDays, feats } = await getLicense(t);
@@ -211,6 +227,7 @@ function App() {
           window.localStorage.setItem('curBusiId', String(defaultBusiId));
           const defaultBusinessGroupKey = String(commonState.businessGroup.key || busiGroups?.[0]?.id || '');
           window.localStorage.setItem('businessGroupKey', defaultBusinessGroupKey);
+          if (cancelled) return;
           initialized.current = true;
           setCommonState((state) => {
             return {
@@ -239,6 +256,7 @@ function App() {
         } else {
           const curHashPath = location.hash.replace(/^#/, '') || '/';
           const datasourceList = !_.some(['/login', '/callback'], (route) => curHashPath.startsWith(route)) ? await getDatasourceBriefList() : [];
+          if (cancelled) return;
           initialized.current = true;
           setCommonState((state) => {
             return {
@@ -249,11 +267,12 @@ function App() {
             };
           });
         }
-      })();
-    } catch (error) {
-      console.error(error);
-    }
-  }, []);
+    };
+    void initialize().catch((error) => {
+      if (!cancelled) setInitializationError(authenticationStateForError(error));
+    });
+    return () => { cancelled = true; };
+  }, [initializationAttempt]);
 
   useEffect(() => {
     const curHashPath = location.hash.replace(/^#/, '') || '/';
@@ -265,17 +284,26 @@ function App() {
     }
   }, [commonState.darkMode]);
 
-  useEffect(() => {
-    const queryString = window.location.search;
-    // 解析查询字符串为对象
-    const params = new URLSearchParams(queryString);
-    // 获取特定参数的值
-    const grToken = params.get('token') || '';
-    window.localStorage.setItem('grToken', String(grToken));
-  }, []);
-  // 初始化中不渲染任何内容
+  if (initializationError) {
+    const messages = {
+      expired: 'Rainbond 登录已失效，请返回 Rainbond 登录。',
+      forbidden: '当前用户无权访问此集群的告警中心。',
+      unsupported: '当前平台或告警版本不支持免登录，请升级后重试。',
+      unavailable: '平台认证暂不可用，请稍后重试。',
+    };
+    return <Result
+      status={initializationError === 'forbidden' ? '403' : 'warning'}
+      title={messages[initializationError]}
+      extra={initializationError === 'expired' ? <Button type="primary" href="/" target="_top">返回 Rainbond 登录</Button>
+        : <Button onClick={() => {
+          initialized.current = false;
+          setInitializationError(null);
+          setInitializationAttempt((attempt) => attempt + 1);
+        }}>重试</Button>}
+    />;
+  }
   if (!initialized.current) {
-    return null;
+    return <Spin tip="正在加载告警中心…" />;
   }
   const customizeRenderEmpty = () => (
     <div style={{ textAlign: 'center', padding: 24 }}>

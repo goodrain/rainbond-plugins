@@ -242,6 +242,11 @@ def load_target(plugin):
                 or not isinstance(target.get("enterprise_id"), str)
                 or not re.fullmatch(r"[0-9a-f]{32}", target["enterprise_id"])):
             raise RainbondError("cleanup export validation requires a single-component Base target, explicit matching target/market arch, plugin_views=[] and enterprise_id")
+    from alarm_sso_release import AlarmSSOError, validate_target as validate_alarm_target
+    try:
+        validate_alarm_target(plugin, target)
+    except AlarmSSOError as exc:
+        raise RainbondError(str(exc), status_code=exc.status_code) from None
     return target
 
 
@@ -1076,10 +1081,25 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     source_ids = None
     if build_only:
         source_ids, _ = verify_build_only_state(client, ctx, target, build_only, owners=owners)
+    from alarm_sso_release import (AlarmSSOError, prepare_source, read_source_status,
+                                   validate_plan as validate_alarm_plan, validate_target as validate_alarm_target)
+    try:
+        alarm_role = validate_alarm_target(plugin, target)
+        if alarm_role is not None:
+            validate_alarm_plan(target, alarm_role, switch, env_updates)
+            backend = components[alarm_role]
+            require_architecture(details.get(backend, {}).get("arch"), target.get("arch", "amd64"), "Alarm SSO backend")
+            read_source_status(client, plugin, target, error_type=RainbondError)
+    except AlarmSSOError as exc:
+        raise RainbondError(str(exc), status_code=exc.status_code) from None
     http_ports = ensure_staging_http_ports(client, ctx, target, http_owners, details)
     # Exclude physical IDs, including any alternative role names for them.
     owned_service_ids = set(owners.values()) | set(build_only.values())
     stop_recreate_components(client, ctx, recreate, target.get("arch", "amd64"), deadline, sleep)
+    try:
+        prepare_source(client, plugin, target, switch, env_updates, error_type=RainbondError)
+    except AlarmSSOError as exc:
+        raise RainbondError(str(exc), status_code=exc.status_code) from None
     events = start_closed_dependencies(client, ctx, owned_service_ids, target.get("arch", "amd64"))
     for owner, service_id, name, image, component in env_updates:
         log(f"[{owner}] setting {name}={image} ({component} image)")
@@ -1542,6 +1562,57 @@ def verify_cleanup_prepared_export(client, target, version, share_id, source, co
     log("cleanup prepared export verified for the current share record")
 
 
+def alarm_source_snapshot(client, target, ctx, snapshot, version):
+    """Read the immutable restore baseline; it is not a portable delivery template."""
+    from alarm_sso_release import AlarmSSOError
+    try:
+        result = client.call("rainbond_get_app_version_snapshot_detail", {
+            **ctx, "version_id": int(snapshot["version_id"]),
+        })
+        if not isinstance(result, dict) or str(result.get("app_id")) != str(target["app_id"]):
+            raise AlarmSSOError("source_snapshot")
+        detail = result.get("detail")
+        if (not isinstance(detail, dict) or str(detail.get("version_id")) != str(snapshot["version_id"])
+                or detail.get("version") != version or snapshot.get("version") != version):
+            raise AlarmSSOError("source_snapshot")
+        source = detail.get("template")
+        if (not isinstance(source, dict) or source.get("group_version") != version
+                or source.get("group_key") != snapshot.get("app_model_id")):
+            raise AlarmSSOError("source_snapshot")
+        return source
+    except Exception:
+        raise RainbondError("alarm SSO UNVERIFIED [source_snapshot]; publication is blocked") from None
+
+
+def verify_alarm_prepared_export(client, target, version, share_id, source, config,
+                                 submit_result=None, recover_unknown=False, require_submit=False, source_identity=None):
+    """Require the actual pending receipt; unknown writes use one owner GET, never replay."""
+    from alarm_sso_export_guard import verify_prepared_receipt
+    from alarm_sso_release import AlarmSSOError
+    try:
+        yaml, loader = snapshot_yaml()
+
+        def load_yaml(raw):
+            return yaml.load(raw, Loader=loader)
+
+        result = submit_result
+        if require_submit and (not isinstance(result, dict) or result.get("submitted") is not True):
+            raise AlarmSSOError("export_identity")
+        receipt_fields = {"prepared_export_supported", "prepared_export_available", "prepared_export_status",
+                          "prepared_export_reason", "prepared_export_version"}
+        if recover_unknown or not isinstance(result, dict) or not receipt_fields.intersection(result):
+            result = client.call("rainbond_get_app_share_record", {
+                "team_name": target["team_name"], "region_name": target["region_name"],
+                "app_id": target["app_id"], "record_id": share_id,
+            })
+        verify_prepared_receipt(result, target, version, share_id, source, config, load_yaml, source_identity)
+    except Exception as exc:
+        code = exc.code if isinstance(exc, AlarmSSOError) else "export_read"
+        raise RainbondError("alarm SSO UNVERIFIED [{}]; publication is blocked".format(code),
+                            status_code=getattr(exc, "status_code", None)) from None
+    log("alarm SSO prepared export verified for the current share record")
+
+
 def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.sleep, repair_metadata=False):
     """Publish a staging snapshot through the console's normal publish flow.
 
@@ -1553,8 +1624,16 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
     target = load_target(plugin)
     normalize_metadata = target.get("snapshot_resource_normalize_metadata", False)
     cleanup_validation = target.get("require_cleanup_export_validation", False)
-    if normalize_metadata or cleanup_validation:
+    alarm_validation = "alarm_host_sso" in target
+    alarm_identity = None
+    if normalize_metadata or cleanup_validation or alarm_validation:
         snapshot_yaml()
+    if alarm_validation:
+        from alarm_sso_release import AlarmSSOError, read_source_status
+        try:
+            alarm_identity = read_source_status(client, plugin, target, error_type=RainbondError, require_prepared=True)
+        except AlarmSSOError as exc:
+            raise RainbondError(str(exc), status_code=exc.status_code) from None
     ctx = staging_context(target)
     deadline = time.monotonic() + timeout
     snapshot = find_snapshot_item(client, ctx, version=version, version_id=version_id)
@@ -1588,6 +1667,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
         check_version(client, plugin, version)
     platform_config = platform_plugin_config(client, plugin, target, ctx)
     source = cleanup_source_snapshot(client, target, ctx, snapshot, version) if cleanup_validation else None
+    if alarm_validation:
+        source = alarm_source_snapshot(client, target, ctx, snapshot, version)
     scope_target = {"store_id": market_name}
     description = snapshot.get("app_version_info") or f"{plugin} {version}"
     # ShareRecord.share_app_version_info is limited to 255 characters, whereas
@@ -1630,7 +1711,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
         try:
             submitted = client.call("rainbond_submit_app_share_info", submit_arguments)
         except Exception as exc:
-            if not cleanup_validation:
+            if not cleanup_validation and not alarm_validation:
                 raise
             status = safe_http_status(getattr(exc, "status_code", None))
             unknown = (isinstance(exc, RainbondError)
@@ -1639,15 +1720,25 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             if not unknown:
                 # Explicit 4xx (including retryable-marked 408/429) and
                 # unclassified failures are refusals, never recovery signals.
+                if alarm_validation:
+                    raise RainbondError("alarm SSO UNVERIFIED [submit_rejected]; publication is blocked",
+                                        status_code=status) from None
                 raise cleanup_validation_error("share submit", exc, "submit_rejected") from None
             # Do not repeat the unknown write. Only current persisted evidence
             # from the owner's GET can recover it, with the same strong guard.
-            verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config,
-                                           recover_unknown=True)
+            if alarm_validation:
+                verify_alarm_prepared_export(client, target, version, share_id, source, platform_config,
+                                             recover_unknown=True, source_identity=alarm_identity)
+            else:
+                verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config,
+                                               recover_unknown=True)
         else:
             if cleanup_validation:
                 verify_cleanup_prepared_export(client, target, version, share_id, source, platform_config,
                                                submit_result=submitted, require_submit=True)
+            if alarm_validation:
+                verify_alarm_prepared_export(client, target, version, share_id, source, platform_config,
+                                             submit_result=submitted, require_submit=True, source_identity=alarm_identity)
         wait_for_share_events(client, ctx, share_id, deadline, sleep=sleep)
         result = client.call("rainbond_complete_app_share", {
             "team_name": ctx["team_name"],
@@ -1667,6 +1758,8 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             except RainbondError as exc:
                 if cleanup_validation:
                     log("warning: could not give up the uncompleted cleanup share record")
+                elif alarm_validation:
+                    log("warning: could not give up the uncompleted alarm SSO share record")
                 else:
                     log(f"warning: could not give up share record {share_id}: {exc}")
 

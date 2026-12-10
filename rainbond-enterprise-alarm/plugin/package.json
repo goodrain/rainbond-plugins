@@ -6,7 +6,7 @@
     "dev": "cross-env NODE_ENV=development webpack serve --config ./build/webpack.dev.config.js --open",
     "build": "cross-env NODE_ENV=production webpack --config ./build/webpack.prod.config.js",
     "build:report": "cross-env NODE_ENV=production REPORT=true webpack --config ./build/webpack.prod.config.js",
-    "test": "node scripts/test-iframe-url.js && node scripts/test-plugin-shell.js",
+    "test": "node scripts/test-iframe-url.js && node scripts/test-plugin-shell.js && node --test scripts/test-session-context.js",
     "eslint:init": "eslint --init",
     "prepare": "husky install",
     "lint-staged": "lint-staged",
