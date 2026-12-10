@@ -1,5 +1,7 @@
 **/.git
 web/node_modules
+web/.env.local
+web/.env.*.local
 web/pub
 web/dist
 n9e/front/statik

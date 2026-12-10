@@ -1,5 +1,6 @@
 """N9e image builds must consume the current sibling web source and verify its embedding."""
 import copy
+import fnmatch
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,13 @@ PLUGIN = 'rainbond-enterprise-alarm'
 
 
 class N9eWebBuildTests(unittest.TestCase):
+    def test_context_excludes_local_env_overrides_and_keeps_public_production_env(self):
+        patterns = (ROOT / PLUGIN / '.dockerignore').read_text().splitlines()
+        for name in ('web/.env.local', 'web/.env.production.local', 'web/.env.development.local'):
+            with self.subTest(name=name):
+                self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
+        self.assertFalse(any(fnmatch.fnmatchcase('web/.env.production', pattern) for pattern in patterns))
+
     def test_release_and_pr_keep_go_module_but_include_sibling_web_context(self):
         plan = changed_plugins.release_plan(PLUGIN, CATALOG, 'registry.example/plugins', '2.5.3')
         backend = next(item for item in plan['components'] if item['component'] == 'n9e')
