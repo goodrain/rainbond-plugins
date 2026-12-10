@@ -1,0 +1,8 @@
+**/.git
+web/node_modules
+web/pub
+web/dist
+n9e/front/statik
+n9e/docker
+n9e/doc
+n9e/*.md

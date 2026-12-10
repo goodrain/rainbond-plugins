@@ -38,7 +38,8 @@
           "directory": "rainbond-enterprise-alarm/n9e",
           "dockerfile": "Dockerfile",
           "image_name": "rainbond-enterprise-alarm-n9e",
-          "smoke_command": "test -x /app/n9e"
+          "smoke_command": "test -x /app/n9e",
+          "context": "rainbond-enterprise-alarm"
         }
       ],
       "release": {

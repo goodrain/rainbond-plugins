@@ -179,7 +179,7 @@ jobs:
       - name: Build backend image
         uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.target.directory }}
+          context: ${{ matrix.target.context || matrix.target.directory }}
           file: ${{ matrix.target.directory }}/${{ matrix.target.dockerfile }}
           platforms: linux/${{ matrix.arch }}
           load: true

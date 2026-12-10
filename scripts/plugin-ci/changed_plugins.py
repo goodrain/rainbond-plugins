@@ -96,8 +96,20 @@ def backend_entries(key, entry):
                  'bundled': True}]
     single = entry.get("backend") or {}
     if single.get("enabled"):
-        return [{**single, "component": "backend"}]
-    return [be for be in entry.get("backends") or [] if be.get("enabled", True)]
+        backends = [{**single, "component": "backend"}]
+    else:
+        backends = [be for be in entry.get("backends") or [] if be.get("enabled", True)]
+    for backend in backends:
+        if 'context' not in backend:
+            continue
+        context = backend['context']
+        directory = backend['directory']
+        if (not isinstance(context, str) or os.path.isabs(context) or '\\' in context
+                or any(part in {'', '.', '..'} for part in context.split('/'))
+                or (context != key and not context.startswith(key + '/'))
+                or (directory != context and not directory.startswith(context + '/'))):
+            raise ValueError(f'{key} has an invalid backend build context')
+    return backends
 
 
 def cache_key(key, component):
@@ -177,6 +189,7 @@ def release_plan(key, catalog, registry, version):
             "kind": "backend",
             "cache_key": cache_key(key, be["component"]),
             "directory": be["directory"],
+            **({"context": be["context"]} if "context" in be else {}),
             "dockerfile": be.get("dockerfile", "Dockerfile"),
             "image_name": be["image_name"],
             "image": f"{registry}/{be['image_name']}:{version}",
@@ -218,6 +231,7 @@ def build_matrix(files, catalog, extra_plugins=()):
                 "component": be["component"],
                 "cache_key": cache_key(key, be["component"]),
                 "directory": directory,
+                **({"context": be["context"]} if "context" in be else {}),
                 "dockerfile": be.get("dockerfile", "Dockerfile"),
                 "image_name": be["image_name"],
                 "smoke_command": be.get("smoke_command", ""),
