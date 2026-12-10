@@ -12,6 +12,7 @@ import (
 type NodeSelection struct {
 	SourcePod, SourceUID, NodeName string
 	Target                         ManagedTarget
+	ImageMetadata                  string `json:"imageMetadata,omitempty"`
 }
 
 // Submit creates or reconciles a suspended job for an already admitted operation.
@@ -38,7 +39,9 @@ func (c *NodeCoordinator) selectionAction(ctx context.Context, r NodeRequest, se
 		NodeUID          string `json:"node_uid"`
 		Entry            string `json:"entry"`
 		EntryFingerprint string `json:"entry_fingerprint"`
-	}{r, selection.SourcePod, selection.SourceUID, selection.NodeName, selection.Target.NodeUID, selection.Target.Entry, selection.Target.Fingerprint})
+		ResourceType     string `json:"resource_type,omitempty"`
+		ImageMetadata    string `json:"image_metadata,omitempty"`
+	}{r, selection.SourcePod, selection.SourceUID, selection.NodeName, selection.Target.NodeUID, selection.Target.Entry, selection.Target.Fingerprint, selection.Target.Kind, selection.ImageMetadata})
 }
 
 // Start requests source revalidation and startup of the original suspended Job.
@@ -60,6 +63,7 @@ type NodeProgress struct {
 	Outcome     string `json:"outcome"`
 	Execution   struct {
 		Protocol              int        `json:"protocol"`
+		ResourceType          string     `json:"resource_type,omitempty"`
 		CanceledBeforeGrantAt *time.Time `json:"canceled_before_grant_at"`
 		ContainerID           string     `json:"container_id"`
 		ImageID               string     `json:"image_id"`
@@ -70,9 +74,10 @@ type NodeProgress struct {
 		PodUID                string     `json:"pod_uid"`
 		FinishedAt            *time.Time `json:"finished_at"`
 		Result                *struct {
-			State  string              `json:"state"`
-			Before *ManagedMeasurement `json:"before"`
-			After  *ManagedMeasurement `json:"after"`
+			ResourceType string              `json:"resourceType,omitempty"`
+			State        string              `json:"state"`
+			Before       *ManagedMeasurement `json:"before"`
+			After        *ManagedMeasurement `json:"after"`
 		} `json:"result"`
 	} `json:"execution"`
 }
@@ -100,7 +105,7 @@ func (c *NodeCoordinator) Progress(ctx context.Context, r NodeRequest, target Ma
 	}
 	job := *reply.Bean.Job
 	execution := job.Execution
-	if job.StorageID != r.StorageID || job.Generation != r.Generation || job.OperationID != r.OperationID || execution.Protocol != 1 || execution.NodeUID != target.NodeUID || execution.Entry != target.Entry || execution.Fingerprint != target.Fingerprint {
+	if job.StorageID != r.StorageID || job.Generation != r.Generation || job.OperationID != r.OperationID || execution.Protocol != 1 || execution.ResourceType != target.Kind || execution.NodeUID != target.NodeUID || execution.Entry != target.Entry || execution.Fingerprint != target.Fingerprint {
 		return denied, ErrNodeCoordination
 	}
 	if execution.CanceledBeforeGrantAt != nil {
@@ -109,7 +114,7 @@ func (c *NodeCoordinator) Progress(ctx context.Context, r NodeRequest, target Ma
 		}
 		return job, nil
 	}
-	if execution.Result != nil && !validManagedReport(ManagedExecution{State: execution.Result.State, Before: execution.Result.Before, After: execution.Result.After}) {
+	if execution.Result != nil && (execution.Result.ResourceType != execution.ResourceType || !validManagedReport(ManagedExecution{ResourceType: execution.Result.ResourceType, State: execution.Result.State, Before: execution.Result.Before, After: execution.Result.After})) {
 		return denied, ErrNodeCoordination
 	}
 	if job.State == "finished" && (execution.Result == nil || execution.Result.State == "unknown" || job.Outcome != execution.Result.State || execution.FinishedAt == nil || execution.FinishedAt.IsZero() || !validNodeLocator(NodeExecutorLocator{Pod: execution.PodName, PodUID: execution.PodUID})) {

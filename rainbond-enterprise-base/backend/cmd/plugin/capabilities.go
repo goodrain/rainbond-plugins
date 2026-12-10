@@ -6,6 +6,7 @@ import (
 )
 
 type runtimeCapabilities struct {
+	NodeImageCleanupProtocol    int `json:"node_image_cleanup_protocol"`
 	Protocol                    int `json:"protocol"`
 	CleanupInstallationProtocol int `json:"cleanup_installation_protocol"`
 }
@@ -21,5 +22,6 @@ func pluginCapabilities(executorDirectory string) runtimeCapabilities {
 		}
 	}
 	result.CleanupInstallationProtocol = 1
+	result.NodeImageCleanupProtocol = 1
 	return result
 }

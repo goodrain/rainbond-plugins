@@ -46,7 +46,7 @@ type Rule struct {
 	IdleDays           int `json:"idleDays"`
 	KeepCount          int `json:"keepCount,omitempty"`
 	RetentionDays      int `json:"retentionDays,omitempty"`
-	ImageIdleDays      int `json:"imageIdleDays,omitempty"`
+	ImageIdleDays      int `json:"imageIdleDays"`
 	CacheIdleDays      int `json:"cacheIdleDays,omitempty"`
 	DependencyIdleDays int `json:"dependencyIdleDays,omitempty"`
 }
@@ -64,7 +64,7 @@ func ValidateRule(category string, r Rule) error {
 	valid := false
 	switch category {
 	case "nodeResources":
-		valid = day(r.ImageIdleDays) && day(r.CacheIdleDays) && day(r.DependencyIdleDays) && day(r.RetentionDays) && r.KeepCount == 0 && r.IdleDays == 0
+		valid = r.ImageIdleDays >= 0 && r.ImageIdleDays <= 365 && day(r.CacheIdleDays) && day(r.DependencyIdleDays) && day(r.RetentionDays) && r.KeepCount == 0 && r.IdleDays == 0
 	case "templates", "rollbacks":
 		valid = r.KeepCount >= 1 && r.KeepCount <= 50 && day(r.IdleDays) && r.RetentionDays == 0 && r.ImageIdleDays == 0 && r.CacheIdleDays == 0 && r.DependencyIdleDays == 0
 	case "registry_unreferenced":
@@ -101,6 +101,7 @@ type ManifestTarget struct {
 	SizeBytes  uint64          `json:"sizeBytes"`
 }
 type Resource struct {
+	ImageMetadata            string            `json:"imageMetadata,omitempty"`
 	ManagedTarget            *ManagedTarget    `json:"managedTarget,omitempty"`
 	ManifestTargets          []ManifestTarget  `json:"manifestTargets,omitempty"`
 	RetirementSelfReferences []string          `json:"-"`

@@ -16,6 +16,12 @@ func validManagedReport(receipt ManagedExecution) bool {
 	if receipt.State != "deleted" && receipt.State != "failed" && receipt.State != "unknown" {
 		return false
 	}
+	if receipt.ResourceType == "images" {
+		return receipt.Before == nil && receipt.After == nil
+	}
+	if receipt.ResourceType != "" {
+		return false
+	}
 	valid := func(m *ManagedMeasurement) bool {
 		return m != nil && m.RootInode != 0 && m.TotalBytes > 0 && m.FreeBytes <= m.TotalBytes && m.AvailableBytes <= m.FreeBytes && m.FreeInodes <= m.TotalInodes && !m.ObservedAt.IsZero()
 	}

@@ -6,7 +6,8 @@ export const categories = [
   { key: 'logs', icon: 'file-text', fields: ['retentionDays'] },
   { key: 'uploads', icon: 'file-zip', fields: ['idleDays'] }
 ]
-export const validRule = (key, rule) => !!rule && categories.find(c => c.key === key).fields.every(field => Number.isInteger(rule[field]) && rule[field] >= (key === 'registry_unreferenced' && field === 'idleDays' ? 0 : 1) && rule[field] <= (field === 'keepCount' ? 50 : 365))
+export const minimumRuleValue = (key, field) => ((key === 'registry_unreferenced' && field === 'idleDays') || (key === 'nodeResources' && field === 'imageIdleDays') ? 0 : 1)
+export const validRule = (key, rule) => !!rule && categories.find(c => c.key === key).fields.every(field => Number.isInteger(rule[field]) && rule[field] >= minimumRuleValue(key, field) && rule[field] <= (field === 'keepCount' ? 50 : 365))
 export const normalizeResource = row => ({ ...row, size: row.sizeKnown === false || !Number.isFinite(row.sizeBytes) || row.sizeBytes < 0 ? null : row.sizeBytes / 1024 ** 3, actions: row.actions || [] })
 export const normalizeTaskResult = task => task ? ({
   id: task.id,

@@ -19,12 +19,13 @@ import (
 type ManagedMeasurement = cleanup.TargetStorageMeasurement
 
 type ManagedExecution struct {
-	Operation string              `json:"operation"`
-	Target    ManagedTarget       `json:"target"`
-	State     string              `json:"state"`
-	Released  bool                `json:"released"`
-	Before    *ManagedMeasurement `json:"before,omitempty"`
-	After     *ManagedMeasurement `json:"after,omitempty"`
+	ResourceType string              `json:"resourceType,omitempty"`
+	Operation    string              `json:"operation"`
+	Target       ManagedTarget       `json:"target"`
+	State        string              `json:"state"`
+	Released     bool                `json:"released"`
+	Before       *ManagedMeasurement `json:"before,omitempty"`
+	After        *ManagedMeasurement `json:"after,omitempty"`
 }
 
 var managedOperation = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)

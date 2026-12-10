@@ -84,13 +84,16 @@ func TestCRIImageDeletionUsesExactIdentityOnce(t *testing.T) {
 }
 
 func TestCRIImageDeletionRejectsChangedOrReferencedImage(t *testing.T) {
-	for _, scenario := range []string{"changed", "running", "tag-reference", "missing", "no-admission"} {
+	for _, scenario := range []string{"changed", "running", "tag-reference", "missing", "pinned", "no-admission"} {
 		t.Run(scenario, func(t *testing.T) {
 			target := testCRIImageTarget(t)
 			image := testCRIImage()
 			client := &fakeCRIImageClient{images: [][]*runtimeapi.Image{{image}}}
 			if scenario == "changed" {
 				image.Size_++
+			}
+			if scenario == "pinned" {
+				image.Pinned = true
 			}
 			if scenario == "running" {
 				client.containers = []*runtimeapi.Container{{Id: "container", ImageRef: testCRIImageID}}

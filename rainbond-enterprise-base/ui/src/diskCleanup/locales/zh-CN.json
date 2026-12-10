@@ -31,7 +31,7 @@
   "cleanupV2.scope_rollbacks": "组件历史版本及关联镜像；当前部署始终保留。",
   "cleanupV2.scope_logs": "日志插件自动过期策略。",
   "cleanupV2.scope_uploads": "MinIO 中无引用的临时上传包和分片。",
-  "cleanupV2.help_nodeResources_imageIdleDays": "本地副本，清理后需重新拉取。",
+  "cleanupV2.help_nodeResources_imageIdleDays": "设为0天可选择当前确认未使用的镜像。较长闲置期从首次无引用观测开始计算；清理后需重新拉取。",
   "cleanupV2.help_nodeResources_cacheIdleDays": "按目录及文件的最后修改时间筛选；清理后可重新生成。活动任务会阻止删除。",
   "cleanupV2.help_nodeResources_dependencyIdleDays": "依赖包缓存，离线唯一副本保留。",
   "cleanupV2.help_nodeResources_retentionDays": "归档日志，删除后无法恢复。",

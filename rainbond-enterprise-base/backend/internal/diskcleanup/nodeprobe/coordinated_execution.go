@@ -53,6 +53,9 @@ func ReadManagedExecution(stateDir, operation string, target ManagedTarget) (Man
 // RunCoordinatedNodeDeletion reports effects but never releases a live executor's
 // protection. The parent controller must verify termination and finish Core's task.
 func RunCoordinatedNodeDeletion(ctx context.Context, plan NodeTaskPlan, client *NodeCoordinator, locator NodeExecutorLocator) (ManagedExecution, error) {
+	if plan.Resource.ResourceType == "images" {
+		return runCoordinatedImageDeletion(ctx, plan, client, locator)
+	}
 	if plan.Protocol != 1 || client == nil || !validNodeLocator(locator) {
 		return ManagedExecution{}, cleanup.ErrInvalid
 	}
@@ -96,6 +99,9 @@ func RunCoordinatedNodeDeletion(ctx context.Context, plan NodeTaskPlan, client *
 // the original executor locator. Core verifies its termination before release.
 // It never reacquires native permission or inspects/deletes the current path.
 func RecoverCoordinatedNodeDeletion(ctx context.Context, plan NodeTaskPlan, client *NodeCoordinator, original NodeExecutorLocator) (ManagedExecution, error) {
+	if plan.Resource.ResourceType == "images" {
+		return recoverCoordinatedImageDeletion(ctx, plan, client, original)
+	}
 	if plan.Protocol != 1 || client == nil || !validNodeLocator(original) {
 		return ManagedExecution{}, cleanup.ErrInvalid
 	}

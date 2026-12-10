@@ -33,9 +33,12 @@ func managedRootKind(resource cleanup.Resource) string {
 }
 
 func validManagedResource(resource cleanup.Resource) bool {
+	if resource.ResourceType == "images" {
+		return validManagedImage(resource)
+	}
 	target := resource.ManagedTarget
 	kind := managedRootKind(resource)
-	if target == nil || kind == "" || resource.Source != rootSources[kind] || resource.NodeUID == "" || target.NodeUID != resource.NodeUID || target.StorageID == "" || target.StorageID != resource.Owner || target.Entry != resource.Name || !validManagedEntry(target.Entry) {
+	if target == nil || target.Kind != "" || kind == "" || resource.Source != rootSources[kind] || resource.NodeUID == "" || target.NodeUID != resource.NodeUID || target.StorageID == "" || target.StorageID != resource.Owner || target.Entry != resource.Name || !validManagedEntry(target.Entry) {
 		return false
 	}
 	if resource.Category == "nodeResources" && strings.ContainsAny(target.Entry, "/\\") {
