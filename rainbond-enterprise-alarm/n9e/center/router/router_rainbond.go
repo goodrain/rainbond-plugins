@@ -88,15 +88,20 @@ func rainbondCredential(r *http.Request) string {
 
 func rainbondFailure(c *gin.Context, status int) {
 	message := "Rainbond authentication temporarily unavailable"
+	state := "unavailable"
 	switch status {
 	case 401:
 		message = "Rainbond login required"
+		state = "expired"
 	case 403:
 		message = "Rainbond alarm access denied"
+		state = "forbidden"
 	case 404:
 		message = "Rainbond authentication capability unavailable"
+		state = "unsupported"
 	}
 	c.Header("Cache-Control", "no-store")
+	c.Header("X-Rainbond-Auth-State", state)
 	c.AbortWithStatusJSON(status, gin.H{"err": message})
 }
 

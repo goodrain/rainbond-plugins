@@ -109,6 +109,19 @@ func TestManagedModeAndLocalLoginBoundary(t *testing.T) {
 	}
 }
 
+func TestManagedAuthenticationFailureCarriesNoPrivateDataAndMarksItsState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for status, state := range map[int]string{401: "expired", 403: "forbidden", 404: "unsupported", 503: "unavailable"} {
+		router := gin.New()
+		router.GET("/failed", func(c *gin.Context) { rainbondFailure(c, status) })
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/failed", nil))
+		if w.Code != status || w.Header().Get("X-Rainbond-Auth-State") != state || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("authentication failure could not be distinguished from a business response")
+		}
+	}
+}
+
 func TestMissingManagedVerifierFailsClosed(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

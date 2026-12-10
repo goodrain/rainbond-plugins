@@ -95,7 +95,8 @@ request.interceptors.request.use((url, options) => {
 request.interceptors.response.use(
   async (response, options) => {
     const { status } = response;
-    if (isRainbondManaged() && [401, 403, 503].includes(status)) {
+    if (isRainbondManaged() && ([401, 403, 503].includes(status)
+        || ([404, 405].includes(status) && response.headers.get('X-Rainbond-Auth-State') === 'unsupported'))) {
       throw managedAuthenticationError(status);
     }
     if (status === 200) {
