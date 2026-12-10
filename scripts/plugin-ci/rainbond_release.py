@@ -185,6 +185,13 @@ def load_target(plugin):
                 or len(set(roles)) != len(roles)
                 or any(list(components.values()).count(components[role]) != 1 for role in roles)):
             raise RainbondError("staging_recreate_components must be nonempty unique component roles with unaliased service IDs")
+    if "staging_http_ports" in target:
+        ports = target["staging_http_ports"]
+        if (not isinstance(ports, dict) or not ports
+                or any(not isinstance(role, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", role)
+                       or role not in components or type(port) is not int or not 1 <= port <= 65535
+                       or list(components.values()).count(components[role]) != 1 for role, port in ports.items())):
+            raise RainbondError("staging HTTP port contract failed [target]")
     if "staging_build_only_components" in target:
         roles = target["staging_build_only_components"]
         if (not isinstance(roles, list)
@@ -372,6 +379,158 @@ def verify_component_image_sources(client, ctx, owners, details):
             raise RainbondError(f"component {role} uses source_code; configure its image build source before releasing")
         if not isinstance(source, str) or source not in {"docker_image", "docker_run", "docker_compose", "market"}:
             raise RainbondError(f"component {role} has no verified image build source; configure it before releasing")
+
+
+def staging_http_components(target, switch):
+    selected = {}
+    for role in target.get("staging_http_ports", {}):
+        matches = [service_id for owner, service_id, _ in switch if owner == role]
+        if (matches != [target["components"][role]]
+                or role in target.get("staging_build_only_components", [])):
+            raise RainbondError("staging HTTP port contract failed [owner]")
+        selected[role] = target["components"][role]
+    return selected
+
+
+def read_http_port_summary(client, ctx, service_id, number):
+    try:
+        result = client.call("rainbond_manage_component_ports", {
+            **ctx, "service_id": service_id, "operation": "summary",
+        })
+    except Exception:
+        raise RainbondError("staging HTTP port contract failed [summary]") from None
+    ports = result.get("ports") if isinstance(result, dict) else None
+    items = ports.get("items") if isinstance(ports, dict) else None
+    total = ports.get("total") if isinstance(ports, dict) else None
+    if (not isinstance(result, dict) or result.get("service_id") != service_id or not isinstance(items, list)
+            or type(total) is not int or total != len(items)
+            or any(not isinstance(item, dict) or type(item.get("ID")) is not int or item["ID"] < 1
+                   or type(item.get("container_port")) is not int or not 1 <= item["container_port"] <= 65535
+                   or item.get("service_id") != service_id for item in items)
+            or len({item["ID"] for item in items}) != len(items)):
+        raise RainbondError("staging HTTP port contract failed [summary]")
+    matches = [item for item in items if type(item.get("container_port")) is int and item["container_port"] == number]
+    if len(matches) != 1:
+        raise RainbondError("staging HTTP port contract failed [summary]")
+    port = matches[0]
+    if (not isinstance(port.get("tenant_id"), str) or not port["tenant_id"].strip()
+            or type(port.get("mapping_port")) is not int or not 0 <= port["mapping_port"] <= 65535
+            or not isinstance(port.get("protocol"), str) or port["protocol"] not in {"http", "tcp", "stream"}
+            or not isinstance(port.get("port_alias"), str) or port.get("is_inner_service") is not True
+            or type(port.get("is_outer_service")) is not bool
+            or not isinstance(port.get("k8s_service_name"), str) or not port["k8s_service_name"].strip()):
+        raise RainbondError("staging HTTP port contract failed [unsafe]")
+    if port["protocol"] != "http" and port["is_outer_service"] is not False:
+        raise RainbondError("staging HTTP port contract failed [unsafe]")
+    try:
+        json.dumps(items, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError):
+        raise RainbondError("staging HTTP port contract failed [summary]") from None
+    return {item["ID"]: item for item in items}, port
+
+
+def ensure_staging_http_ports(client, ctx, target, owners, details):
+    """Verify every selected port first, then change only a proven private protocol once."""
+    configured = target.get("staging_http_ports", {})
+    if not configured:
+        return {}
+    if any(owners.get(role) != target["components"][role] for role in configured):
+        raise RainbondError("staging HTTP port contract failed [owner]")
+    try:
+        components = client.call("rainbond_get_app_health_overview", ctx).get("components")
+    except Exception:
+        raise RainbondError("staging HTTP port contract failed [identity]") from None
+    if not isinstance(components, list):
+        raise RainbondError("staging HTTP port contract failed [identity]")
+    verified = {}
+    for role, number in configured.items():
+        service_id = owners[role]
+        matches = [item for item in components if isinstance(item, dict) and item.get("service_id") == service_id]
+        detail = details.get(service_id)
+        if detail is None:
+            try:
+                detail = read_release_component_detail(client, ctx, service_id)
+            except Exception:
+                raise RainbondError("staging HTTP port contract failed [identity]") from None
+            details[service_id] = detail
+        if (len(matches) != 1 or not isinstance(detail, dict) or detail.get("service_id") != service_id
+                or detail.get("app_id", ctx["app_id"]) != ctx["app_id"]
+                or detail.get("service_source") not in {"docker_image", "docker_run", "docker_compose", "market"}):
+            raise RainbondError("staging HTTP port contract failed [identity]")
+        verified[role] = read_http_port_summary(client, ctx, service_id, number)
+    # No write can occur until all selected roles have a safe, uniquely identified port.
+    result = {}
+    for role, (before, port) in verified.items():
+        if port["protocol"] == "http":
+            result[role] = port
+            continue
+        try:
+            client.call("rainbond_manage_component_ports", {
+                **ctx, "service_id": owners[role], "operation": "update_protocol",
+                "port": configured[role], "protocol": "http",
+            })
+        except Exception:
+            # An unknown write may already have applied. Stop without replay or raw payloads.
+            raise RainbondError("staging HTTP port contract failed [write_unknown]; "
+                                "inspect port state before retrying") from None
+        try:
+            after, updated = read_http_port_summary(client, ctx, owners[role], configured[role])
+        except Exception:
+            raise RainbondError("staging HTTP port contract failed [readback]") from None
+        expected = {identity: ({**item, "protocol": "http"} if identity == port["ID"] else item)
+                    for identity, item in before.items()}
+        try:
+            unchanged = json.dumps(after, sort_keys=True, allow_nan=False) == json.dumps(
+                expected, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError):
+            raise RainbondError("staging HTTP port contract failed [readback]") from None
+        if not unchanged:
+            raise RainbondError("staging HTTP port contract failed [readback]")
+        result[role] = updated
+    return result
+
+
+def verify_snapshot_http_ports(client, ctx, version_id, target, expected=None):
+    """Reject an incompatible frozen port; never repair source or snapshot while publishing."""
+    configured = target.get("staging_http_ports", {})
+    if not configured:
+        return
+    try:
+        if expected is None:
+            expected = {role: read_http_port_summary(client, ctx, target["components"][role], number)[1]
+                        for role, number in configured.items()}
+        if (set(expected) != set(configured)
+                or any(port.get("protocol") != "http" for port in expected.values())):
+            raise ValueError()
+        detail = client.call("rainbond_get_app_version_snapshot_detail", {
+            **ctx, "version_id": int(version_id),
+        })
+        components = detail["detail"]["template"]["apps"]
+        if not isinstance(components, list) or any(not isinstance(item, dict) for item in components):
+            raise ValueError()
+        fields = ("container_port", "protocol", "port_alias", "is_inner_service", "is_outer_service", "k8s_service_name")
+        for role, number in configured.items():
+            matches = [item for item in components if item.get("service_id") == target["components"][role]]
+            if len(matches) != 1:
+                raise ValueError()
+            ports = matches[0].get("port_map_list")
+            if not isinstance(ports, list):
+                raise ValueError()
+            if any(not isinstance(item, dict) or type(item.get("container_port")) is not int for item in ports):
+                raise ValueError()
+            selected = [port for port in ports if port["container_port"] == number]
+            if len(selected) != 1:
+                raise ValueError()
+            port = selected[0]
+            if (port.get("protocol") != "http" or port.get("is_inner_service") is not True
+                    or type(port.get("is_outer_service")) is not bool
+                    or not isinstance(port.get("port_alias"), str)
+                    or not isinstance(port.get("k8s_service_name"), str) or not port["k8s_service_name"].strip()
+                    or any(port.get(field) != expected[role].get(field) for field in fields)):
+                raise ValueError()
+    except Exception:
+        # Snapshot errors can carry complete templates and source configuration.
+        raise RainbondError("staging HTTP port contract failed [snapshot]") from None
 
 
 def verify_snapshot_architecture(client, ctx, snapshot, architecture):
@@ -910,12 +1069,14 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     owners = {role: service_id for role, service_id, _ in switch}
     owners.update({role: components[role] for role in redeploy})
     recreate = staging_recreate_components(target, switch)
+    http_owners = staging_http_components(target, switch)
     details = verify_component_architectures(client, ctx, target)
     verify_component_image_sources(client, ctx, owners, details)
     build_only = build_only_components(target)
     source_ids = None
     if build_only:
         source_ids, _ = verify_build_only_state(client, ctx, target, build_only, owners=owners)
+    http_ports = ensure_staging_http_ports(client, ctx, target, http_owners, details)
     # Exclude physical IDs, including any alternative role names for them.
     owned_service_ids = set(owners.values()) | set(build_only.values())
     stop_recreate_components(client, ctx, recreate, target.get("arch", "amd64"), deadline, sleep)
@@ -974,6 +1135,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     existing = find_snapshot(client, ctx, version, target.get("arch", "amd64"))
     allowlist = target.get("snapshot_resource_allowlist")
     if existing:
+        verify_snapshot_http_ports(client, ctx, existing, target, http_ports)
         if allowlist:
             resources = (parse_k8s_resources(source_info.get("share_k8s_resources") or []) if build_only
                          else snapshot_k8s_resources(client, ctx))
@@ -1015,6 +1177,7 @@ def deploy_staging(client, plugin, version, images, timeout=900, sleep=time.slee
     if not version_id:
         raise RainbondError(f"snapshot was not created: {snapshot}")
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
+    verify_snapshot_http_ports(client, ctx, version_id, target, http_ports)
     if allowlist:
         verify_snapshot_resources(client, ctx, version_id, allowlist, k8s_resources, normalize_metadata=normalize_metadata)
     if build_only:
@@ -1401,6 +1564,7 @@ def publish(client, plugin, version, version_id=None, timeout=3600, sleep=time.s
             "so it is deployed and verified on staging"
         )
     verify_snapshot_architecture(client, ctx, snapshot, target.get("arch", "amd64"))
+    verify_snapshot_http_ports(client, ctx, snapshot["version_id"], target)
     if target.get("snapshot_resource_allowlist"):
         verify_snapshot_resources(client, ctx, snapshot["version_id"], target["snapshot_resource_allowlist"],
                                   normalize_metadata=normalize_metadata)
