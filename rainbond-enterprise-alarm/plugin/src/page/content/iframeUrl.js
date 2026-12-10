@@ -6,11 +6,10 @@ export function formatIframeBaseUrl(url = '') {
   return normalizedUrl
 }
 
-export function buildIframeSrc(baseUrl, routerKey, token) {
+export function buildIframeSrc(baseUrl, routerKey) {
   const normalizedBaseUrl = formatIframeBaseUrl(baseUrl)
   const hashRoute = routerKey || ''
-  const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
-  return `${normalizedBaseUrl}/${tokenQuery}${hashRoute}`
+  return `${normalizedBaseUrl}/${hashRoute}`
 }
 
 export function buildIframeStyle() {

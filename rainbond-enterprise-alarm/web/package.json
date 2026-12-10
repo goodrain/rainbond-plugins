@@ -7,7 +7,8 @@
     "build": "tsc && cross-env NODE_OPTIONS=--max-old-space-size=6096 vite build",
     "build:advanced": "node comb_feats ${npm_config_custom_options} && tsc && cross-env NODE_OPTIONS=--max-old-space-size=6096 vite build --mode advanced",
     "serve": "vite preview",
-    "test:request-path": "node scripts/test-request-path.cjs"
+    "test:request-path": "node scripts/test-request-path.cjs",
+    "test:host-session": "node --test scripts/test-host-session.cjs"
   },
   "dependencies": {
     "@ant-design/graphs": "^1.3.6",

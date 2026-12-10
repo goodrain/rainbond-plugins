@@ -6,6 +6,7 @@ import { UpdateAccessToken } from '@/services/login';
 import { N9E_PATHNAME, AccessTokenKey } from '@/utils/constant';
 import { withBasePath } from '@/utils/basePath';
 import i18next from 'i18next';
+import { isRainbondManaged, managedAuthenticationError } from './hostSession';
 
 // 从地址栏获取 regionName 参数
 const getRegionID = () => {
@@ -23,10 +24,12 @@ const getRegionID = () => {
 const getBasePath = () => {
   const pluginName = 'rainbond-enterprise-alarm';
   const regionID = getRegionID();
+  if (!regionID) return '';
   return `/console/regions/${regionID}/backend/plugins/${pluginName}`;
 };
 /** 异常处理程序，所有的error都被这里处理，页面无法感知具体error */
 const errorHandler = (error: Error): Response => {
+  if ((error as Error & { authState?: string }).authState) throw error;
   // 忽略掉 setting getter-only property "data" 的错误
   // 这是 umi-request 的一个 bug，当触发 abort 时 catch callback 里面不能 set data
   if (error.name !== 'AbortError' && error.message !== 'setting getter-only property "data"') {
@@ -75,8 +78,6 @@ request.interceptors.request.use((url, options) => {
   let headers = {
     ...options.headers,
   };
-  // headers['Authorization'] = `Bearer ${localStorage.getItem(AccessTokenKey) || ''}`;
-  // headers['GRAuthorization'] = `GRJWT ${localStorage.getItem('grToken') || ''}`;
   headers['X-Language'] = i18next.language;
 
   // 拼接基础路径
@@ -94,6 +95,9 @@ request.interceptors.request.use((url, options) => {
 request.interceptors.response.use(
   async (response, options) => {
     const { status } = response;
+    if (isRainbondManaged() && [401, 403, 503].includes(status)) {
+      throw managedAuthenticationError(status);
+    }
     if (status === 200) {
       return response
         .clone()
@@ -207,3 +211,4 @@ request.interceptors.response.use(
 );
 
 export default request;
+export { getBasePath as getRequestBasePath };

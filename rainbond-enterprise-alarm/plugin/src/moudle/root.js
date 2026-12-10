@@ -49,6 +49,7 @@ export default class index extends Component {
     const { colorPrimary, antdLocale } = this.state
     return (
       <ConfigProvider
+        prefixCls="rainbond-alarm-plugin"
         theme={{
           token: {
             colorPrimary: colorPrimary
