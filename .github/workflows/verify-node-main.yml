@@ -37,7 +37,7 @@ jobs:
         run: docker build --build-arg GOPROXY=https://proxy.golang.org,direct --build-arg VERSION=node-images-github-main -t rainbond-enterprise-base:verify .
       - name: Check bundled executors and capability
         run: |
-          docker run --rm --entrypoint /bin/plugin rainbond-enterprise-base:verify -check
+          docker run --rm --entrypoint /bin/plugin rainbond-enterprise-base:verify -public-key /app/public.pem -check
           docker run --rm --entrypoint /bin/plugin rainbond-enterprise-base:verify -capabilities | python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["node_image_cleanup_protocol"]==1 and x["cleanup_installation_protocol"]==1;print("capabilities verified")'
       - name: Archive verified frontend
         run: tar -czf github-main-node-verified.tar.gz -C rainbond-enterprise-base backend/cmd/plugin/static/main.js
