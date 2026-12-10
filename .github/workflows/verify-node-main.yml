@@ -1,0 +1,47 @@
+name: Verify enterprise node image integration against GitHub main
+on:
+  push:
+    branches: ['codex/verify-node-cleanup-main-20261210']
+  workflow_dispatch:
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=1'
+      GOMEMLIMIT: 1536MiB
+      NODE_OPTIONS: --max-old-space-size=3072
+      HUSKY: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: rainbond-enterprise-base
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: rainbond-enterprise-base/backend/go.mod
+          cache-dependency-path: rainbond-enterprise-base/backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check node image selection rules
+        run: node --test rainbond-enterprise-base/ui/test/node-image-rules.node.test.cjs
+      - name: Build frontend and run complete backend checks
+        working-directory: rainbond-enterprise-base
+        run: |
+          corepack enable
+          corepack prepare yarn@1.22.22 --activate
+          make install
+          make check
+      - name: Build complete bundled plugin Docker image
+        working-directory: rainbond-enterprise-base
+        run: docker build --build-arg GOPROXY=https://proxy.golang.org,direct --build-arg VERSION=node-images-github-main -t rainbond-enterprise-base:verify .
+      - name: Check bundled executors and capability
+        run: |
+          docker run --rm --entrypoint /bin/plugin rainbond-enterprise-base:verify -public-key /app/public.pem -check
+          docker run --rm --entrypoint /bin/plugin rainbond-enterprise-base:verify -capabilities | python3 -c 'import json,sys;x=json.load(sys.stdin);assert x["node_image_cleanup_protocol"]==1 and x["cleanup_installation_protocol"]==1;print("capabilities verified")'
+      - name: Archive verified frontend
+        run: tar -czf github-main-node-verified.tar.gz -C rainbond-enterprise-base backend/cmd/plugin/static/main.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-main-node-verified
+          path: github-main-node-verified.tar.gz

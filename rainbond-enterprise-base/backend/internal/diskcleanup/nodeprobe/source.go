@@ -20,6 +20,7 @@ type CacheSource struct {
 	Registration      CacheRegistration
 	NodeName, NodeUID string
 	Ready             bool
+	NodeImageProtocol int
 }
 
 // PreparePackages asks Core to derive both fixed package roots from the current
@@ -92,12 +93,13 @@ func (c *NodeCoordinator) PrepareCache(ctx context.Context, source NodeExecutorL
 	}
 	var reply struct {
 		Bean struct {
-			Quiescent    *bool             `json:"quiescent"`
-			Protocol     int               `json:"protocol"`
-			Registration CacheRegistration `json:"registration"`
-			NodeName     string            `json:"node_name"`
-			NodeUID      string            `json:"node_uid"`
-			Storage      struct {
+			Quiescent         *bool             `json:"quiescent"`
+			NodeImageProtocol int               `json:"node_image_protocol"`
+			Protocol          int               `json:"protocol"`
+			Registration      CacheRegistration `json:"registration"`
+			NodeName          string            `json:"node_name"`
+			NodeUID           string            `json:"node_uid"`
+			Storage           struct {
 				StorageID   string  `json:"storage_id"`
 				Generation  string  `json:"generation"`
 				Fingerprint string  `json:"registration_fingerprint"`
@@ -117,18 +119,18 @@ func (c *NodeCoordinator) PrepareCache(ctx context.Context, source NodeExecutorL
 	if r.StorageID != hex.EncodeToString(id[:]) || !nodeIdentity.MatchString(r.Generation) || !nodeIdentity.MatchString(r.VolumeUID) || r.RootPath != "/cache/build" || !validNodeLocator(NodeExecutorLocator{Pod: b.NodeName, PodUID: b.NodeUID}) || b.Storage.StorageID != r.StorageID || b.Storage.Generation != r.Generation || b.Storage.Fingerprint != hex.EncodeToString(fingerprint[:]) || b.Storage.Revision == nil || (*b.Storage.Revision == 0 && b.Storage.Mode != "collecting") {
 		return denied, ErrNodeCoordination
 	}
-	return CacheSource{Registration: r, NodeName: b.NodeName, NodeUID: b.NodeUID, Ready: b.Storage.Mode == "ready" && b.Quiescent != nil && *b.Quiescent}, nil
+	return CacheSource{Registration: r, NodeName: b.NodeName, NodeUID: b.NodeUID, Ready: b.Storage.Mode == "ready" && b.Quiescent != nil && *b.Quiescent, NodeImageProtocol: b.NodeImageProtocol}, nil
 }
 
 // Resolve verifies a selected cache or package target against the current
 // system source and its independently certified Core registration.
 func (s *DispatchStore) Resolve(ctx context.Context, resource cleanup.Resource, source NodeExecutorLocator) (CacheSource, NodeSelection, error) {
-	if s.client == nil || !validManagedResource(resource) || (resource.ResourceType != "cache" && resource.ResourceType != "node_upload_package") {
+	if s.client == nil || !validManagedResource(resource) || (resource.ResourceType != "cache" && resource.ResourceType != "images" && resource.ResourceType != "node_upload_package") {
 		return CacheSource{}, NodeSelection{}, cleanup.ErrUnsupported
 	}
 	observed := CacheSource{}
 	var err error
-	if resource.ResourceType == "cache" {
+	if resource.ResourceType == "cache" || resource.ResourceType == "images" {
 		observed, err = s.client.PrepareCache(ctx, source)
 	} else {
 		var packages []CacheSource
@@ -148,8 +150,11 @@ func (s *DispatchStore) Resolve(ctx context.Context, resource cleanup.Resource, 
 	if observed.NodeUID != resource.NodeUID || observed.NodeName != resource.Node || observed.Registration.StorageID != resource.ManagedTarget.StorageID {
 		return CacheSource{}, NodeSelection{}, cleanup.ErrConflict
 	}
+	if resource.ResourceType == "images" && observed.NodeImageProtocol != 1 {
+		return observed, NodeSelection{}, cleanup.ErrUnsupported
+	}
 	if !observed.Ready {
 		return observed, NodeSelection{}, ErrNodeBusy
 	}
-	return observed, NodeSelection{SourcePod: source.Pod, SourceUID: source.PodUID, NodeName: resource.Node, Target: *resource.ManagedTarget}, nil
+	return observed, NodeSelection{SourcePod: source.Pod, SourceUID: source.PodUID, NodeName: resource.Node, Target: *resource.ManagedTarget, ImageMetadata: resource.ImageMetadata}, nil
 }

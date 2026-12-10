@@ -42,8 +42,17 @@ func decodePlan(data []byte) (nodeprobe.NodeTaskPlan, error) {
 	var plan nodeprobe.NodeTaskPlan
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&plan) != nil || decoder.Decode(&struct{}{}) != io.EOF || plan.Protocol != 1 || len(plan.Config.Roots) != 1 || plan.Config.RuntimeEndpoint != "" {
+	if decoder.Decode(&plan) != nil || decoder.Decode(&struct{}{}) != io.EOF || plan.Protocol != 1 || len(plan.Config.Roots) != 1 {
 		return plan, errors.New("invalid node task descriptor")
+	}
+	if plan.Resource.ResourceType == "images" {
+		if _, err := nodeprobe.ResolveCRIResource(plan.Config, plan.Resource); err != nil {
+			return plan, errors.New("invalid native image task descriptor")
+		}
+		return plan, nil
+	}
+	if plan.Config.RuntimeEndpoint != "" {
+		return plan, errors.New("invalid directory runtime endpoint")
 	}
 	root := plan.Config.Roots[0]
 	managed := root.Path == "/managed-root" && (root.Kind == "cache" || root.Kind == "upload_events" || root.Kind == "upload_components")

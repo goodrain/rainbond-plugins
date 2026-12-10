@@ -2,6 +2,8 @@ package kube
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -37,10 +39,12 @@ func (p *Provider) RefreshInventory(ctx context.Context, cluster, scanID string)
 	}
 	failed := false
 	scope := &nodeprobe.CacheReportScope{ScanID: scanID, Nodes: map[string]bool{}}
+	criComplete := map[string]bool{}
 	defer func() {
 		p.registryMu.Lock()
 		p.nodeCollectionFailed = failed
 		p.nodeCacheScope = scope
+		p.nodeCRIComplete = criComplete
 		p.registryMu.Unlock()
 	}()
 	if p.NodeReportDir == "" {
@@ -77,7 +81,9 @@ func (p *Provider) RefreshInventory(ctx context.Context, cluster, scanID string)
 			if previous != observed.Registration {
 				failed = true
 			}
-			continue
+			if previous != observed.Registration {
+				continue
+			}
 		}
 		stores[observed.Registration.StorageID] = observed.Registration
 		scope.Nodes[observed.NodeUID] = true
@@ -102,6 +108,13 @@ func (p *Provider) RefreshInventory(ctx context.Context, cluster, scanID string)
 				observation.job = current
 			}
 			if job.State == "succeeded" {
+				if job.Report != nil {
+					for _, source := range job.Report.Sources {
+						if source.Source == "cri_images" && source.Status == "ready" {
+							criComplete[observation.source.NodeUID] = true
+						}
+					}
+				}
 				if !p.persistCacheReport(job.Report, observation.source, scanID) {
 					failed = true
 				}
@@ -145,11 +158,11 @@ func freshCacheReport(directory, storageID, scanID, region, node, uid string) bo
 		return false
 	}
 	defer root.Close()
-	info, err := root.Lstat(storageID + ".json")
+	info, err := root.Lstat(cacheReportFilename(storageID, uid))
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	file, err := root.Open(storageID + ".json")
+	file, err := root.Open(cacheReportFilename(storageID, uid))
 	if err != nil {
 		return false
 	}
@@ -199,7 +212,7 @@ func (p *Provider) persistCacheReport(report *nodeprobe.Report, source nodeprobe
 	if err != nil || len(raw) > 32<<20 {
 		return false
 	}
-	if err := statefile.Write(filepath.Join(p.NodeReportDir, id+".json"), raw); err != nil {
+	if err := statefile.Write(filepath.Join(p.NodeReportDir, cacheReportFilename(id, source.NodeUID)), raw); err != nil {
 		return false
 	}
 	return freshCacheReport(p.NodeReportDir, id, scanID, p.region, source.NodeName, source.NodeUID)
@@ -219,4 +232,9 @@ func (p *Provider) cacheReportScope() *nodeprobe.CacheReportScope {
 		}
 	}
 	return result
+}
+
+func cacheReportFilename(storageID, nodeUID string) string {
+	sum := sha256.Sum256([]byte(storageID + "\x00" + nodeUID))
+	return hex.EncodeToString(sum[:]) + ".json"
 }

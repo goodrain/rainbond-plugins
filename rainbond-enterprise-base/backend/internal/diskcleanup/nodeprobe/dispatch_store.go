@@ -57,7 +57,7 @@ func resourceHash(resource cleanup.Resource) string {
 	return hex.EncodeToString(sum[:])
 }
 func dispatchResource(task string, r cleanup.Resource) bool {
-	return managedOperation.MatchString(task) && len(task) <= 64 && validManagedResource(r) && (r.ResourceType == "cache" || r.ResourceType == "node_upload_package") && r.Selectable() && r.Protection == "" && r.Retirement == nil && len(r.Actions) == 0
+	return managedOperation.MatchString(task) && len(task) <= 64 && validManagedResource(r) && (r.ResourceType == "cache" || r.ResourceType == "images" || r.ResourceType == "node_upload_package") && r.Selectable() && r.Protection == "" && r.Retirement == nil && len(r.Actions) == 0
 }
 func (s *DispatchStore) path(task, resource string) string {
 	return filepath.Join(s.directory, dispatchID(task, resource)+".json")
@@ -67,7 +67,7 @@ func (s *DispatchStore) path(task, resource string) string {
 // or selection on a repeat cannot replace a previously admitted task.
 func (s *DispatchStore) Prepare(task string, resource cleanup.Resource, generation string, selection NodeSelection) (DispatchRecord, error) {
 	var denied DispatchRecord
-	if !dispatchResource(task, resource) || selection.Target != *resource.ManagedTarget || selection.NodeName != resource.Node || !validNodeLocator(NodeExecutorLocator{Pod: selection.SourcePod, PodUID: selection.SourceUID}) {
+	if !dispatchResource(task, resource) || selection.ImageMetadata != resource.ImageMetadata || selection.Target != *resource.ManagedTarget || selection.NodeName != resource.Node || !validNodeLocator(NodeExecutorLocator{Pod: selection.SourcePod, PodUID: selection.SourceUID}) {
 		return denied, cleanup.ErrInvalid
 	}
 	request, err := NewNodeRequest(selection.Target, generation, "disk-cleanup-"+task, dispatchID(task, resource.ID), resourceHash(resource))
@@ -129,7 +129,7 @@ func (s *DispatchStore) Load(task string, resource cleanup.Resource) (DispatchRe
 	}
 	record.Request.StorageID = record.StorageID
 	expected, err := NewNodeRequest(*resource.ManagedTarget, record.Request.Generation, "disk-cleanup-"+task, dispatchID(task, resource.ID), resourceHash(resource))
-	if err != nil || record.Protocol != 1 || record.TaskID != task || record.ResourceID != resource.ID || record.Cluster != resource.Cluster || record.ResourceHash != resourceHash(resource) || record.Request != expected || record.Selection.Target != *resource.ManagedTarget || record.Selection.NodeName != resource.Node || !validNodeLocator(NodeExecutorLocator{Pod: record.Selection.SourcePod, PodUID: record.Selection.SourceUID}) {
+	if err != nil || record.Protocol != 1 || record.TaskID != task || record.ResourceID != resource.ID || record.Cluster != resource.Cluster || record.ResourceHash != resourceHash(resource) || record.Request != expected || record.Selection.ImageMetadata != resource.ImageMetadata || record.Selection.Target != *resource.ManagedTarget || record.Selection.NodeName != resource.Node || !validNodeLocator(NodeExecutorLocator{Pod: record.Selection.SourcePod, PodUID: record.Selection.SourceUID}) {
 		return DispatchRecord{}, cleanup.ErrConflict
 	}
 	return record, nil
@@ -205,8 +205,8 @@ func (s *DispatchStore) VerifyResource(ctx context.Context, cluster, task string
 func attachStorageChange(result *cleanup.ItemResult, progress NodeProgress) {
 	result.StorageChange = nil
 	native := progress.Execution.Result
-	if progress.State != "finished" || progress.Outcome != "deleted" || native == nil ||
-		!validManagedReport(ManagedExecution{State: native.State, Before: native.Before, After: native.After}) || native.State != "deleted" {
+	if progress.State != "finished" || progress.Outcome != "deleted" || native == nil || native.Before == nil || native.After == nil ||
+		!validManagedReport(ManagedExecution{ResourceType: native.ResourceType, State: native.State, Before: native.Before, After: native.After}) || native.State != "deleted" {
 		return
 	}
 	result.StorageChange = &cleanup.TargetStorageChange{StorageID: progress.StorageID, NodeUID: progress.Execution.NodeUID, Before: *native.Before, After: *native.After}

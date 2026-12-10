@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/goodrain/rainbond-plugins/rainbond-enterprise-base/backend/internal/diskcleanup/cleanup"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 type Root struct {
@@ -224,6 +225,7 @@ func readRuntime(ctx context.Context, c Config, run Command, at time.Time) ([]cl
 			RepoTags    []string        `json:"repoTags"`
 			RepoDigests []string        `json:"repoDigests"`
 			Size        json.RawMessage `json:"size"`
+			Pinned      bool            `json:"pinned"`
 		} `json:"images"`
 	}
 	if err != nil || len(raw) > 32<<20 || json.Unmarshal(raw, &images) != nil || images.Images == nil || len(images.Images) > 20000 {
@@ -272,6 +274,32 @@ func readRuntime(ctx context.Context, c Config, run Command, at time.Time) ([]cl
 			name = image.ID
 		}
 		r := cleanup.Resource{ID: resourceID(c.Region+"/"+c.NodeUID, "cri_image", image.ID), Cluster: c.Region, Category: "nodeResources", ResourceType: "images", Node: c.Node, NodeUID: c.NodeUID, Name: name, Owner: c.Node, Images: names, Runtime: c.RuntimeEndpoint, Source: "cri_images", SizeBytes: size, SizeKnown: &known, ObservedAt: &at, Observed: true, UsageStatus: "unknown", Protection: "reference_unknown", Decision: "protected"}
+		native := &runtimeapi.Image{Id: image.ID, RepoTags: image.RepoTags, RepoDigests: image.RepoDigests, Size_: size}
+		if target, err := InspectCRIImageTarget(c.NodeUID, c.RuntimeEndpoint, native); err == nil && known {
+			storage := ""
+			for _, root := range c.Roots {
+				if root.Kind == "cache" {
+					if storage != "" {
+						storage = ""
+						break
+					}
+					storage = root.StorageID
+				}
+			}
+			if storage != "" {
+				m := imageMetadata{Protocol: 1, ID: image.ID, Tags: append([]string(nil), image.RepoTags...), Digests: append([]string(nil), image.RepoDigests...), Size: size}
+				sort.Strings(m.Tags)
+				sort.Strings(m.Digests)
+				encoded, _ := json.Marshal(m)
+				r.ManagedTarget = &cleanup.ManagedTarget{Kind: "images", NodeUID: c.NodeUID, StorageID: storage, Entry: strings.TrimPrefix(image.ID, "sha256:"), Fingerprint: target.Fingerprint}
+				r.ImageMetadata = string(encoded)
+				r.Owner = storage
+			}
+		}
+		if image.Pinned {
+			r.Protection = "system"
+			r.UsageStatus = "pinned"
+		}
 		for _, n := range byImage[runtimeID(image.ID)] {
 			container := containers.Containers[n]
 			running := string(container.State) == `"CONTAINER_RUNNING"` || string(container.State) == "1"

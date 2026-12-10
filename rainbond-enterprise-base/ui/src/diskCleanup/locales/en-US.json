@@ -31,7 +31,7 @@
   "cleanupV2.scope_rollbacks": "Manage retained component versions and their registry images, excluding current deployments and node copies.",
   "cleanupV2.scope_logs": "Configure automatic expiry in the logging plugin. Archived node logs are configured under Nodes.",
   "cleanupV2.scope_uploads": "Clean temporary upload packages and incomplete multipart uploads in object storage, excluding referenced files.",
-  "cleanupV2.help_nodeResources_imageIdleDays": "Downloaded, unused node image copies. They must be pulled again when needed.",
+  "cleanupV2.help_nodeResources_imageIdleDays": "0 days includes images currently verified as unused. Longer periods start from the first unused observation. Removed local copies must be pulled again when needed.",
   "cleanupV2.help_nodeResources_cacheIdleDays": "Filter by the latest directory/file modification time. Cache can be regenerated; active operations prevent deletion.",
   "cleanupV2.help_nodeResources_dependencyIdleDays": "Cached build dependencies. They must be downloaded again; unique offline copies stay protected.",
   "cleanupV2.help_nodeResources_retentionDays": "Retention for archived node logs. Older logs become candidates; deleted logs cannot be recovered.",

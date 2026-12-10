@@ -69,12 +69,14 @@ func newCRICommand(ctx context.Context, endpoint string, dialer criDialer) (Comm
 						RepoTags    []string `json:"repoTags"`
 						RepoDigests []string `json:"repoDigests"`
 						Size        uint64   `json:"size"`
+						Pinned      bool     `json:"pinned,omitempty"`
 					} `json:"images"`
 				}{Images: make([]struct {
 					ID          string   `json:"id"`
 					RepoTags    []string `json:"repoTags"`
 					RepoDigests []string `json:"repoDigests"`
 					Size        uint64   `json:"size"`
+					Pinned      bool     `json:"pinned,omitempty"`
 				}, 0, len(listed.Images))}
 				for _, image := range listed.Images {
 					if image == nil {
@@ -85,7 +87,8 @@ func newCRICommand(ctx context.Context, endpoint string, dialer criDialer) (Comm
 						RepoTags    []string `json:"repoTags"`
 						RepoDigests []string `json:"repoDigests"`
 						Size        uint64   `json:"size"`
-					}{image.Id, append([]string(nil), image.RepoTags...), append([]string(nil), image.RepoDigests...), image.Size_})
+						Pinned      bool     `json:"pinned,omitempty"`
+					}{image.Id, append([]string(nil), image.RepoTags...), append([]string(nil), image.RepoDigests...), image.Size_, image.Pinned})
 				}
 				response = projected
 			}

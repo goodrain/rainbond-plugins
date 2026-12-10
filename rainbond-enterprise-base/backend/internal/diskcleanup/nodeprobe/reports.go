@@ -72,7 +72,7 @@ func ReadReportsWithCacheScope(ctx context.Context, dir, region string, expected
 						cacheOnly = false
 					}
 				}
-				if scope != nil && cacheOnly && report.ScanID != scope.ScanID {
+				if scope != nil && report.ScanID != scope.ScanID && (cacheOnly || report.ScanID != "") {
 					continue
 				}
 				if report.Version != 1 || report.Region != region || !expected[report.NodeUID] || report.Node == "" || report.ObservedAt.IsZero() || now.Sub(report.ObservedAt) > 5*time.Minute || report.ObservedAt.After(now.Add(5*time.Second)) {

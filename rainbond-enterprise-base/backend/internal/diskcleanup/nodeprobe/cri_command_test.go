@@ -14,10 +14,11 @@ type criInventoryFixture struct {
 	runtimeapi.UnimplementedImageServiceServer
 	runtimeapi.UnimplementedRuntimeServiceServer
 	mutations int
+	pinned    bool
 }
 
 func (f *criInventoryFixture) ListImages(context.Context, *runtimeapi.ListImagesRequest) (*runtimeapi.ListImagesResponse, error) {
-	return &runtimeapi.ListImagesResponse{Images: []*runtimeapi.Image{{Id: "sha256:owned", RepoTags: []string{"example/app:v1"}, Size_: 456}}}, nil
+	return &runtimeapi.ListImagesResponse{Images: []*runtimeapi.Image{{Id: "sha256:owned", RepoTags: []string{"example/app:v1"}, Size_: 456, Pinned: f.pinned}}}, nil
 }
 
 func (f *criInventoryFixture) ListContainers(context.Context, *runtimeapi.ListContainersRequest) (*runtimeapi.ListContainersResponse, error) {
@@ -55,6 +56,11 @@ func TestNativeCRICommandCollectsWithoutMutationSurface(t *testing.T) {
 	row := report.Resources[0]
 	if row.SizeBytes != 456 || row.UsageStatus != "running" || row.Protection != "referenced" || row.Runtime != "unix:///runtime/containerd.sock" || fixture.mutations != 0 {
 		t.Fatal("native CRI evidence or read-only boundary lost", row, fixture.mutations)
+	}
+	fixture.pinned = true
+	pinnedReport, err := Collect(context.Background(), Config{Region: "r", Node: "node", NodeUID: "node-uid", RuntimeEndpoint: "unix:///runtime/containerd.sock"}, command)
+	if err != nil || pinnedReport.Resources[0].Protection != "system" {
+		t.Fatal("runtime-pinned image protection lost", err)
 	}
 	if _, err := command(context.Background(), "rmi", "sha256:owned"); err == nil || fixture.mutations != 0 {
 		t.Fatal("mutation command reached CRI", fixture.mutations)

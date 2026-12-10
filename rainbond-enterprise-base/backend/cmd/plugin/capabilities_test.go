@@ -16,7 +16,7 @@ func TestCapabilitiesAdvertiseOnlyPackagedCleanupExecutors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if capabilities := pluginCapabilities(root); capabilities.Protocol != 1 || capabilities.CleanupInstallationProtocol != 1 {
+	if capabilities := pluginCapabilities(root); capabilities.Protocol != 1 || capabilities.CleanupInstallationProtocol != 1 || capabilities.NodeImageCleanupProtocol != 1 {
 		t.Fatal("packaged cleanup was not advertised", capabilities)
 	}
 	if err := os.Chmod(filepath.Join(root, "node-cleanup"), 0644); err != nil {

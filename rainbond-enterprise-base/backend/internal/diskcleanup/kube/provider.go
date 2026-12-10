@@ -33,6 +33,7 @@ type Provider struct {
 	nodeCollector            CacheInventoryCoordinator
 	nodeCollectionFailed     bool
 	nodeCacheScope           *nodeprobe.CacheReportScope
+	nodeCRIComplete          map[string]bool
 	nodeReady                bool
 	packageReady             bool
 	packageCount             int
@@ -249,7 +250,7 @@ func (p *Provider) Overview(ctx context.Context, region string) (cleanup.Overvie
 			if o.Capabilities[i].Category == "nodeResources" {
 				o.Capabilities[i].CanDelete = true
 				o.Capabilities[i].Status = "ready"
-				o.Capabilities[i].Reason = "managed_cache_only"
+				o.Capabilities[i].Reason = "managed_node_resources"
 			}
 		}
 	}
@@ -405,6 +406,8 @@ func (p *Provider) Inventory(ctx context.Context, region string) ([]cleanup.Reso
 		p.applyManualCollectionStatus(probeSources)
 		probeRows, nodeCoordination := p.observeNodeCandidates(ctx, probeRows, probeSources, now)
 		probeSources = append(probeSources, nodeCoordination)
+		probeRows, imageCoordination := p.observeNodeImageCandidates(ctx, probeRows, now)
+		probeSources = append(probeSources, imageCoordination)
 		filtered := []cleanup.Resource{}
 		for _, row := range rows {
 			if !criNodes[row.NodeUID] {
@@ -671,7 +674,7 @@ func (p *Provider) Delete(ctx context.Context, region string, resources []cleanu
 				return result, cleanup.ErrUnsupported
 			}
 		} else if resource.Category == "nodeResources" {
-			if p.nodeTasks == nil || resource.ResourceType != "cache" || resource.ManagedTarget == nil || resource.Protection != "" || resource.Retirement != nil || len(resource.Actions) > 0 {
+			if p.nodeTasks == nil || (resource.ResourceType != "cache" && resource.ResourceType != "images") || resource.ManagedTarget == nil || resource.Protection != "" || resource.Retirement != nil || len(resource.Actions) > 0 {
 				return result, cleanup.ErrUnsupported
 			}
 		} else if resource.Category == "uploads" {

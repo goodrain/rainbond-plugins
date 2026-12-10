@@ -141,6 +141,9 @@ func imageAliases(image *runtimeapi.Image) map[string]struct{} {
 }
 
 func ensureCRIImageUnused(ctx context.Context, client criImageClient, image *runtimeapi.Image) error {
+	if image.Pinned {
+		return cleanup.ErrConflict
+	}
 	listed, err := client.ListContainers(ctx, &runtimeapi.ListContainersRequest{})
 	if err != nil || listed == nil || len(listed.Containers) > 100000 {
 		return cleanup.ErrConflict
@@ -183,6 +186,10 @@ func DeleteCRIImage(ctx context.Context, target CRIImageTarget, client criImageC
 	mutationStarted := false
 	defer func() {
 		if finishErr := lease.Finish(state); finishErr != nil {
+			if errors.Is(finishErr, errNodeAwaitingExit) {
+				resultErr = finishErr
+				return
+			}
 			if mutationStarted {
 				state = "unknown"
 				resultErr = ErrCRIImageUncertain

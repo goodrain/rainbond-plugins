@@ -59,8 +59,17 @@ func NewNodeRequest(target ManagedTarget, generation, owner, operation, fingerpr
 	if !nodeIdentity.MatchString(target.NodeUID) || !validManagedEntry(target.Entry) || len(target.Entry) > 255 || err != nil || len(hash) != 32 || hex.EncodeToString(hash) != target.Fingerprint {
 		return NodeRequest{}, cleanup.ErrInvalid
 	}
-	scope := sha256.Sum256([]byte(target.Entry))
-	selected := sha256.Sum256([]byte(target.NodeUID + "\x00" + target.Entry + "\x00" + target.Fingerprint))
+	entry := target.Entry
+	if target.Kind == "images" {
+		if !criImageID.MatchString("sha256:" + entry) {
+			return NodeRequest{}, cleanup.ErrInvalid
+		}
+		entry = "images\x00" + entry
+	} else if target.Kind != "" {
+		return NodeRequest{}, cleanup.ErrInvalid
+	}
+	scope := sha256.Sum256([]byte(entry))
+	selected := sha256.Sum256([]byte(target.NodeUID + "\x00" + entry + "\x00" + target.Fingerprint))
 	r := NodeRequest{StorageID: target.StorageID, Generation: generation, Owner: owner, OperationID: operation, Kind: "delete", Scope: "managed-cache/" + hex.EncodeToString(scope[:]), Fingerprint: fingerprint, Target: "managed-cache:" + hex.EncodeToString(selected[:])}
 	if !r.valid() {
 		return NodeRequest{}, cleanup.ErrInvalid
@@ -122,10 +131,11 @@ func (c *NodeCoordinator) record(ctx context.Context, r NodeRequest, locator Nod
 			return cleanup.ErrInvalid
 		}
 		body.Result = struct {
-			State  string              `json:"state"`
-			Before *ManagedMeasurement `json:"before,omitempty"`
-			After  *ManagedMeasurement `json:"after,omitempty"`
-		}{result.State, result.Before, result.After}
+			ResourceType string              `json:"resourceType,omitempty"`
+			State        string              `json:"state"`
+			Before       *ManagedMeasurement `json:"before,omitempty"`
+			After        *ManagedMeasurement `json:"after,omitempty"`
+		}{result.ResourceType, result.State, result.Before, result.After}
 	}
 	return c.acknowledge(ctx, r, action, body)
 }
