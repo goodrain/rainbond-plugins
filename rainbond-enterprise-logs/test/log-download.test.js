@@ -88,17 +88,16 @@ test('pre-splits a range when the counted total exceeds one Loki batch', async (
   assert.equal(logs.length, 3)
 })
 
-test('rejects when collected logs are fewer than the counted total', async () => {
-  await assert.rejects(
-    collectCompleteLogRange({
-      from: 0,
-      to: 10,
-      limit: 5,
-      expectedTotal: 3,
-      fetchRange: async () => ['one', 'two'],
-    }),
-    /应有 3 条，实际获取 2 条/
-  )
+test('returns all fetched logs when count_over_time estimate slightly exceeds range results', async () => {
+  const logs = await collectCompleteLogRange({
+    from: 0,
+    to: 10,
+    limit: 5,
+    expectedTotal: 3,
+    fetchRange: async () => ['one', 'two'],
+  })
+
+  assert.deepEqual(logs, ['one', 'two'])
 })
 
 test('rejects instead of returning a partial download when a batch fails', async () => {
