@@ -3,7 +3,7 @@ import Cookies from 'js-cookie';
 
 const http = axios.create({
   baseURL: '',  // 你的API地址
-  timeout: 10000,  // 请求超时时间
+  timeout: 60000,  // 请求超时时间（大时间跨度 Loki 查询需要更长超时）
 });
 
 // 请求拦截器

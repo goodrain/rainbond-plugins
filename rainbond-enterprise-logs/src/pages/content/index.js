@@ -23,6 +23,7 @@ const {
   collectCompleteLogRange,
   parseLogCountFrames,
 } = require('./logDownload.cjs')
+const { formatLokiQueryError } = require('./logQueryError.cjs')
 
 const REMOTE_VALUE_LABELS = ['stream', 'namespace', 'service_alias', 'container']
 const QUERY_FILTER_LABELS = ['stream', 'namespace', 'service_alias', 'container']
@@ -1299,27 +1300,13 @@ export default class Index extends Component {
         return null
       })
 
-      const logVolumeResponse = await queryLogsVolume(logVolumePayload, {
+      const logVolumePromise = queryLogsVolume(logVolumePayload, {
         dsType: 'loki',
         requestId: 'explore_0sv_1',
+      }).catch(error => {
+        console.error('loki volume query error', error)
+        return null
       })
-
-      const logVolumeFrames =
-        logVolumeResponse?.data?.results?.['log-volume-A']?.frames ||
-        logVolumeResponse?.results?.['log-volume-A']?.frames ||
-        []
-      const hasLogVolumeData = Array.isArray(logVolumeFrames) && logVolumeFrames.length > 0
-
-      this.setState(prevState => ({
-        logVolumeFrames,
-        logVolumeLoading: false,
-        volumeCollapsed: hasLogVolumeData
-          ? prevState.volumeCollapsedManually
-          : true,
-        volumeCollapsedManually: hasLogVolumeData
-          ? prevState.volumeCollapsedManually
-          : false,
-      }))
 
       const logResponse = await queryLogsVolume(logPayload, {
         dsType: 'loki',
@@ -1331,7 +1318,25 @@ export default class Index extends Component {
         logResponse?.results?.A?.frames ||
         []
       const logLines = normalizeLogFrames(logFrames)
-      const logCountResponse = await logCountPromise
+
+      this.setState({
+        logFrames,
+        logLines,
+        logLoading: false,
+        logqlError: '',
+      })
+
+      const [logVolumeResponse, logCountResponse] = await Promise.all([
+        logVolumePromise,
+        logCountPromise,
+      ])
+
+      const logVolumeFrames =
+        logVolumeResponse?.data?.results?.['log-volume-A']?.frames ||
+        logVolumeResponse?.results?.['log-volume-A']?.frames ||
+        []
+      const hasLogVolumeData = Array.isArray(logVolumeFrames) && logVolumeFrames.length > 0
+
       const logCountResult =
         logCountResponse?.data?.results?.['log-count-A'] ||
         logCountResponse?.results?.['log-count-A']
@@ -1349,14 +1354,18 @@ export default class Index extends Component {
       }
 
       this.lastExecutedQuery = executedQuery
-      this.setState({
-        logFrames,
-        logLines,
-        logLoading: false,
+      this.setState(prevState => ({
+        logVolumeFrames,
+        logVolumeLoading: false,
+        volumeCollapsed: hasLogVolumeData
+          ? prevState.volumeCollapsedManually
+          : true,
+        volumeCollapsedManually: hasLogVolumeData
+          ? prevState.volumeCollapsedManually
+          : false,
         logTotal,
         logCountFailed,
-        logqlError: '',
-      })
+      }))
 
       if (
         !silentRefresh &&
@@ -1366,6 +1375,9 @@ export default class Index extends Component {
         this.showLogOverflowPrompt(executedQuery, { countFailed: logCountFailed })
       }
     } catch (error) {
+      const errorMessage = formatLokiQueryError(error, {
+        isLogql: effectiveQuerySnapshot.queryMode === 'logql',
+      })
       this.lastExecutedQuery = null
       this.setState({
         logVolumeFrames: [],
@@ -1378,14 +1390,14 @@ export default class Index extends Component {
         volumeCollapsed: true,
         volumeCollapsedManually: false,
         ...(effectiveQuerySnapshot.queryMode === 'logql' && !silentRefresh
-          ? { logqlError: '查询执行失败，请检查 LogQL 语句后重试' }
+          ? { logqlError: errorMessage }
           : {}),
       })
       if (
         showValidationMessage &&
         effectiveQuerySnapshot.queryMode !== 'logql'
       ) {
-        message.error('日志查询失败，请稍后重试')
+        message.error(errorMessage)
       }
       console.error('loki query error', error)
     } finally {
