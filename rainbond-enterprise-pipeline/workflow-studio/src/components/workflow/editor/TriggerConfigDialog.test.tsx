@@ -1,5 +1,5 @@
 import { Children, isValidElement, type ReactNode } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TriggerConfigDialog } from './TriggerConfigDialog';
 import type { WorkflowTrigger } from '@/types/workflow';
@@ -57,5 +57,44 @@ describe('schedule trigger format compatibility', () => {
     view.rerender(<TriggerConfigDialog open trigger={trigger('', false)} onOpenChange={vi.fn()} onSave={save} />);
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('shows loading state initially and lets users pick streamed local templates before cloud loading finishes', async () => {
+    let emitProgress: ((items: unknown[]) => void) | undefined;
+    loadTemplates.mockImplementation((opts?: { onProgress?: (items: unknown[]) => void }) => {
+      emitProgress = opts?.onProgress;
+      return new Promise(() => {});
+    });
+    const save = vi.fn();
+    render(
+      <TriggerConfigDialog
+        open
+        trigger={{ id: 'version-trigger', type: 'template_version', enabled: true, name: '模版新版本', config: {} }}
+        onOpenChange={vi.fn()}
+        onSave={save}
+      />,
+    );
+
+    expect(screen.getByText('正在加载应用模版…')).toBeInTheDocument();
+
+    await act(async () => {
+      emitProgress?.([
+        { id: 'demo-id', key: 'local:demo-id', name: 'demo', defaultAppName: 'demo', installFromCloud: false, versions: ['1.0.0'] },
+      ]);
+    });
+
+    expect(await screen.findByRole('option', { name: 'demo' })).toBeInTheDocument();
+    expect(screen.getByText('本地模版已就绪，正在同步云端市场模版…')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '选择模版' }), { target: { value: 'local:demo-id' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          templateId: 'demo-id',
+          templateName: 'demo',
+          install_from_cloud: false,
+        }),
+      }),
+    );
   });
 });

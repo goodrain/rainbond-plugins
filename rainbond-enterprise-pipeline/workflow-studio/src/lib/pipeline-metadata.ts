@@ -1,6 +1,11 @@
 import { consoleRequest, getPluginRuntime, pluginLookupRequest } from './plugin-request';
 
 export interface MetadataOptions { signal?: AbortSignal }
+export interface LoadTemplatesOptions extends MetadataOptions {
+  teamName?: string;
+  onProgress?: (templates: TemplateOption[]) => void;
+  cacheCloud?: boolean;
+}
 export interface RegionOption { id: string; name: string; regionName: string }
 export interface TeamOption { id: string; name: string; teamName: string; regions: RegionOption[] }
 export interface TemplateOption {
@@ -141,8 +146,109 @@ async function eachBounded<T>(items: T[], action: (item: T) => Promise<void>) {
   }));
 }
 
+interface CloudCatalogResult {
+  templates: TemplateOption[];
+  failures: string[];
+}
+
+const CLOUD_CACHE_TTL_MS = 60_000;
+const cloudTemplateCache = new Map<string, { templates: TemplateOption[]; expiresAt: number }>();
+const cloudTemplateInFlight = new Map<string, Promise<CloudCatalogResult>>();
+
+export function clearTemplateCatalogCache() {
+  cloudTemplateCache.clear();
+  cloudTemplateInFlight.clear();
+}
+
+function isAbortFailure(error: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || ((error instanceof Error || error instanceof DOMException) && error.name === 'AbortError');
+}
+
+function abortError(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function dedupeTemplates(items: TemplateOption[]): TemplateOption[] {
+  return [...new Map(items.map(item => [item.key, item])).values()];
+}
+
+async function readCloudTemplates(
+  enterpriseId: string,
+  architectures: string[],
+  requestOptions: MetadataOptions,
+  onMarketProgress?: (templates: TemplateOption[]) => void,
+): Promise<CloudCatalogResult> {
+  const templates: TemplateOption[] = [];
+  const failures: string[] = [];
+  const sourceFailure = (label: string, error: unknown) => {
+    if (isAbortFailure(error, requestOptions.signal)) throw error;
+    failures.push(`${label}：${error instanceof Error ? error.message : '读取失败'}`);
+  };
+  let markets: Row[] = [];
+  try {
+    const marketsResponse = await consoleRequest(`/console/enterprise/${enterpriseId}/cloud/markets?extend=true`, requestOptions);
+    // Market rows may include credentials in older Console DTOs. Only the name
+    // is consumed here; raw rows are never cached or passed to a UI component.
+    markets = rows(row(marketsResponse.data, '应用市场响应').list, '应用市场');
+  } catch (error) { sourceFailure('云端应用市场列表', error); }
+  for (const market of markets) {
+    let marketName: string;
+    try { marketName = identifier(market.name); } catch (error) { sourceFailure('云端应用市场配置', error); continue; }
+    const models = new Map<string, TemplateModel>();
+    for (const arch of architectures) {
+      try {
+        const remote = await readPages(`/console/enterprise/${enterpriseId}/cloud/markets/${marketName}/app-models`, { query_all: 'false', arch }, requestOptions);
+        for (const raw of remote) {
+          const model = templateModel(raw);
+          const previous = models.get(model.id);
+          models.set(model.id, previous ? { ...previous, versions: [...previous.versions, ...model.versions] } : model);
+        }
+      } catch (error) { sourceFailure(`云端应用市场 ${marketName}（${arch}）`, error); }
+    }
+    const verified = new Map<string, TemplateOption>();
+    await eachBounded([...models.values()], async model => {
+      try {
+        // Keep the server's default query_all=false and its returned order,
+        // exactly as SmartDeploy does. This endpoint does not serialize arch,
+        // so join its first version to the catalog's explicit version arch.
+        const defaults = await readPages(`/console/enterprise/${enterpriseId}/cloud/markets/${marketName}/app-models/${model.id}/versions`, {}, requestOptions);
+        const version = defaults.length ? string(defaults[0].version) : '';
+        const matching = model.versions.filter(item => item.version === version);
+        if (version && matching.length && matching.every(item => compatible(item, architectures))) {
+          verified.set(model.id, templateOption(model, version, marketName));
+        }
+      } catch (error) { sourceFailure(`云端模板 ${marketName}/${model.name}`, error); }
+    });
+    const marketVerified = [...models.keys()].map(id => verified.get(id)).filter((item): item is TemplateOption => Boolean(item));
+    if (marketVerified.length) {
+      templates.push(...marketVerified);
+      onMarketProgress?.(templates);
+    }
+  }
+  return { templates, failures };
+}
+
 /** Keep template model IDs separate from their source-qualified UI selection key. */
-export async function loadTemplates(options: MetadataOptions & { teamName?: string } = {}): Promise<TemplateOption[]> {
+export async function loadTemplates(options: LoadTemplatesOptions = {}): Promise<TemplateOption[]> {
   const current = context();
   const requestOptions = { signal: options.signal };
   // Architecture is a cluster property. When a target team is not selected
@@ -159,9 +265,13 @@ export async function loadTemplates(options: MetadataOptions & { teamName?: stri
   const result: TemplateOption[] = [];
   const failures: string[] = [];
   const sourceFailure = (label: string, error: unknown) => {
-    if (options.signal?.aborted || ((error instanceof Error || error instanceof DOMException) && error.name === 'AbortError')) throw error;
+    if (isAbortFailure(error, options.signal)) throw error;
     failures.push(`${label}：${error instanceof Error ? error.message : '读取失败'}`);
   };
+  const cloudCacheKey = `${current.enterpriseId}:${[...architectures].sort().join(',')}`;
+  const cachedCloudEntry = options.cacheCloud ? cloudTemplateCache.get(cloudCacheKey) : undefined;
+  const validCachedCloud = cachedCloudEntry && cachedCloudEntry.expiresAt > Date.now() ? cachedCloudEntry.templates : null;
+  if (cachedCloudEntry && !validCachedCloud) cloudTemplateCache.delete(cloudCacheKey);
   // Local Console versions can store multi-arch model.arch as a comma-separated
   // value while applying an exact-match arch filter. Read visible models once
   // and filter their authoritative version architectures below.
@@ -185,44 +295,45 @@ export async function loadTemplates(options: MetadataOptions & { teamName?: stri
     });
     result.push(...verified.filter((item): item is TemplateOption => Boolean(item)));
   } catch (error) { sourceFailure('本地应用市场', error); }
-  let markets: Row[] = [];
-  try {
-    const marketsResponse = await consoleRequest(`/console/enterprise/${current.enterpriseId}/cloud/markets?extend=true`, requestOptions);
-    // Market rows may include credentials in older Console DTOs. Only the name
-    // is consumed here; raw rows are never cached or passed to a UI component.
-    markets = rows(row(marketsResponse.data, '应用市场响应').list, '应用市场');
-  } catch (error) { sourceFailure('云端应用市场列表', error); }
-  for (const market of markets) {
-    let marketName: string;
-    try { marketName = identifier(market.name); } catch (error) { sourceFailure('云端应用市场配置', error); continue; }
-    const models = new Map<string, TemplateModel>();
-    for (const arch of architectures) {
-      try {
-        const remote = await readPages(`/console/enterprise/${current.enterpriseId}/cloud/markets/${marketName}/app-models`, { query_all: 'false', arch }, requestOptions);
-        for (const raw of remote) {
-          const model = templateModel(raw);
-          const previous = models.get(model.id);
-          models.set(model.id, previous ? { ...previous, versions: [...previous.versions, ...model.versions] } : model);
-        }
-      } catch (error) { sourceFailure(`云端应用市场 ${marketName}（${arch}）`, error); }
-    }
-    const verified = new Map<string, TemplateOption>();
-    await eachBounded([...models.values()], async model => {
-      try {
-        // Keep the server's default query_all=false and its returned order,
-        // exactly as SmartDeploy does. This endpoint does not serialize arch,
-        // so join its first version to the catalog's explicit version arch.
-        const defaults = await readPages(`/console/enterprise/${current.enterpriseId}/cloud/markets/${marketName}/app-models/${model.id}/versions`, {}, requestOptions);
-        const version = defaults.length ? string(defaults[0].version) : '';
-        const matching = model.versions.filter(item => item.version === version);
-        if (version && matching.length && matching.every(item => compatible(item, architectures))) {
-          verified.set(model.id, templateOption(model, version, marketName));
-        }
-      } catch (error) { sourceFailure(`云端模板 ${marketName}/${model.name}`, error); }
-    });
-    result.push(...[...models.keys()].map(id => verified.get(id)).filter((item): item is TemplateOption => Boolean(item)));
+
+  if (!validCachedCloud && result.length && !options.signal?.aborted) {
+    options.onProgress?.(dedupeTemplates(result));
   }
-  const available = [...new Map(result.map(item => [item.key, item])).values()];
+
+  let cloudResult: CloudCatalogResult;
+  if (validCachedCloud) {
+    cloudResult = { templates: validCachedCloud, failures: [] };
+  } else if (options.cacheCloud) {
+    if (options.signal?.aborted) throw abortError(options.signal);
+    let shared = cloudTemplateInFlight.get(cloudCacheKey);
+    if (!shared) {
+      shared = readCloudTemplates(current.enterpriseId, architectures, {})
+        .then(loaded => {
+          if (!loaded.failures.length) {
+            cloudTemplateCache.set(cloudCacheKey, {
+              templates: loaded.templates,
+              expiresAt: Date.now() + CLOUD_CACHE_TTL_MS,
+            });
+          }
+          return loaded;
+        })
+        .finally(() => {
+          cloudTemplateInFlight.delete(cloudCacheKey);
+        });
+      cloudTemplateInFlight.set(cloudCacheKey, shared);
+    }
+    cloudResult = await raceAbort(shared, options.signal);
+  } else {
+    cloudResult = await readCloudTemplates(current.enterpriseId, architectures, requestOptions, cloudSoFar => {
+      if (!options.signal?.aborted) {
+        options.onProgress?.(dedupeTemplates([...result, ...cloudSoFar]));
+      }
+    });
+  }
+
+  result.push(...cloudResult.templates);
+  failures.push(...cloudResult.failures);
+  const available = dedupeTemplates(result);
   if (failures.length) throw new PartialTemplateCatalogError(available, failures);
   return available;
 }

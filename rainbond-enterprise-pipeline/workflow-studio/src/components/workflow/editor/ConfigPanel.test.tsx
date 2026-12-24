@@ -142,4 +142,28 @@ describe('original task configuration controls', () => {
     fireEvent.change(screen.getByRole('textbox', { name: '应用名称' }), { target: { value: '调整名称' } });
     expect(update).toHaveBeenLastCalledWith(base.id, expect.objectContaining({ team_id: 'saved-team', template_id: 'saved-template', custom_flag: true, app_name: '调整名称' }));
   });
+
+  it('shows loading feedback and renders progressive local templates immediately before slow cloud catalog completes', async () => {
+    let emitProgress: ((items: typeof templates) => void) | undefined;
+    metadata.loadTemplates.mockImplementation((opts?: { onProgress?: (items: typeof templates) => void }) => {
+      emitProgress = opts?.onProgress;
+      return new Promise(() => {});
+    });
+
+    render(<Harness />);
+    expect(screen.getByText('正在加载应用模版…')).toBeInTheDocument();
+    expect(screen.queryByText('暂无可用的应用模版')).not.toBeInTheDocument();
+
+    await act(async () => {
+      emitProgress?.([templates[0]]);
+    });
+
+    expect(await screen.findByRole('option', { name: '真实应用模版' })).toBeInTheDocument();
+    expect(screen.getByText('本地模版已就绪，正在同步云端市场模版…')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: '应用模版' }), { target: { value: 'local:template-real' } });
+    expect(update).toHaveBeenLastCalledWith(
+      base.id,
+      expect.objectContaining({ template_id: 'template-real', install_from_cloud: false }),
+    );
+  });
 });
