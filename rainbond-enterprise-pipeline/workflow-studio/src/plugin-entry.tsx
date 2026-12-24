@@ -8,6 +8,7 @@ configurePluginRuntime({
   enterpriseId: window.frameElement?.getAttribute('data-enterprise-id') || undefined,
 });
 
+document.documentElement.classList.add('pipeline-embedded');
 const style = document.createElement('style');
 style.textContent = css;
 document.head.appendChild(style);

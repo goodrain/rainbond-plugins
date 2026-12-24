@@ -8,12 +8,21 @@ import WorkflowEditor from './WorkflowEditor';
 const api = vi.hoisted(() => ({ getWorkflow: vi.fn(), saveWorkflow: vi.fn(), executeWorkflow: vi.fn() }));
 vi.mock('@/lib/pipeline-api', () => api);
 vi.mock('@/lib/pipeline-metadata', () => ({
+  PartialTemplateCatalogError: class extends Error {},
   loadTeams: vi.fn(async () => []),
   loadTemplates: vi.fn(async () => [{ id: 'existing-template', key: 'local:existing-template', name: '已有应用模版', defaultAppName: '已有应用', installFromCloud: false, versions: ['1.0'] }]),
   loadApplications: vi.fn(async () => []), loadDomains: vi.fn(async () => []), loadApprovers: vi.fn(async () => []),
 }));
 vi.mock('@/components/layout/AppLayout', () => ({ AppLayout: ({ children }: { children: React.ReactNode }) => <>{children}</> }));
-vi.mock('@/components/workflow/editor/FlowCanvas', () => ({ FlowCanvas: ({ onTaskSelect }: { onTaskSelect: (stageId: string, taskId: string) => void }) => <div>画布<button onClick={() => onTaskSelect('s1', 'task-actual')}>选择任务</button></div> }));
+vi.mock('@/components/workflow/editor/FlowCanvas', () => ({
+  FlowCanvas: ({ onTaskSelect, onAddTrigger }: { onTaskSelect: (stageId: string, taskId: string) => void; onAddTrigger: (type: 'schedule' | 'template_version') => void }) => (
+    <div>
+      画布
+      <button onClick={() => onTaskSelect('s1', 'task-actual')}>选择任务</button>
+      <button onClick={() => onAddTrigger('template_version')}>添加模版触发器</button>
+    </div>
+  ),
+}));
 
 const workflow: Workflow = {
   id: 'template-real', name: '真实流水线', description: '保留描述', status: 'pending',
@@ -184,5 +193,33 @@ describe('real workflow editor', () => {
       name: '真正的任务名称', config: { taskName: '旧额外字段', team_id: 'actual-team', template_id: 'actual-template', app_name: 'updated-app' },
     });
     await waitFor(() => expect(screen.queryByLabelText('任务名称')).not.toBeInTheDocument());
+  });
+
+  it('opens trigger configuration immediately when adding a trigger and avoids leaving empty draft triggers on cancel', async () => {
+    mount();
+    await screen.findByDisplayValue('真实流水线');
+    fireEvent.click(screen.getByRole('button', { name: '添加模版触发器' }));
+    expect(await screen.findByText('配置模版版本触发')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByText('配置模版版本触发')).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(api.saveWorkflow).toHaveBeenCalledTimes(1));
+    expect(api.saveWorkflow.mock.calls[0][0].triggers).toEqual(workflow.triggers);
+  });
+
+  it('blocks saving an incomplete enabled trigger with a Chinese message and opens its config dialog', async () => {
+    api.getWorkflow.mockResolvedValue({
+      ...workflow,
+      triggers: [{ id: 't-incomplete', type: 'template_version', name: '模版新版本', enabled: true, config: {} }],
+    });
+    mount();
+    await screen.findByDisplayValue('真实流水线');
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('请为触发器「模版新版本」选择要监听的应用模版')).toBeInTheDocument();
+    expect(await screen.findByText('配置模版版本触发')).toBeInTheDocument();
+    expect(api.saveWorkflow).not.toHaveBeenCalled();
   });
 });
