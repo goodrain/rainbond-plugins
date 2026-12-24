@@ -60,7 +60,13 @@ export function TriggerConfigDialog({
     if (!open || trigger?.type !== 'template_version') return;
     const controller = new AbortController();
     setLoadingTemplates(true); setTemplateError('');
-    void loadTemplates({ signal: controller.signal }).then(value => { if (!controller.signal.aborted) setTemplates(value); })
+    void loadTemplates({
+      signal: controller.signal,
+      cacheCloud: true,
+      onProgress: partial => {
+        if (!controller.signal.aborted) setTemplates(partial);
+      },
+    }).then(value => { if (!controller.signal.aborted) setTemplates(value); })
       .catch(reason => {
         if (controller.signal.aborted) return;
         if (reason instanceof PartialTemplateCatalogError) setTemplates(reason.availableTemplates);
@@ -144,8 +150,8 @@ export function TriggerConfigDialog({
             });
           }}
         >
-          <SelectTrigger aria-label="选择模版" disabled={loadingTemplates}>
-            <SelectValue placeholder="选择要监听的模版" />
+          <SelectTrigger aria-label="选择模版">
+            <SelectValue placeholder={loadingTemplates && !templates.length ? '正在加载应用模版…' : '选择要监听的模版'} />
           </SelectTrigger>
           <SelectContent>
             {config.templateId && !selectedTemplate && <SelectItem value={config.templateId}>{config.templateName || '已保存的应用模版'}</SelectItem>}
@@ -155,10 +161,15 @@ export function TriggerConfigDialog({
                 {template.name}
               </SelectItem>
             ))}
+            {loadingTemplates && templates.length > 0 && (
+              <p className="px-2 py-1.5 text-xs text-muted-foreground">正在加载更多云端模版…</p>
+            )}
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          当选择的模版发布新版本时，将自动触发此流水线
+          {loadingTemplates
+            ? (templates.length ? '本地模版已就绪，正在同步云端市场模版…' : '正在加载应用模版…')
+            : '当选择的模版发布新版本时，将自动触发此流水线'}
         </p>
       </div>
 

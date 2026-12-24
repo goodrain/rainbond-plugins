@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { consoleRequest, getPluginRuntime, pluginLookupRequest } from './plugin-request';
-import { loadApplications, loadApprovers, loadDomains, loadTeams, loadTemplates, PartialTemplateCatalogError } from './pipeline-metadata';
+import { clearTemplateCatalogCache, loadApplications, loadApprovers, loadDomains, loadTeams, loadTemplates, PartialTemplateCatalogError } from './pipeline-metadata';
 
 vi.mock('./plugin-request', () => ({ consoleRequest: vi.fn(), pluginLookupRequest: vi.fn(), getPluginRuntime: vi.fn() }));
 const consoleMock = vi.mocked(consoleRequest);
@@ -14,6 +14,7 @@ const teams = [
 
 beforeEach(() => {
   vi.resetAllMocks();
+  clearTemplateCatalogCache();
   vi.mocked(getPluginRuntime).mockReturnValue({ enterpriseId: 'enterprise-test', regionName: 'arm' });
 });
 
@@ -385,5 +386,77 @@ describe('original task selector metadata', () => {
     });
     expect(await loadTemplates({ teamName: 'dev-team' })).toHaveLength(12);
     expect(maximum).toBe(5);
+  });
+
+  it('emits local templates via onProgress immediately before slow cloud market requests finish', async () => {
+    let releaseCloud!: () => void;
+    const cloudGate = new Promise<void>(resolve => { releaseCloud = resolve; });
+    const progressSnapshots: string[][] = [];
+
+    consoleMock.mockImplementation(async path => {
+      if (path.includes('/arch?')) return reply({ list: ['amd64'] });
+      if (path.includes('/app-model/')) return reply({ list: [localVersion('1.0.0', 'amd64')], total: 1 });
+      if (path.includes('/versions?')) {
+        await cloudGate;
+        return reply({ list: [{ version: '2.0.0' }] });
+      }
+      if (path.includes('/cloud/markets/')) return reply({ list: [{ app_id: 'cloud-mysql', app_name: 'Mysql', versions: [{ app_version: '2.0.0', enable: true, arch: 'amd64' }] }], total: 1 });
+      if (path.includes('/cloud/markets')) return reply({ list: [{ name: 'RainbondMarket' }] });
+      return reply({ list: [{ app_id: 'demo-id', app_name: 'demo', versions_info: [{ version: '1.0.0', is_complete: true, arch: 'amd64' }] }], total: 1 });
+    });
+
+    const pending = loadTemplates({
+      teamName: 'dev-team',
+      onProgress: items => progressSnapshots.push(items.map(item => item.key)),
+    });
+
+    await vi.waitFor(() => {
+      expect(progressSnapshots).toContainEqual(['local:demo-id']);
+    });
+
+    releaseCloud();
+    const finalTemplates = await pending;
+    expect(finalTemplates.map(item => item.key)).toEqual(['local:demo-id', 'cloud:RainbondMarket:cloud-mysql']);
+  });
+
+  it('reuses cached cloud catalog when cacheCloud is enabled while keeping local templates fresh and never caching cloud failures', async () => {
+    let localModels = [{ app_id: 'demo-1', app_name: 'demo-1', versions_info: [{ version: '1.0.0', is_complete: true, arch: 'amd64' }] }];
+    let cloudShouldFail = true;
+    let cloudVersionCalls = 0;
+
+    consoleMock.mockImplementation(async path => {
+      if (path.includes('/arch?')) return reply({ list: ['amd64'] });
+      if (path.includes('/app-model/')) return reply({ list: [localVersion('1.0.0', 'amd64')], total: 1 });
+      if (path.includes('/versions?')) {
+        cloudVersionCalls += 1;
+        return reply({ list: [{ version: '2.0.0' }] });
+      }
+      if (path.includes('/cloud/markets/')) {
+        if (cloudShouldFail) throw new Error('云端暂时超时');
+        return reply({ list: [{ app_id: 'cloud-redis', app_name: 'Redis', versions: [{ app_version: '2.0.0', enable: true, arch: 'amd64' }] }], total: 1 });
+      }
+      if (path.includes('/cloud/markets')) return reply({ list: [{ name: 'RainbondMarket' }] });
+      return reply({ list: localModels, total: localModels.length });
+    });
+
+    await expect(loadTemplates({ teamName: 'dev-team', cacheCloud: true })).rejects.toThrow(PartialTemplateCatalogError);
+    expect(cloudVersionCalls).toBe(0);
+
+    cloudShouldFail = false;
+    const firstSuccess = await loadTemplates({ teamName: 'dev-team', cacheCloud: true });
+    expect(firstSuccess.map(item => item.key)).toEqual(['local:demo-1', 'cloud:RainbondMarket:cloud-redis']);
+    expect(cloudVersionCalls).toBe(1);
+
+    localModels = [
+      ...localModels,
+      { app_id: 'demo-2', app_name: 'demo-2', versions_info: [{ version: '1.0.0', is_complete: true, arch: 'amd64' }] },
+    ];
+    const secondSuccess = await loadTemplates({ teamName: 'dev-team', cacheCloud: true });
+    expect(secondSuccess.map(item => item.key)).toEqual([
+      'local:demo-1',
+      'local:demo-2',
+      'cloud:RainbondMarket:cloud-redis',
+    ]);
+    expect(cloudVersionCalls).toBe(1);
   });
 });

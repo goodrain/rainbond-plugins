@@ -131,21 +131,26 @@ function DeployConfig({
         >
           <SelectTrigger aria-label="应用模版">
             <span className="truncate">
-              {selectedTemplate?.name || (node.config.templateId ? '已保存的应用模版' : '选择应用模版')}
+              {selectedTemplate?.name || (node.config.templateId ? '已保存的应用模版' : (options.loadingTemplates && !TEMPLATES.length ? '正在加载应用模版…' : '选择应用模版'))}
             </span>
           </SelectTrigger>
           <SelectContent>
             {node.config.templateId && !TEMPLATES.some(item => item.id === node.config.templateId) && <SelectItem value={node.config.templateId}>已保存的应用模版</SelectItem>}
-            {!TEMPLATES.length && <p className="px-2 py-2 text-sm text-muted-foreground">{options.catalogError || '暂无可用的应用模版'}</p>}
+            {!TEMPLATES.length && <p className="px-2 py-2 text-sm text-muted-foreground">{options.loadingTemplates ? '正在加载应用模版…' : (options.catalogError || '暂无可用的应用模版')}</p>}
             {TEMPLATES.map((template) => (
               <SelectItem key={template.id} value={template.id}>
                 {template.name}
               </SelectItem>
             ))}
+            {options.loadingTemplates && TEMPLATES.length > 0 && (
+              <p className="px-2 py-1.5 text-xs text-muted-foreground">正在加载更多云端模版…</p>
+            )}
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">
-          选择应用模版后将自动生成应用名称
+          {options.loadingTemplates
+            ? (TEMPLATES.length ? '本地模版已就绪，正在同步云端市场模版…' : '正在加载应用模版…')
+            : '选择应用模版后将自动生成应用名称'}
         </p>
       </div>
 
@@ -352,18 +357,26 @@ function CanaryConfig({
               onValueChange={(v) => onConfigChange('templateId', v)}
             >
               <SelectTrigger aria-label="应用模版">
-                <SelectValue placeholder="选择应用模版" />
+                <SelectValue placeholder={options.loadingTemplates && !TEMPLATES.length ? '正在加载应用模版…' : '选择应用模版'} />
               </SelectTrigger>
               <SelectContent>
                 {node.config.templateId && !TEMPLATES.some(item => item.id === node.config.templateId) && <SelectItem value={node.config.templateId}>已保存的应用模版</SelectItem>}
-                {!TEMPLATES.length && <p className="px-2 py-2 text-sm text-muted-foreground">{options.catalogError || '暂无可用的应用模版'}</p>}
+                {!TEMPLATES.length && <p className="px-2 py-2 text-sm text-muted-foreground">{options.loadingTemplates ? '正在加载应用模版…' : (options.catalogError || '暂无可用的应用模版')}</p>}
                 {TEMPLATES.map((template) => (
                   <SelectItem key={template.id} value={template.id}>
                     {template.name}
                   </SelectItem>
                 ))}
+                {options.loadingTemplates && TEMPLATES.length > 0 && (
+                  <p className="px-2 py-1.5 text-xs text-muted-foreground">正在加载更多云端模版…</p>
+                )}
               </SelectContent>
             </Select>
+            {options.loadingTemplates && (
+              <p className="text-xs text-muted-foreground">
+                {TEMPLATES.length ? '本地模版已就绪，正在同步云端市场模版…' : '正在加载应用模版…'}
+              </p>
+            )}
           </div>
 
           <Separator />

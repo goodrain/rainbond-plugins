@@ -17,6 +17,7 @@ function larkProvider(config: WorkflowConfig): WorkflowConfig {
 export function useOriginalTaskOptions(node: WorkflowNode | null) {
   const [teams, setTeams] = useState<TeamOption[]>([]);
   const [templates, setTemplates] = useState<TemplateOption[]>([]);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [applications, setApplications] = useState<ApplicationOption[]>([]);
   const [domains, setDomains] = useState<DomainOption[]>([]);
   const [approvers, setApprovers] = useState<ApproverOption[]>([]);
@@ -42,14 +43,30 @@ export function useOriginalTaskOptions(node: WorkflowNode | null) {
   }, [needsCatalog]);
 
   useEffect(() => {
-    if (!needsCatalog) return;
+    if (!needsCatalog) {
+      setTemplates([]);
+      setLoadingTemplates(false);
+      return;
+    }
     const controller = new AbortController();
-    setTemplates([]);
-    void loadTemplates({ teamName: team?.teamName, signal: controller.signal }).then(value => { if (!controller.signal.aborted) setTemplates(value); })
+    setLoadingTemplates(true);
+    setCatalogError('');
+    void loadTemplates({
+      teamName: team?.teamName,
+      signal: controller.signal,
+      cacheCloud: true,
+      onProgress: partial => {
+        if (!controller.signal.aborted) setTemplates(partial);
+      },
+    }).then(value => { if (!controller.signal.aborted) setTemplates(value); })
       .catch(error => {
         if (controller.signal.aborted) return;
         if (error instanceof PartialTemplateCatalogError) setTemplates(error.availableTemplates);
+        else setTemplates([]);
         setCatalogError(error instanceof Error ? error.message : '无法加载应用模版');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingTemplates(false);
       });
     return () => controller.abort();
   }, [needsCatalog, team?.teamName]);
@@ -81,7 +98,7 @@ export function useOriginalTaskOptions(node: WorkflowNode | null) {
     return () => controller.abort();
   }, [node?.type]);
 
-  return { teams, templates, applications, domains, approvers, catalogError, targetError, approverError, regionName };
+  return { teams, templates, loadingTemplates, applications, domains, approvers, catalogError, targetError, approverError, regionName };
 }
 
 export type OriginalTaskOptions = ReturnType<typeof useOriginalTaskOptions>;
