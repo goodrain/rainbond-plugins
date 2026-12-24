@@ -190,6 +190,7 @@
 
 
 /* The host owns the page title and outer card. The iframe owns these styles. */
+.pipeline-embedded .pipeline-dialog-overlay { background-color: rgba(15, 23, 42, 0.28); backdrop-filter: blur(1px); border-radius: 8px; }
 .pipeline-app { background: #fff; color: #3d4960; font-size: 14px; }
 .pipeline-page { min-width: 0; }
 .pipeline-list, .pipeline-history { padding: 0 0 24px; }

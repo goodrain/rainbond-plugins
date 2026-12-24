@@ -248,7 +248,7 @@ export default function WorkflowEditor() {
       schedule: '定时触发',
       template_version: '模版新版本',
     };
-    
+
     const newTrigger: WorkflowTrigger = {
       id: editorNodeId('trigger'),
       type,
@@ -256,9 +256,9 @@ export default function WorkflowEditor() {
       config: {},
       enabled: true,
     };
-    
-    setTriggers((prev) => [...prev, newTrigger]);
-    toast.success(`已添加${triggerNames[type]}`);
+
+    setSelectedTrigger(newTrigger);
+    setTriggerConfigDialogOpen(true);
   }, []);
 
   const handleDeleteTrigger = useCallback((triggerId: string) => {
@@ -272,11 +272,14 @@ export default function WorkflowEditor() {
   }, []);
 
   const handleSaveTriggerConfig = useCallback((updatedTrigger: WorkflowTrigger) => {
-    setTriggers((prev) =>
-      prev.map((t) => (t.id === updatedTrigger.id ? updatedTrigger : t))
-    );
-    toast.success('触发器配置已保存');
-  }, []);
+    const exists = triggers.some((t) => t.id === updatedTrigger.id);
+    setTriggers((prev) => (
+      prev.some((t) => t.id === updatedTrigger.id)
+        ? prev.map((t) => (t.id === updatedTrigger.id ? updatedTrigger : t))
+        : [...prev, updatedTrigger]
+    ));
+    toast.success(exists ? '触发器配置已保存' : `已添加${updatedTrigger.name}`);
+  }, [triggers]);
 
   const handleReorderTasks = useCallback((stageId: string, tasks: WorkflowTask[]) => {
     setStages((prev) =>
@@ -296,6 +299,24 @@ export default function WorkflowEditor() {
         if (!task.name.trim()) throw new Error(`请填写阶段「${stage.name}」的任务名称`);
         if (taskNames.has(task.name.trim())) throw new Error(`阶段「${stage.name}」内的任务名称不能重复`);
         taskNames.add(task.name.trim());
+      }
+    }
+    for (const trigger of triggers) {
+      if (!trigger.enabled) continue;
+      if (trigger.type === 'template_version') {
+        const templateId = typeof trigger.config?.templateId === 'string' ? trigger.config.templateId.trim() : '';
+        if (!templateId) {
+          setSelectedTrigger(trigger);
+          setTriggerConfigDialogOpen(true);
+          throw new Error(`请为触发器「${trigger.name || '模版新版本'}」选择要监听的应用模版`);
+        }
+      } else if (trigger.type === 'schedule') {
+        const cron = typeof trigger.config?.cron === 'string' ? trigger.config.cron.trim() : '';
+        if (!cron || ![5, 6].includes(cron.split(/\s+/).length)) {
+          setSelectedTrigger(trigger);
+          setTriggerConfigDialogOpen(true);
+          throw new Error(`请为触发器「${trigger.name || '定时触发'}」配置有效的 Cron 表达式`);
+        }
       }
     }
     const saved = await saveWorkflow({ ...workflow, name: workflowName.trim(), stages, triggers });

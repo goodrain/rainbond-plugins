@@ -44,3 +44,35 @@ it('keeps the editor below the host title and adapts when the host window resize
   act(() => window.dispatchEvent(new Event('resize')));
   expect(frame.style.height).toBe('480px');
 });
+
+it('expands the embedded list frame to fit open dialogs and restores list height when closed', async () => {
+  const { container } = render(<EmbeddedModeContext.Provider value><AppLayout><div>空列表</div></AppLayout></EmbeddedModeContext.Provider>);
+  const main = container.querySelector('main')!;
+  Object.defineProperty(main, 'scrollHeight', { configurable: true, value: 220 });
+  act(() => notify());
+  expect(frame.style.height).toBe('280px');
+
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('data-state', 'open');
+  Object.defineProperty(dialog, 'scrollHeight', { configurable: true, value: 520 });
+  await act(async () => {
+    document.body.appendChild(dialog);
+    await Promise.resolve();
+  });
+  expect(frame.style.height).toBe('716px');
+
+  Object.defineProperty(dialog, 'scrollHeight', { configurable: true, value: 780 });
+  await act(async () => {
+    dialog.setAttribute('data-state', 'open');
+    notify();
+    await Promise.resolve();
+  });
+  expect(frame.style.height).toBe('828px');
+
+  await act(async () => {
+    dialog.remove();
+    await Promise.resolve();
+  });
+  expect(frame.style.height).toBe('280px');
+});
